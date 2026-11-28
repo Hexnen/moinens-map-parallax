@@ -93,9 +93,12 @@ export function registerSceneConfig(MODULE_ID) {
         </fieldset>`;
       fs.querySelector(".mmpx-realign")?.addEventListener("click", async (ev) => {
         ev.preventDefault();
-        await scene.unsetFlag(MODULE_ID, "align");
+        // the button before the await: currentTarget is null once the click has finished dispatching (bughunt r3)
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        try { await scene.unsetFlag(MODULE_ID, "align"); }
+        catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | realign`, e); return; }
         fs.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
-        ev.currentTarget.disabled = true;
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));
       });
       tab.append(fs);
