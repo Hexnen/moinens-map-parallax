@@ -43,5 +43,8 @@
   "MMPX.Scene.LightRadiusHint": "Size of the lit circle, in grid squares.",
   "MMPX.Scene.LightShade": "Darken the rest",
   "MMPX.Scene.LightShadeHint": "How much darker the map is away from the light (0 = not at all).",
-  "MMPX.Scene.LightColor": "Light colour"
+  "MMPX.Scene.LightColor": "Light colour",
+  "MMPX.Tile.Legend": "Map parallax",
+  "MMPX.Tile.Off": "Ignore the map's parallax and light",
+  "MMPX.Tile.OffHint": "Tiles lie on the map under them: on the floor they stay put, over a crate they lean and are lit like the crate, and the cursor light and its shadows fall on them. Tick this to keep this tile flat and unlit."
 }

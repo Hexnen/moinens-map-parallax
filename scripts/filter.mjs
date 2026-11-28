@@ -30,6 +30,32 @@ void main(void){
 }`;
 
 /**
+ * Tiles (tiles.mjs): the same lean and light over the SCENE's depth, so a tile is draped on the map under it and moves / is lit
+ * exactly like the background at every pixel (no seams, no swimming). vMapUv is the scene map uv of the screen pixel
+ * (uScreenMap: screen px -> map uv, from the background mesh); vTileUv is the tile's own texture uv (otherMatrix =
+ * calculateSpriteMatrix of the tile mesh), used only for tile pixels whose source lies off screen.
+ */
+export const VS_TILE = `#version 300 es
+in vec2 aVertexPosition;
+uniform mat3 projectionMatrix;
+uniform vec4 inputSize;
+uniform vec4 outputFrame;
+uniform mat3 otherMatrix;
+uniform mat3 uScreenMap;
+out vec2 vTextureCoord;
+out vec2 vMapUv;
+out vec2 vTileUv;
+out vec2 vScreen;
+void main(void){
+  vec2 position = aVertexPosition * max(outputFrame.zw, vec2(0.0)) + outputFrame.xy;
+  gl_Position = vec4((projectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);
+  vTextureCoord = aVertexPosition * (outputFrame.zw * inputSize.zw);
+  vMapUv = (uScreenMap * vec3(position, 1.0)).xy;
+  vTileUv = (otherMatrix * vec3(vTextureCoord, 1.0)).xy;
+  vScreen = position;
+}`;
+
+/**
  * The fragment shader. `light` adds the cursor light (light.mjs; proposal §7): the surface the pixel shows (its flat map
  * position P = screen + d and height h, so the light sticks to the map while it leans) is lit by a point light above the ground
  * under the cursor: Lambert from the baked slope map, a Gaussian spot, and a short shadow march towards the light through the
@@ -37,16 +63,20 @@ void main(void){
  * Outside the spot the background is darkened by uAmb. Pixels outside the spot skip all of it. Scenes without the light use
  * the plain program (the light costs them nothing).
  */
-export function fragmentSource(light = false) {
+export function fragmentSource(light = false, tile = false) {
   return `#version 300 es
 precision highp float;
 in vec2 vTextureCoord;
 in vec2 vMapUv;
-in vec2 vScreen;
+in vec2 vScreen;${tile ? `
+in vec2 vTileUv;
+uniform mat3 otherMatrix;
+uniform float uAlpha;         // the tile mesh's alpha (its off-screen sources only)
+uniform float uTileH;         // < 0: draped on the map; else a raised tile, rigid and flat at this height` : ""}
 out vec4 fragColor;
 uniform sampler2D uSampler;   // the background as drawn (premultiplied)
 uniform sampler2D uDepth;     // R8 heights at map uv (1 = near)
-uniform sampler2D uMap;       // the background texture (off-screen sources only)
+uniform sampler2D uMap;       // the ${tile ? "tile's" : "background"} texture (off-screen sources only)
 uniform vec4 inputSize;
 uniform vec4 inputClamp;
 uniform vec4 uS2U;            // screen px delta -> map uv delta: du = x dx + z dy, dv = y dx + w dy
@@ -78,7 +108,13 @@ vec4 lean(vec4 orig, vec2 gx, vec2 gy, out vec2 d, out float h){
   vec2 L = uKZ * (vScreen - uCenter);
   float m = length(L);
   if (m > uCap) { L *= uCap / max(m, 1e-6); m = uCap; }
-  float travel = m * (uHMax - uHMin);
+${tile ? `  if (uTileH >= 0.0) {
+    // raised tile (above the floor of its level, e.g. a roof): one rigid plane at uTileH, no march
+    h = uTileH;
+    d = -L * (uTileH - uGround);
+    if (dot(d, d) < 1e-4) { d = vec2(0.0); return orig; }
+  } else {
+` : ""}  float travel = m * (uHMax - uHMin);
   if (travel < 0.05) return orig;
   float n = clamp(ceil(travel * uTexPerPx / 1.5) + 3.0, 3.0, uMaxSteps);
   float hPrev = uHMax, hit = -1.0;
@@ -98,12 +134,19 @@ vec4 lean(vec4 orig, vec2 gx, vec2 gy, out vec2 d, out float h){
   }
   d = -L * (h - uGround);
   if (dot(d, d) < 1e-4) { d = vec2(0.0); return orig; }
-  vec2 tc = vTextureCoord + d * inputSize.zw;
+${tile ? "  }\n" : ""}  vec2 tc = vTextureCoord + d * inputSize.zw;
   vec4 c;
   if (tc.x >= inputClamp.x && tc.y >= inputClamp.y && tc.x <= inputClamp.z && tc.y <= inputClamp.w) c = textureLod(uSampler, tc, 0.0);
-  else c = textureGrad(uMap, clamp(uvOf(d), 0.0, 1.0), gx, gy);
+${tile ? `  else {
+    // (off screen: the tile's own texture; outside the tile nothing)
+    vec2 tu = (otherMatrix * vec3(tc, 1.0)).xy;
+    c = tu.x >= 0.0 && tu.y >= 0.0 && tu.x <= 1.0 && tu.y <= 1.0 ? textureGrad(uMap, tu, gx, gy) * uAlpha : vec4(0.0);
+  }
+  // the tile moves with the surface it lies on: where that surface shows no tile, the pixel is empty (the map shows through)
+  if (c.a <= 0.004) { d = vec2(0.0); return vec4(0.0); }
+  return c;` : `  else c = textureGrad(uMap, clamp(uvOf(d), 0.0, 1.0), gx, gy);
   if (c.a <= 0.004) { d = vec2(0.0); return orig; }
-  return vec4(c.rgb / c.a * orig.a, orig.a);
+  return vec4(c.rgb / c.a * orig.a, orig.a);`}
 }
 ${light ? `
 // direct light at the surface (flat position P, height h): spot * Lambert * shadow
@@ -114,7 +157,8 @@ float direct(vec2 P, float h){
   if (att < 0.004) return 0.0;
   vec2 puv = uvOf(P - vScreen);
   vec2 e = clamp((textureLod(uSlope, puv, 0.0).rg * 255.0 - 128.0) / 127.0, -1.0, 1.0);
-  vec2 sl = sign(e) * e * e * ${SLOPE_MAX.toFixed(6)} * (uZR * uTexPerPx);   // screen px of height per screen px
+  vec2 sl = sign(e) * e * e * ${SLOPE_MAX.toFixed(6)} * (uZR * uTexPerPx);   // screen px of height per screen px${tile ? `
+  if (uTileH >= 0.0) sl = vec2(0.0);   // (a raised tile is a flat plane)` : ""}
   vec3 nrm = vec3(-sl, 1.0);
   float z = (h - uGround) * uZR;
   vec3 Lv = vec3(v, uLightZ - z);
@@ -142,12 +186,13 @@ float direct(vec2 P, float h){
 ` : ""}
 void main(void){
   // (derivatives before any branch: later reads sit in non-uniform control flow; the input and depth have no mipmaps)
-  vec2 gx = dFdx(vMapUv), gy = dFdy(vMapUv);
+  vec2 gx = dFdx(${tile ? "vTileUv" : "vMapUv"}), gy = dFdy(${tile ? "vTileUv" : "vMapUv"});
   vec4 orig = textureLod(uSampler, vTextureCoord, 0.0);
-  if (orig.a <= 0.0) { fragColor = orig; return; }
-  vec2 d; float h;
+${tile ? "" : `  if (orig.a <= 0.0) { fragColor = orig; return; }
+`}  vec2 d; float h;
   vec4 c = lean(orig, gx, gy, d, h);
-${light ? `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;
+${tile ? `  if (c.a <= 0.0) { fragColor = vec4(0.0); return; }
+` : ""}${light ? `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;
   vec3 a = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
   vec3 x = a * (uAmb + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k;
   // highlights roll off above max(knee, the map's own colour) instead of clipping: lit concrete keeps its texture
@@ -160,7 +205,8 @@ ${light ? `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) 
 export const FS = fragmentSource(false);
 
 /** The shared program (PIXI caches programs by source: the filter built later gets this same object, warmed or not). */
-export const program = (light = false) => PIXI.Program.from(VS, fragmentSource(light), light ? "moinens-map-parallax-light" : "moinens-map-parallax");
+export const program = (light = false, tile = false) => PIXI.Program.from(tile ? VS_TILE : VS, fragmentSource(light, tile),
+  `moinens-map-parallax${tile ? "-tile" : ""}${light ? "-light" : ""}`);
 
 let StripClass = null;
 /**
@@ -243,7 +289,8 @@ export function filterClass() {
       this.light = light;
       this.padding = 0;
       this.info = info;
-      this.state = state;
+      // (not `state`: PIXI.Filter#state is its WebGL blend state; a function there left blending undefined)
+      this.frameState = state;
       this._m = new PIXI.Matrix();
       this.applies = 0;
       this.cpuMs = 0;
@@ -251,7 +298,7 @@ export function filterClass() {
 
     apply(filterManager, input, output, clearMode) {
       const t0 = performance.now();
-      const s = this.state(), u = this.uniforms, mesh = s?.mesh;
+      const s = this.frameState(), u = this.uniforms, mesh = s?.mesh;
       if (mesh && !mesh.destroyed && mesh._texture?.orig?.width) {
         const m = filterManager.calculateSpriteMatrix(this._m, mesh);
         u.otherMatrix = m;
@@ -280,4 +327,68 @@ export function filterClass() {
     }
   };
   return FilterClass;
+}
+
+let TileFilterClass = null;
+/**
+ * One tile's filter (tiles.mjs): the tile program over the scene's depth (and slope) textures. `state()` is the view's
+ * per-frame state (main.mjs frameState: the same lean / light values the background uses this frame, plus `s2m`, the screen px
+ * -> map uv matrix of the background mesh, and `texPerPx`). `mesh` is the tile's PrimarySpriteMesh.
+ */
+export function tileFilterClass() {
+  if (TileFilterClass) return TileFilterClass;
+  TileFilterClass = class MapParallaxTileFilter extends PIXI.Filter {
+    constructor(depthTex, info, state, slopeTex = null) {
+      const light = !!slopeTex;
+      super(VS_TILE, fragmentSource(light, true), {
+        uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uAlpha: 1, uTileH: -1,
+        uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
+        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS,
+        ...(light ? {
+          uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
+          uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
+        } : {})
+      });
+      this.light = light;
+      this.padding = 0;
+      this.info = info;
+      // (not `state`: PIXI.Filter#state is its WebGL blend state; a function there left blending undefined)
+      this.frameState = state;
+      this.mesh = null;
+      /** < 0: draped on the scene depth; else the raised tile's height (0..1 depth units; main.mjs raisedHeight) */
+      this.tileH = -1;
+      this._m = new PIXI.Matrix();
+      this.applies = 0;
+    }
+
+    apply(filterManager, input, output, clearMode) {
+      const s = this.frameState(), u = this.uniforms, mesh = this.mesh;
+      if (s?.s2m && mesh && !mesh.destroyed && mesh._texture?.orig?.width) {
+        u.otherMatrix = filterManager.calculateSpriteMatrix(this._m, mesh);
+        const M = s.s2m;
+        u.uScreenMap = M;
+        u.uS2U[0] = M.a; u.uS2U[1] = M.b; u.uS2U[2] = M.c; u.uS2U[3] = M.d;
+        u.uTexPerPx = s.texPerPx;
+        u.uCenter[0] = s.cx; u.uCenter[1] = s.cy;
+        u.uKZ = s.kz; u.uCap = s.cap;
+        u.uMap = mesh._texture;
+        u.uAlpha = mesh.worldAlpha ?? 1;
+        u.uTileH = this.tileH;
+        if (this.light) {
+          const l = s.light;
+          if (l) {
+            u.uLightS[0] = l.x; u.uLightS[1] = l.y; u.uLightR = Math.max(1, l.radius); u.uLightZ = Math.max(1, l.lz); u.uZR = Math.max(1e-3, l.zr);
+            u.uLightCol[0] = l.col[0]; u.uLightCol[1] = l.col[1]; u.uLightCol[2] = l.col[2]; u.uAmb = l.amb;
+          } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+        }
+      } else {
+        // (no background this frame: the tile as drawn)
+        u.uKZ = 0;
+        if (this.light) { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+      }
+      this.applies++;
+      filterManager.applyFilter(this, input, output, clearMode);
+    }
+  };
+  return TileFilterClass;
 }

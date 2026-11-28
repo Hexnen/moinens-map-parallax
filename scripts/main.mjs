@@ -15,10 +15,11 @@ import {
   mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
-import { program, filterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
+import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
+import { tileOptedOut, tileSceneRect, tileWanted, screenToUv, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
 import { lightUniforms, follow } from "./light.mjs";
 import { warmProgram } from "./gl-warm.mjs";
-import { registerSceneConfig } from "./scene-config.mjs";
+import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const AIGEN_ID = "moinens-ai-gen";
@@ -222,10 +223,22 @@ async function runJob(kind, jobData) {
 
 // ------------------------------------------------------------------ the live view
 
-/** Per-frame inputs of the filter (cheap: read in its apply). */
-function filterState() {
+/**
+ * Per-frame inputs of the filters, computed once per frame (the background and every tile filter read the same values: one
+ * displacement field, one light position).
+ */
+function frameState() {
   const v = view;
   if (!v?.mesh) return null;
+  const key = canvas.app.ticker.lastTime;
+  if (v.fs && v.fsKey === key) return v.fs;
+  v.fsKey = key;
+  v.fs = filterState(v);
+  return v.fs;
+}
+
+/** Per-frame inputs of the filters (cheap). */
+function filterState(v) {
   const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height;
   const now = performance.now(), amount = v.fadeT0 ? fadeAt(now - v.fadeT0) : 0;
   const zoom = canvas.stage?.scale?.x ?? 1, grid = canvas.dimensions?.size ?? 100;
@@ -237,8 +250,21 @@ function filterState() {
     mesh: v.mesh, cx: sw / 2, cy: sh / 2,
     kz: pa > 0 ? kFor(v.d.strength, grid, pa) * zoom : 0,
     cap: pa > 0 ? capPx(v.d.cap, sw, sh) * pa : 0,
-    light: v.d.light ? lightState(v, now, sw, sh, grid, zoom, amount) : null
+    light: v.d.light ? lightState(v, now, sw, sh, grid, zoom, amount) : null,
+    ...(v.tiles ? bgMapping(v) : null)
   };
+}
+
+/** Tiles: screen px -> map uv of the background mesh (the uv at which the depth is read) and depth texels per screen px. */
+function bgMapping(v) {
+  const mesh = v.mesh, o = mesh?._texture?.orig;
+  if (!mesh || mesh.destroyed || !o?.width) return null;
+  const wt = mesh.worldTransform, m = screenToUv(wt, o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
+  if (!m) return null;
+  const M = v.s2m ??= new PIXI.Matrix();
+  M.set(m.a, m.b, m.c, m.d, m.tx, m.ty);
+  const screenW = Math.hypot(wt.a, wt.b) * o.width;
+  return { s2m: M, texPerPx: screenW > 0 ? v.info.w / screenW : 1 };
 }
 
 /** The light this frame: follows the pointer (screen px of the board), its uniforms (light.mjs). */
@@ -297,6 +323,8 @@ function stop() {
   const v = view;
   if (!v) return;
   canvas?.app?.ticker?.remove?.(v.tick);
+  tilesListen(v, false);
+  detachTiles(v);
   detachFilter();
   view = null;
   lightListen(false);
@@ -337,6 +365,8 @@ function start(cold) {
   if (d.light) lightListen(true);
   const tl = performance.now();
   v.linkP = warmProgram(canvas.app.renderer, p, live).catch(() => false).finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
+  // tiles have their own program (tiles.mjs): linked in the background too, only when the scene has tiles (else on demand)
+  if (canvas.tiles?.placeables?.length) warmTiles(v);
   v.tick = () => tick(v);
   canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
   if (!cold) v.frames = 2;
@@ -390,6 +420,7 @@ async function load(v) {
   v.times.workerMs = r.ms;
   v.info = { w: r.w, h: r.h, ground: r.ground, groundAuto: r.groundAuto, hMin: r.hMin, hMax: r.hMax, srcW: r.srcW, srcH: r.srcH, mapW, mapH, align };
   v.times.slopeMs = r.slopeMs;
+  v.blocks = r.blocks ?? null;
   v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));
   if (r.g) v.slopeBase = depthBaseTexture(stripResource(r.g, r.w, r.h, 2));
   v.phase = "upload";
@@ -432,9 +463,12 @@ function tick(v) {
     }
     case "link":
       if (!v.linked && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
-      v.filter = new (filterClass())(new PIXI.Texture(v.base), v.info, filterState, v.slopeBase ? new PIXI.Texture(v.slopeBase) : null);
+      v.depthTex = new PIXI.Texture(v.base);
+      v.slopeTex = v.slopeBase ? new PIXI.Texture(v.slopeBase) : null;
+      v.filter = new (filterClass())(v.depthTex, v.info, frameState, v.slopeTex);
       attach();
       v.phase = "live"; v.status = "live";
+      tilesListen(v, true);
       v.times.live = performance.now() - v.t0;
       return;
     case "live":
@@ -449,6 +483,107 @@ function tick(v) {
   }
 }
 
+// ------------------------------------------------------------------ tiles (tiles.mjs)
+
+/** Link the tile program in the background (once per view); tile filters wait for it. */
+function warmTiles(v) {
+  if (v.tileLinkP) return;
+  const live = () => job === v.my && view === v, t0 = performance.now();
+  v.tileLinkP = warmProgram(canvas.app.renderer, program(v.d.light, true), live).catch(() => false)
+    .finally(() => { v.tileLinked = true; v.times.tileLink = performance.now() - t0; });
+}
+
+function tilesListen(v, on) {
+  const r = canvas?.app?.renderer;
+  if (!r) return;
+  if (on && !v.onPre) { v.onPre = () => syncTiles(v); v.tiles ??= new Map(); r.on("prerender", v.onPre); }
+  else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
+}
+
+const isTileOff = (tile) => tileOptedOut(tile?.document?.flags?.[MODULE_ID]);
+
+/**
+ * Before each render: tiles that are visible, not opted out, over the map and on screen carry their own tile filter; the rest
+ * have none (a tile off screen or opted out costs nothing). The tile filters read the frame's shared state (frameState).
+ */
+function syncTiles(v) {
+  if (view !== v || v.phase !== "live" || !v.filter || v.hold) return;
+  const placeables = canvas.tiles?.placeables ?? [];
+  const tiles = v.tiles;
+  if (!placeables.length && !tiles.size) return;
+  if (!v.tileLinked) { warmTiles(v); return; }
+  const t0 = performance.now();
+  const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height, st = canvas.stage;
+  const viewT = { pivotX: st.pivot.x, pivotY: st.pivot.y, zoom: st.scale.x, posX: st.position.x, posY: st.position.y };
+  const dims = canvas.dimensions, map = dims?.sceneRect ?? { x: 0, y: 0, width: dims?.width ?? 0, height: dims?.height ?? 0 };
+  const mapR = { x: map.x, y: map.y, w: map.width, h: map.height };
+  // (padding from the settings, not frameState: that is read in the filters' apply, after the transforms of this frame)
+  const cap = v.d.parallax || v.parLin > 0 ? capPx(v.d.cap, sw, sh) : 0, pad = tilePadding(cap);
+  // parallax only: a tile on flat ground (and that far around) would not change at all; it gets no filter
+  const flatSkip = !v.d.light && v.blocks, margin = cap / Math.max(1e-3, viewT.zoom) + 2, groundQ = Math.round(v.info.ground * 255);
+  const seen = v.tileSeen ??= new Set(), present = v.tilePresent ??= new Set();
+  seen.clear(); present.clear();
+  let n = 0;
+  for (const tile of placeables) {
+    const mesh = tile.mesh;
+    if (!mesh || mesh.destroyed) { present.add(tile.document?.id ?? tile.id); continue; }
+    const vis = mesh.visible && mesh.renderable !== false && tile.visible !== false;
+    const doc = tile.document, rect = tileSceneRect(doc);
+    const want = tileWanted({ visible: vis, optOut: isTileOff(tile), sceneRect: rect }, mapR, { w: sw, h: sh }, viewT)
+      && !(flatSkip && !isRaised(doc?.elevation, canvas.level?.elevation?.bottom ?? 0) && flatUnder(v.blocks, v.info.w, v.info.h, rect, mapR, margin, groundQ));
+    const id = tile.document?.id ?? tile.id;
+    present.add(id);
+    let e = tiles.get(id);
+    if (!want) { if (e?.mesh) detachTile(e); continue; }
+    if (!e) { e = { filter: new (tileFilterClass())(v.depthTex, v.info, frameState, v.slopeTex), mesh: null }; tiles.set(id, e); }
+    seen.add(id);
+    e.filter.padding = pad;
+    // raised tiles (above the level's floor, e.g. roofs) move as one rigid plane at the highest map point under them
+    const key = `${rect.x},${rect.y},${rect.w},${rect.h},${doc?.elevation}`;
+    if (e.key !== key) {
+      e.key = key;
+      e.filter.tileH = isRaised(doc?.elevation, canvas.level?.elevation?.bottom ?? 0)
+        ? raisedHeight(v.base.resource.data, v.info.w, v.info.h, rect, mapR, v.info.ground) : -1;
+    }
+    if (e.mesh !== mesh || !mesh.filters?.includes(e.filter)) attachTile(e, mesh);
+    n++;
+  }
+  // tiles that went away (deleted, or no longer in the list)
+  if (tiles.size > n) {
+    for (const [id, e] of tiles) {
+      if (seen.has(id)) continue;
+      if (e.mesh) detachTile(e);
+      if (!present.has(id)) { try { e.filter.destroy(); } catch { /* gone */ } tiles.delete(id); }
+    }
+  }
+  v.tileCount = n;
+  v.tileCpuMs = (v.tileCpuMs ?? 0) + performance.now() - t0;
+}
+
+function attachTile(e, mesh) {
+  if (e.mesh && e.mesh !== mesh) detachTile(e);
+  e.mesh = mesh;
+  e.filter.mesh = mesh;
+  const list = (mesh.filters ?? []).filter((f) => f !== e.filter);
+  mesh.filters = [e.filter, ...list];
+}
+
+function detachTile(e) {
+  const mesh = e.mesh;
+  if (mesh && !mesh.destroyed && mesh.filters?.includes(e.filter)) {
+    const rest = mesh.filters.filter((f) => f !== e.filter);
+    mesh.filters = rest.length ? rest : null;
+  }
+  e.mesh = null;
+  e.filter.mesh = null;
+}
+
+function detachTiles(v) {
+  if (!v?.tiles) return;
+  for (const e of v.tiles.values()) { detachTile(e); try { e.filter.destroy(); } catch { /* gone */ } }
+  v.tiles.clear();
+}
+
 function refresh(why = "") {
   if (!canvas?.ready) return;
   start(false);
@@ -460,6 +595,7 @@ function refresh(why = "") {
 Hooks.once("init", () => {
   registerSettings();
   registerSceneConfig(MODULE_ID);
+  registerTileConfig(MODULE_ID);
   try {
     rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
     rmq?.addEventListener?.("change", () => updateLook());
@@ -475,6 +611,7 @@ Hooks.once("init", () => {
         fade: v?.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0, applies: v?.filter?.applies ?? 0, cpuMs: v?.filter?.cpuMs ?? 0,
         light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase } : null,
         parallax: v ? easeRamp(v.parLin ?? 0) : 0,
+        tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0 } : null,
         error: v?.error ?? "", stats: { ...stats }
       };
     },
@@ -487,7 +624,14 @@ Hooks.once("init", () => {
       return true;
     },
     /** Checks only: the filter off / on without unloading (A/B of the GPU cost). */
-    setAttached(on) { if (!view?.filter) return false; view.hold = !on; if (on) attach(); else detachFilter(); return true; }
+    setAttached(on) {
+      const v = view;
+      if (!v?.filter) return false;
+      v.hold = !on;
+      if (on) attach();
+      else { for (const e of v.tiles?.values() ?? []) detachTile(e); detachFilter(); }
+      return true;
+    }
   };
 });
 

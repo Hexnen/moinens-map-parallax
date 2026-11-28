@@ -218,3 +218,125 @@ częściowo pokryty przy wygładzaniu i pas skopiowany z niego przy przesunięci
 
 Zweryfikowane [T]: `node dev/run-tests.mjs` (test-core 12, test-light 13, test-prep 7, test-strip 3). Niezweryfikowane na
 żywo: scena wielopoziomowa, MG z „Wyłącz u mnie”, zapis i odczyt `auto` przez serwer, usunięcie całego zakresu flag.
+
+## Kafle (2026-11-28, prośba właściciela)
+
+„Kafle powinny być pod wpływem efektów modułu: światło, cień i paralaksa, bez własnej paralaksy, ale mają reagować na tę
+z modułu”. Do tej pory filtr siedział tylko na tle.
+
+### Co robi
+
+- Każdy kafel na ekranie dostaje **własny filtr kafla** (`filter.mjs` program `-tile`, `-tile-light`), który liczy
+  **tę samą paralaksę i to samo światło co tło**, na **głębi sceny** pod kaflem. Kafel nie ma własnej głębi.
+- **Kafle na podłodze są „położone” na mapie**: każdy piksel kafla ma wysokość mapy pod sobą, więc kafel na betonie stoi,
+  kafel nad skrzynią / kontenerem wychyla się i jest oświetlony jak ta skrzynia, a kafel częściowo nad obiektem a częściowo
+  na podłodze wychyla się tylko tam, gdzie leży na obiekcie. Kafel i tło mają **jedno pole przesunięć** (ten sam marsz, te
+  same uniformy z jednej klatki), więc nie ma szwów ani pływania między nimi. Obiekt mapy, który przy wychyleniu zasłania
+  podłogę, zasłania też leżący na niej kafel (tam, gdzie powierzchnia nie ma kafla, piksel jest pusty i widać tło).
+- **Światło i cienie** padają na kafle tak jak na tło: Lambert z nachyleń mapy, plama, krótkie cienie od obiektów mapy,
+  przyciemnienie poza plamą (`uAmb`) — bez tego kafle świeciłyby jaśniej niż przyciemniona mapa. Kafle nie rzucają cieni
+  (nie mają wysokości).
+- **Kafle uniesione** (wysokość kafla > dół poziomu, np. dach / kafel „nad głową”) nie są kładzione: poruszają się jako
+  **jedna sztywna płaska płyta** na wysokości najwyższego punktu mapy pod nimi (`tiles.mjs raisedHeight`) i są oświetlone jak
+  płaska płyta. Pierwsza wersja kładła też dachy — dach nad antresolą wnętrza zaginał się na krawędzi ściany; po zmianie jest
+  sztywny [Z: klipy].
+- Poza ekranem (z marginesem 64 px), niewidoczne, poza mapą (brak głębi) i wyłączone kafle nie mają filtra (zero kosztu).
+  W samej paralaksie kafel na całkiem płaskiej podłodze (z marginesem wychylenia) też nie dostaje filtra (`flatUnder`, siatka
+  maksimów 8×8 liczona w workerze); na mapach MoGe-3 podłoga jest płaska tylko w ~50 % tekseli, więc tam to rzadko działa.
+- Przełączniki działają dla kafli tak samo jak dla tła [Z, lane 8]: samo światło (klient / świat / scena: `uKZ` = 0, światło
+  zostaje, bez przeładowania), oba wył. → brak filtrów, sama paralaksa (osobny program bez światła), ograniczony ruch (emulacja
+  mediów: paralaksa 0, światło zostaje), „Paralaksa map” świata wył./wł. na żywo.
+- **Wyłączenie dla jednego kafla**: konfiguracja kafla → zakładka **Wygląd** → „Paralaksa mapy” → **„Bez paralaksy i światła
+  mapy”** (`flags.moinens-map-parallax.tileOff`, tylko MG). Działa na żywo [Z: zapis z okna, filtr znika w następnej klatce].
+
+### Poprawka przy okazji (tło też)
+
+Filtr tła trzymał funkcję stanu klatki w `this.state`, a to w PIXI.Filter jest **stan blendingu WebGL**. Tło jest
+nieprzezroczyste, więc nie było tego widać; filtry kafli rysowały przez to czarne prostokąty zamiast przezroczystości.
+Przemianowane na `frameState` w obu klasach (tło ma teraz normalny blending).
+
+### Ustawienia
+
+Brak nowych ustawień świata / klienta / sceny. Nowa flaga kafla `tileOff` (okno kafla). Stałe: `TILE_MARGIN_PX` 64,
+`BLOCK` 8 (`scripts/tiles.mjs`); padding filtra kafla = bieżący limit wychylenia + 2 px (0 w trybie samego światła).
+
+### Wydajność (RTX 3070 Ti, ANGLE D3D11, chrome-headless-shell, lane 8, 1920×1080, światło wł. = najgorszy przypadek)
+
+**Cała klatka** (`MX.gpu`: timer query na całym ticku, moduł wł. vs wył. naprzemiennie blokami, ścieżka pan + zoom 0,6–1,4,
+360 klatek) — dodatek modułu (tło + światło + kafle) [Z]:
+
+| kafli w scenie (yard) | widocznych z filtrem (med / max) | GPU dodatek med | GPU klatki wł. p95 | CPU (wall) wł. vs wył. med |
+|---|---|---|---|---|
+| 6 (prawdziwe) | 3 / 6 | **+0,37 ms** | 3,5 ms | 0,4 vs 0,3 ms |
+| 66 | 31 / 51 | **+0,98 ms** | 4,2 ms | 0,6 vs 0,3 ms |
+| 206 (stres) | 96 / 181 | **+2,13 ms** | 4,5 ms | 1,1 vs 0,5 ms |
+
+- Same kafle, izolowany pomiar (tylko siatki kafli z filtrem vs bez, do celu wielkości ekranu): 6 kafli +0,08 ms med
+  (p95 +0,13), 66 kafli +0,54 ms (p95 +0,91), 206 kafli +1,0 ms med. Przy 206 kaflach i oddaleniu (157 kafli na ekranie)
+  pojedyncze klatki tego pomiaru miały do 12 ms; w pomiarze całej klatki p95 = 4,5 ms. Stała poza: 160 kafli, zoom 0,6:
+  nasz filtr 1,42 ms vs **pusty `AlphaFilter` 3,1 ms** — koszt to głównie przełączenia celu renderowania na kafel (jeden
+  przebieg filtra na kafel), nie shader.
+- Synchronizacja kafli na CPU (`prerender`): 0,02 ms/klatkę przy 6 kaflach, 0,06 przy 66, 0,12–0,16 przy 206.
+- Budżet 6,06 ms (165 Hz): zwykła scena z kilkoma–kilkudziesięcioma kaflami mieści się z zapasem (+0,4…1 ms); 150+ kafli
+  na ekranie ze światłem to ~1/3 budżetu. [W] GTX 1080: ok. 2–3× więcej.
+- **Zimne wejście**: program kafli łączony w tle (`KHR_parallel_shader_compile`) tylko gdy scena ma kafle (19–26 ms, poza
+  wątkiem), filtry kafli powstają dopiero po „live”; siatka maksimów liczona w workerze. Wejście na wnętrze z 5 kaflami,
+  2 × kafle wł. / 2 × wył. (flaga `tileOff` na wszystkich), po przeładowaniu strony: **0 klatek > 33 ms w obu**, maks.
+  16,8 ms (stały zegar 60 Hz shella), live po 329–338 ms w obu [Z, ciepły cache shaderów przeglądarki; świeżego profilu
+  nie robiłem].
+
+### Jakość (ocena w ruchu)
+
+- **Test szwu** [Z]: kafel będący dokładnym wycinkiem mapy (210×200 px mapy, położony dokładnie w swoim miejscu) przy
+  paralaksie + świetle nad kaflem, 4 pozy kamery (zoom 0,7–1,4, kafel w środku / na brzegu ekranu): kadr z kaflem vs bez
+  kafla różni się średnio o **0,001–0,05 poziomu** (0–0,3 % pikseli > 4, maks. 24 — tylko pas zewnętrznej krawędzi kafla,
+  która przy wychyleniu wchodzi w mierzony prostokąt). Czyli kafel na mapie pokazuje dokładnie to, co tło.
+- Klipy: skrzynie na naczepie ciężarówki z mapy jadą razem z naczepą przy przejeździe kamery, spodek i beczki na podłodze
+  stoją, zielona skrzynia na dachu budynku i na stosie kontenerów wychyla się z nimi, światło i cienie przechodzą przez kafle
+  bez granicy, dachy (uniesione) przesuwają się sztywno i są równo oświetlone.
+- Klip: `dev/videos/tiles/tiles_yard_interior_moge3.webm` (VP9, 1280×720, 30 kl./s, 37 s, 13 MB; pasek
+  `…_strip.jpg`): industrial-yard, potem warehouse-interior, głębia MoGe-3, domyślne światło, paralaksa wł. Kafle testowe:
+  wycięte z kafli ai-gen właściciela (spodek, ciężarówka, zielona skrzynia, białe skrzynie, beczki) + narysowany dach
+  z blachy (uniesiony, wysokość 20). Kursor to nakładka testowa.
+
+### Zweryfikowane / niezweryfikowane
+
+- [T] `node dev/run-tests.mjs`: test-core 12, test-light 13, test-prep 7, test-strip 3, **test-tiles 11** — prostokąt kafla
+  (v14: x, y = punkt zaczepienia, domyślnie środek; obrót wokół niego), ekran, odcinanie, opt-out, macierz ekran → uv tła
+  równa tej z `calculateSpriteMatrix`, „wycinek mapy pokazuje to co tło” (jedno pole przesunięć), padding, kafle uniesione
+  i ich wysokość, siatka maksimów i `flatUnder`, wariant shadera (program tła bez zmian bajt w bajt).
+- [Z] Wszystko wyżej na lane 8 jako MG (claude).
+- Niezweryfikowane: gracz (nie-MG) na żywo [W: ta sama logika, flagi kafli czytane przez wszystkich]; kafle wideo (brak
+  pliku testowego; filtr bierze to, co narysowano w danej klatce, więc powinny działać); kafle na innych poziomach v14;
+  zanikanie dachu przy tokenie pod spodem (przejście przez filtr, nie sprawdzałem okiem); świeży profil przeglądarki dla
+  zimnego wejścia; GTX 1080; 4K.
+
+### Decyzje tymczasowe (czekają na właściciela)
+
+1. **Kafle na podłodze są kładzione na mapę** (każdy piksel ma wysokość mapy pod sobą), więc kafel przechodzący przez
+   krawędź obiektu „zagina się” razem z mapą. Alternatywa: każdy kafel jako sztywna płyta na jednej wysokości.
+2. **Kafel uniesiony = wysokość kafla > dół bieżącego poziomu** (dach, kafel nad głową): sztywna płaska płyta na najwyższym
+   punkcie mapy pod nim, oświetlona jak płaska; nie rzuca cieni.
+3. **Kafle innych poziomów**: dostają filtr tylko te, które Foundry rysuje (widoczne) na bieżącym poziomie; wszystkie
+   reagują na głębię bieżącego tła.
+4. **Kafle wideo**: objęte efektami jak każdy kafel (tło wideo dalej wyłącza moduł).
+5. **Zanikanie dachu** (occlusion fade): bez zmian — Foundry rysuje kafel z zanikiem, filtr bierze wynik.
+6. **Wyłączenie dla kafla**: pole „Bez paralaksy i światła mapy” w zakładce Wygląd (MG); domyślnie kafle biorą efekty.
+   Brak przełącznika „kafle” na scenę / świat.
+7. Kafle poza mapą (w obramowaniu sceny) nie dostają efektów (nie ma pod nimi głębi).
+
+### Pliki
+
+- `scripts/tiles.mjs` (nowy, czysty): wybór kafli, prostokąt, macierz ekran → uv tła, padding, kafle uniesione,
+  `blockMax` / `flatUnder`.
+- `scripts/filter.mjs`: `VS_TILE`, `fragmentSource(light, tile)` (wariant kafla; tło bez zmian), `tileFilterClass()`,
+  `program(light, tile)`, `state` → `frameState`.
+- `scripts/main.mjs`: `frameState()` (stan raz na klatkę dla tła i wszystkich kafli), `syncTiles` na `prerender`,
+  rozgrzewanie programu kafli, sprzątanie, `api.status().tiles`, `setAttached` zdejmuje też kafle.
+- `scripts/depth-io.mjs`, `depth-worker.mjs`: siatka maksimów `blocks`.
+- `scripts/scene-config.mjs`: `registerTileConfig` (pole w oknie kafla). `lang/en.json`, `lang/pl.json`: `MMPX.Tile.*`.
+- `dev/test-tiles.mjs`.
+
+Sprzątanie: sceny testowe usunięte, The Warehouse aktywna, pauza wł., moduł usunięty z `core.moduleConfiguration` lane 8,
+ustawienia modułu (świat + localStorage) usunięte, junction modułu, mapy, głębie i kafle testowe usunięte z lane 8, serwer
+lane 8 zatrzymany, lock usunięty, przeglądarka zamknięta, sloty oddane. Nic nie działa.

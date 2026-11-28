@@ -43,5 +43,8 @@
   "MMPX.Scene.LightRadiusHint": "Wielkość oświetlonego koła w polach siatki.",
   "MMPX.Scene.LightShade": "Przyciemnienie reszty",
   "MMPX.Scene.LightShadeHint": "O ile ciemniejsza jest mapa z dala od światła (0 = wcale).",
-  "MMPX.Scene.LightColor": "Kolor światła"
+  "MMPX.Scene.LightColor": "Kolor światła",
+  "MMPX.Tile.Legend": "Paralaksa mapy",
+  "MMPX.Tile.Off": "Bez paralaksy i światła mapy",
+  "MMPX.Tile.OffHint": "Kafle leżą na mapie pod sobą: na podłodze stoją, nad skrzynią wychylają się i są oświetlone jak skrzynia, padają na nie światło z kursora i cienie. Zaznacz, żeby ten kafel został płaski i nieoświetlony."
 }

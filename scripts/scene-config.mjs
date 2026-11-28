@@ -108,3 +108,31 @@ export function registerSceneConfig(MODULE_ID) {
     } catch (e) { console.warn(`${MODULE_ID} | scene config`, e); }
   });
 }
+
+/**
+ * The per-tile opt-out (tiles.mjs, provisional): a box in the tile configuration's Appearance tab, GM only, named
+ * `flags.<module>.tileOff` so the window's own Save writes it. Tiles take the map's effects by default.
+ */
+export function registerTileConfig(MODULE_ID) {
+  Hooks.on("renderTileConfig", (app, element) => {
+    try {
+      if (!game.user?.isGM) return;
+      const root = element instanceof HTMLElement ? element : element?.[0];
+      const tile = app.document;
+      if (!root || !tile || root.querySelector(".mmpx-tile")) return;
+      const tab = root.querySelector('[data-application-part="appearance"]') ?? root.querySelector('.tab[data-tab="appearance"]');
+      if (!tab) return;
+      const L = (k) => esc(game.i18n.localize(`MMPX.Tile.${k}`));
+      const fs = document.createElement("fieldset");
+      fs.className = "mmpx-tile";
+      fs.innerHTML = `
+        <legend>${L("Legend")}</legend>
+        <div class="form-group">
+          <label>${L("Off")}</label>
+          <div class="form-fields"><input type="checkbox" name="flags.${MODULE_ID}.tileOff" ${tile.flags?.[MODULE_ID]?.tileOff === true ? "checked" : ""}></div>
+          <p class="hint">${L("OffHint")}</p>
+        </div>`;
+      tab.append(fs);
+    } catch (e) { console.warn(`${MODULE_ID} | tile config`, e); }
+  });
+}

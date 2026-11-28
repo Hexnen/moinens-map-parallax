@@ -5,6 +5,7 @@ import { drawTransform } from "./core.mjs";
 import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
 import { slopeMap } from "./light.mjs";
+import { blockMax } from "./tiles.mjs";
 
 const makeCanvas = (w, h) => (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h)
   : Object.assign(document.createElement("canvas"), { width: w, height: h }));
@@ -27,7 +28,7 @@ function pixelsOf(bmp, w, h, transform = null) {
 /**
  * The depth texture data of one map. job = {url, mapW, mapH, w, h, align, ground, clean, light}. With `light` also the slope
  * map of the cursor light (RG bytes, light.mjs slopeMap) as `g`.
- * @returns {{q: Uint8Array, g?: Uint8Array, w, h, ground, groundAuto, hMin, hMax, srcW, srcH, ms, slopeMs?}}
+ * @returns {{q: Uint8Array, g?: Uint8Array, blocks: {m, mw, mh}, w, h, ground, groundAuto, hMin, hMax, srcW, srcH, ms, slopeMs?}}
  */
 export async function loadDepth(job) {
   const t0 = performance.now();
@@ -38,6 +39,8 @@ export async function loadDepth(job) {
     const D = heightsFromRgba(rgba, job.w, job.h);
     const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: !!job.light });
     if (job.light) { const ts = performance.now(); r.g = slopeMap(S, job.w, job.h); r.slopeMs = performance.now() - ts; }
+    // tiles: the coarse max grid for the flat-floor test (tiles.mjs flatUnder; 1/64 of the depth, one pass)
+    r.blocks = blockMax(r.q, job.w, job.h);
     return { ...r, w: job.w, h: job.h, srcW: bmp.width, srcH: bmp.height, ms: performance.now() - t0 };
   } finally { bmp.close?.(); }
 }
