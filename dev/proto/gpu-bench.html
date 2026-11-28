@@ -1,0 +1,158 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Map parallax GPU bench</title>
+<style>body{background:#111;color:#ddd;font:13px monospace;margin:12px}canvas{width:320px;height:180px;border:1px solid #444}</style></head>
+<body><canvas id="c" width="64" height="64"></canvas><pre id="o">running…</pre>
+<script>
+// Throwaway GPU bench for the map-parallax proposal (no Foundry). Draws the whole-map parallax pass (the planned shader:
+// ai-gen's ray search + hole fill, camera-perspective offsets) into an offscreen target at screen sizes, over the REAL
+// street map (4320x7680, assets/qcjm17wx4u7c1.webp) with a synthetic depth at 1/f of the map's side. Time per pass =
+// CPU wall time of K passes closed by a 1-px readPixels (GPU sync), median of 5 batches. Also: cold link of the program,
+// depth upload time per size, map upload time.
+const O = document.getElementById("o"); const log = (s) => { O.textContent += "\n" + s; };
+O.textContent = "";
+const gl = document.getElementById("c").getContext("webgl2", { antialias: false, powerPreference: "high-performance" });
+const pcs = gl.getExtension("KHR_parallel_shader_compile");
+gl.getExtension("EXT_color_buffer_float");
+const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+log("GPU: " + (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : "?") + " | MAX_TEXTURE_SIZE " + gl.getParameter(gl.MAX_TEXTURE_SIZE));
+
+const VS = `#version 300 es
+out vec2 vS; void main(){ vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); vS = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }`;
+const FS = (opts) => `#version 300 es
+precision highp float;
+in vec2 vS; out vec4 o;
+uniform sampler2D uMap, uDep;      // map RGBA8 (mipmapped); depth: r = height, g = local min (hole fill)
+uniform vec2 uScreen, uCam, uMapSize, uDTexel;   // screen px, camera centre (map px), map px
+uniform float uZoom, uK, uCap, uFocus, uSteps;
+uniform vec3 uLight;               // light (map px, height px) for the light variant
+float H(vec2 p){ return textureLod(uDep, p, 0.0).r; }
+void main(){
+  vec2 sp = vS * uScreen;                               // screen px
+  vec2 mp = uCam + (sp - 0.5 * uScreen) / uZoom;        // map px (undisplaced)
+  vec2 uv = mp / uMapSize;
+  vec2 gx = dFdx(uv), gy = dFdy(uv);
+  ${opts.flat ? `o = textureGrad(uMap, uv, gx, gy); return;` : ``}
+  // camera perspective: off (map px) = K * zoom * (p - cam), capped
+  vec2 offPx = uK * uZoom * (mp - uCam);
+  float m = length(offPx); if (m > uCap) offPx *= uCap / m;
+  vec2 off = offPx / uMapSize;
+  float n = uSteps, hPrev = 1.0, hit = -1.0;
+  for (int i = 0; i <= 64; i++) { if (float(i) > n) break; float hh = 1.0 - float(i) / n;
+    if (H(uv - off * (hh - uFocus)) >= hh) { hit = hh; break; } hPrev = hh; }
+  float h = 0.0;
+  if (hit >= 1.0) h = 1.0; else if (hit >= 0.0) { float lo = hit, hi = hPrev;
+    for (int k = 0; k < 6; k++) { float mm = 0.5 * (lo + hi); if (H(uv - off * (mm - uFocus)) >= mm) lo = mm; else hi = mm; } h = 0.5 * (lo + hi); }
+  vec2 s = uv - off * (h - uFocus);
+  vec4 c = textureGrad(uMap, s, gx, gy);
+  ${opts.hole ? `
+  vec2 e = uDTexel * 1.5;
+  vec2 grad = vec2(H(s + vec2(e.x, 0.0)) - H(s - vec2(e.x, 0.0)), H(s + vec2(0.0, e.y)) - H(s - vec2(0.0, e.y))) / (2.0 * e);
+  float stretch = 1.0 + dot(off, grad);
+  float hole = smoothstep(1.6, 3.5, stretch);
+  if (hole > 0.002) { vec2 gt = grad * uDTexel; vec2 dir = -gt / max(length(gt), 1e-6) * uDTexel;
+    float bgL = textureLod(uDep, s, 0.0).g, d = H(s); float travel = length(off / uDTexel) * max(d - bgL, 0.0) + 3.0;
+    float stepL = max(1.0, travel / 10.0); vec2 p = s; float target = mix(bgL, d, 0.25);
+    for (int k = 0; k < 12; k++) { p += dir * stepL; if (H(p) <= target) break; }
+    c.rgb = mix(c.rgb, textureLod(uMap, p + dir * 2.0, 0.0).rgb, hole); }` : ``}
+  ${opts.light ? `
+  // point light at the cursor: Lambert from depth normals + 16-step shadow march
+  float z = (H(s) - uFocus) * 0.13 * min(uMapSize.x, uMapSize.y);
+  vec2 sm = s * uMapSize; vec2 e2 = uDTexel * 2.0;
+  float dx = H(s + vec2(e2.x, 0.0)) - H(s - vec2(e2.x, 0.0)), dy = H(s + vec2(0.0, e2.y)) - H(s - vec2(0.0, e2.y));
+  float R = 0.13 * min(uMapSize.x, uMapSize.y);
+  vec3 N = normalize(vec3(-dx * R / (2.0 * e2.x * uMapSize.x), -dy * R / (2.0 * e2.y * uMapSize.y), 1.0));
+  vec3 Lv = vec3(uLight.xy - sm, uLight.z - z); float dist = length(Lv.xy); Lv = normalize(Lv);
+  float lam = max(dot(N, Lv), 0.0), vis = 1.0;
+  for (int k = 1; k <= 16; k++) { float t = float(k) / 17.0; vec2 q = mix(sm, uLight.xy, t); float qz = mix(z, uLight.z, t);
+    if ((H(q / uMapSize) - uFocus) * R > qz + 1.5) { vis = min(vis, 0.25 + 0.75 * t); } }
+  float att = exp(-pow(dist / (0.45 * min(uScreen.x, uScreen.y) / uZoom), 2.0));
+  c.rgb *= 0.5 + 1.15 * att * lam * vis;` : ``}
+  o = vec4(c.rgb, 1.0);
+}`;
+
+function compile(src) {
+  const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; };
+  const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, src)); gl.linkProgram(p);
+  return p;
+}
+async function link(src) {
+  const t0 = performance.now(); const p = compile(src);
+  if (pcs) { while (!gl.getProgramParameter(p, pcs.COMPLETION_STATUS_KHR)) await new Promise((r) => setTimeout(r, 0)); }
+  const ok = gl.getProgramParameter(p, gl.LINK_STATUS);
+  const ms = performance.now() - t0;
+  if (!ok) throw new Error(gl.getProgramInfoLog(p) + " " + gl.getShaderInfoLog(gl.getAttachedShaders(p)[1]));
+  return { p, ms };
+}
+const sync = () => { const px = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); };
+
+// synthetic depth: ground 0.3 with rectangles (buildings), a few domes and ramps; g = local min (coarse)
+function makeDepth(W, H) {
+  const half = new Uint16Array(W * H * 2);
+  const f2h = (v) => { const f = new Float32Array([v]); const u = new Uint32Array(f.buffer)[0]; const s = (u >>> 16) & 0x8000; let e = ((u >>> 23) & 0xff) - 127 + 15; const m = (u >>> 13) & 0x3ff; if (e <= 0) return s; if (e >= 31) return s | 0x7c00; return s | (e << 10) | m; };
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const D = new Float32Array(W * H).fill(0.3);
+  for (let k = 0; k < 400; k++) { const w = (0.01 + rnd() * 0.08) * W, h = (0.01 + rnd() * 0.06) * H, x = rnd() * (W - w), y = rnd() * (H - h), v = 0.35 + rnd() * 0.6;
+    for (let yy = y | 0; yy < (y + h) | 0; yy++) for (let xx = x | 0; xx < (x + w) | 0; xx++) D[yy * W + xx] = Math.max(D[yy * W + xx], v); }
+  for (let i = 0; i < W * H; i++) { half[2 * i] = f2h(D[i]); half[2 * i + 1] = f2h(0.3); }
+  return half;
+}
+function tex(w, h, internal, fmt, type, data, mips) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, data);
+  if (mips) gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+(async () => {
+  const MW = 4320, MH = 7680;
+  const img = new Image(); img.src = "/assets/qcjm17wx4u7c1.webp"; await img.decode();
+  const bmp = await createImageBitmap(img);
+  let t0 = performance.now();
+  const mapT = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, mapT); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); sync();
+  const R = { map: { uploadMs: +(performance.now() - t0).toFixed(1) }, links: {}, depth: {}, pass: [] };
+  log("map upload+mips " + R.map.uploadMs + " ms");
+  const progs = {};
+  for (const [k, o] of Object.entries({ flat: { flat: 1 }, par: {}, parHole: { hole: 1 }, parHoleLight: { hole: 1, light: 1 } })) {
+    const r = await link(FS(o)); progs[k] = r.p; R.links[k] = +r.ms.toFixed(1); log(`link ${k}: ${r.ms.toFixed(1)} ms (cold in this page; the GPU process may cache it)`);
+  }
+  const deps = {};
+  for (const f of [1, 2, 4, 8]) {
+    const w = MW / f, h = MH / f; const data = makeDepth(w, h);
+    t0 = performance.now(); deps[f] = tex(w, h, gl.RG16F, gl.RG, gl.HALF_FLOAT, data, false); sync();
+    R.depth[f] = { w, h, MB: +(w * h * 4 / 1048576).toFixed(1), uploadMs: +(performance.now() - t0).toFixed(1) };
+    log(`depth 1/${f} ${w}x${h} RG16F ${R.depth[f].MB} MB upload ${R.depth[f].uploadMs} ms`);
+  }
+  const fb = gl.createFramebuffer(); const vao = gl.createVertexArray();
+  for (const [sw, sh] of [[1920, 1080], [2560, 1440], [3840, 2160]]) {
+    const rt = tex(sw, sh, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, false);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rt, 0);
+    gl.viewport(0, 0, sw, sh); gl.bindVertexArray(vao);
+    for (const zoom of [0.5, 1.0]) for (const f of [1, 2, 4, 8]) for (const k of ["flat", "par", "parHole", "parHoleLight"]) {
+      if (k === "flat" && f !== 1) continue;
+      const p = progs[k]; gl.useProgram(p);
+      const U = (n) => gl.getUniformLocation(p, n);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mapT); gl.uniform1i(U("uMap"), 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, deps[f]); gl.uniform1i(U("uDep"), 1);
+      const cap = 0.06 * Math.min(sw, sh) / zoom;             // lean cap: 6 % of the screen's short side (screen px -> map px)
+      const steps = Math.min(64, Math.max(8, Math.ceil(cap / f / 1.5) + 6));
+      gl.uniform2f(U("uScreen"), sw, sh); gl.uniform2f(U("uCam"), MW / 2, MH / 2); gl.uniform2f(U("uMapSize"), MW, MH);
+      gl.uniform2f(U("uDTexel"), f / MW, f / MH); gl.uniform1f(U("uZoom"), zoom); gl.uniform1f(U("uK"), 0.09); gl.uniform1f(U("uCap"), cap);
+      gl.uniform1f(U("uFocus"), 0.3); gl.uniform1f(U("uSteps"), steps); gl.uniform3f(U("uLight"), MW / 2 + 300, MH / 2 - 200, 0.3 * MW);
+      const draw = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
+      for (let i = 0; i < 5; i++) draw(); sync();
+      const per = [];
+      for (let b = 0; b < 5; b++) { const K = 20; const t1 = performance.now(); for (let i = 0; i < K; i++) draw(); sync(); per.push((performance.now() - t1) / K); }
+      per.sort((a, b) => a - b);
+      const row = { screen: `${sw}x${sh}`, zoom, depth: k === "flat" ? "-" : `1/${f}`, kind: k, steps: k === "flat" ? 0 : steps, ms: +per[2].toFixed(3) };
+      R.pass.push(row); log(JSON.stringify(row));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    gl.deleteTexture(rt);
+  }
+  window.RESULT = R; log("DONE");
+})().catch((e) => { log("ERROR " + e.message); window.RESULT = { error: e.message }; });
+</script></body></html>

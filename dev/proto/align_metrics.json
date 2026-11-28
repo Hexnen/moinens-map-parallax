@@ -1,0 +1,26 @@
+{
+ "industrial-yard": {
+  "ncc_plain": 0.306,
+  "ncc_best": 0.424,
+  "sx": 1.033,
+  "sy": 1.0065,
+  "tx_px": 10.0,
+  "ty_px": 2.5,
+  "corner_err_px": [
+   19.3,
+   5.7
+  ]
+ },
+ "warehouse-interior": {
+  "ncc_plain": 0.142,
+  "ncc_best": 0.191,
+  "sx": 0.987,
+  "sy": 1.02,
+  "tx_px": -4.0,
+  "ty_px": 8.5,
+  "corner_err_px": [
+   8.8,
+   21.6
+  ]
+ }
+}
