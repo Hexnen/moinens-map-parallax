@@ -462,3 +462,4 @@ plik16, grunt)`.
 7. Przeciek mgły do limitu wychylenia: tak, akceptujemy na razie.
 8. Ograniczony ruch: tak (paralaksa off, światło zostaje).
 9. Nazwa: bez odpowiedzi, zostaje „Moinen's Map Parallax”.
+10. Lokalne modele głębi (2026-11-28, po `depth-compare/`): **MoGe-3 ViT-L i Depth Pro 2 H+** „na razie” (DA3 nie wybrany). Depth Pro 2: licencja wag Apple tylko do badań — moduł prywatny, właściciel akceptuje.
