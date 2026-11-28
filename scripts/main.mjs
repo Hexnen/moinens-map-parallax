@@ -19,6 +19,7 @@ import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture,
 import { tileOptedOut, tileSceneRect, tileWanted, screenToUv, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
 import { lightUniforms, follow } from "./light.mjs";
 import { warmProgram } from "./gl-warm.mjs";
+import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
@@ -218,7 +219,7 @@ async function runJob(kind, jobData) {
   }
   await new Promise((r) => (globalThis.requestIdleCallback ?? setTimeout)(r, { timeout: 500 }));
   const io = await import("./depth-io.mjs");
-  return kind === "align" ? io.alignDepth(jobData) : io.loadDepth(jobData);
+  return kind === "align" ? io.alignDepth(jobData) : kind === "patch" ? io.patchDepth(jobData) : io.loadDepth(jobData);
 }
 
 // ------------------------------------------------------------------ the live view
@@ -324,6 +325,8 @@ function stop() {
   if (!v) return;
   canvas?.app?.ticker?.remove?.(v.tick);
   tilesListen(v, false);
+  try { v.drape?.destroy(); } catch { /* gone */ }
+  v.drape = null;
   detachTiles(v);
   detachFilter();
   view = null;
@@ -367,6 +370,14 @@ function start(cold) {
   v.linkP = warmProgram(canvas.app.renderer, p, live).catch(() => false).finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
   // tiles have their own program (tiles.mjs): linked in the background too, only when the scene has tiles (else on demand)
   if (canvas.tiles?.placeables?.length) warmTiles(v);
+  // moinen-maps' damage layers (drape.mjs, dev/destruction.md): only when it is active and offers depthLink v1
+  if (mmLink()) {
+    v.drapeP = import("./drape.mjs").then((m) => {
+      if (job !== my || view !== v) return;
+      v.drape = m.createDrape({ v, frameState, tileFilterClass, runJob, uploadRect, warmTiles, mapRect });
+      if (v.drape && !v.tileLinkP) warmTiles(v);
+    }).catch((e) => console.warn(`${MODULE_ID} | destruction drape`, e));
+  }
   v.tick = () => tick(v);
   canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
   if (!cold) v.frames = 2;
@@ -411,10 +422,15 @@ async function load(v) {
   const maxTex = canvas.app.renderer.gl?.getParameter?.(canvas.app.renderer.gl.MAX_TEXTURE_SIZE) ?? 4096;
   const size = depthSize(mapW, mapH, get(S.quality, "full"), maxTex);
   const td = performance.now();
+  // moinen-maps craters on screen now: flattened in the same job (drape.mjs)
+  if (v.drapeP) await v.drapeP;
+  if (!live()) return;
+  const holes = v.drape?.holesForLoad(size.w, size.h) ?? null;
   const r = await runJob("load", {
-    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean, light: v.d.light
+    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean, light: v.d.light, holes
   });
   if (!live()) return;
+  v.drape?.loaded(holes, r);
   stats.loads++;
   v.times.decode = performance.now() - td;
   v.times.workerMs = r.ms;
@@ -469,6 +485,7 @@ function tick(v) {
       attach();
       v.phase = "live"; v.status = "live";
       tilesListen(v, true);
+      v.drape?.wentLive();
       v.times.live = performance.now() - v.t0;
       return;
     case "live":
@@ -496,11 +513,26 @@ function warmTiles(v) {
 function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
-  if (on && !v.onPre) { v.onPre = () => syncTiles(v); v.tiles ??= new Map(); r.on("prerender", v.onPre); }
+  if (on && !v.onPre) { v.onPre = () => { syncTiles(v); v.drape?.sync(); }; v.tiles ??= new Map(); r.on("prerender", v.onPre); }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
 }
 
 const isTileOff = (tile) => tileOptedOut(tile?.document?.flags?.[MODULE_ID]);
+
+/** The scene's map rect (scene px) that the depth covers. */
+function mapRect() {
+  const dims = canvas.dimensions, map = dims?.sceneRect ?? { x: 0, y: 0, width: dims?.width ?? 0, height: dims?.height ?? 0 };
+  return { x: map.x, y: map.y, w: map.width, h: map.height };
+}
+
+/** moinen-maps' read-only depth link (api.destruction.depthLink v1), when it is active and offers one. */
+function mmLink() {
+  const m = game.modules.get("moinen-maps");
+  const l = m?.active ? m.api?.destruction?.depthLink : null;
+  if (l && l.v !== 1 && !mmLinkWarned) { mmLinkWarned = true; console.info(`${MODULE_ID} | moinen-maps depthLink v${l.v} not supported (v1): damage is not draped`); }
+  return l?.v === 1 ? l : null;
+}
+let mmLinkWarned = false;
 
 /**
  * Before each render: tiles that are visible, not opted out, over the map and on screen carry their own tile filter; the rest
@@ -612,6 +644,7 @@ Hooks.once("init", () => {
         light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase } : null,
         parallax: v ? easeRamp(v.parLin ?? 0) : 0,
         tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0 } : null,
+        drape: v?.drape?.status() ?? null,
         error: v?.error ?? "", stats: { ...stats }
       };
     },
@@ -629,7 +662,7 @@ Hooks.once("init", () => {
       if (!v?.filter) return false;
       v.hold = !on;
       if (on) attach();
-      else { for (const e of v.tiles?.values() ?? []) detachTile(e); detachFilter(); }
+      else { for (const e of v.tiles?.values() ?? []) detachTile(e); v.drape?.detachAll(); detachFilter(); }
       return true;
     }
   };

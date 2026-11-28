@@ -1,0 +1,211 @@
+// Destruction layer x parallax (dev/destruction.md): loaded only when moinen-maps is active and offers
+// api.destruction.depthLink v1 (main.mjs). Neither module needs the other: without this file nothing here exists, without our
+// module nobody reads the link.
+//
+// - Drape: the damage layer (`objs`) carries ONE tile filter in container mode (filter.mjs, uTileH = -1) over the scene depth:
+//   damage rides with the roof it lies on, is darkened outside the cursor light and lit / shadowed inside it like the map. The
+//   effects layer (`fx`) carries one only while an entry plays (flash, ring, dust land on the crater), over the whole screen.
+//   The filter's area is the screen rect of the damage in view (the link's bounds(), asked again only when the view or the
+//   damage changes), so PIXI never walks thousands of shards for bounds. No filter when nothing is in view, or (parallax only)
+//   when everything in view lies on flat ground.
+// - Flatten (owner decision 1): level 3 craters of type blast / collapse / flood bring the depth down to the ground (drape-core
+//   isHoleByte): the ruin stops leaning and casting light shadows. Applied at the scene load in the worker (before the upload),
+//   then per change of the shown hole set: a new crater when its entry starts, an undone / erased one at once (decision 3).
+//   Each change patches only the changed rectangle (worker job "patch", a texSubImage2D of it); the untouched bytes are kept
+//   (copied once, on scenes with holes) to restore from.
+import {
+  linkUsable, holeCells, holeDiff, holesBoth, patchJob, writeRect, updateBlocks, screenArea, viewScene
+} from "./drape-core.mjs";
+import { capPx } from "./core.mjs";
+import { tilePadding, flatUnder } from "./tiles.mjs";
+import { slopeSigma } from "./light.mjs";
+
+const MM_ID = "moinen-maps";
+/** The effects layer keeps its filter this long after the last entry ended (its dust settles on the crater). */
+const FX_TAIL_MS = 600;
+
+let current = null;
+// (moinen-maps tells a change of what is on screen on its own hook, so its other listeners see no new calls)
+Hooks.on("moinenMapsDepthLink", (kind) => { if (kind === "shown") current?.changed(); });
+Hooks.on("moinenMapsDestruction", (kind) => { if (kind === "loaded" || kind === "gone") current?.changed(); });
+
+export const linkOf = () => {
+  const m = game.modules.get(MM_ID);
+  const l = m?.active ? m.api?.destruction?.depthLink : null;
+  return linkUsable(l) ? l : null;
+};
+
+/**
+ * One view's drape. `host` = { v (main.mjs view), frameState, tileFilterClass, runJob, uploadRect, warmTiles, mapRect() }.
+ */
+export function createDrape(host) {
+  const v = host.v, link = linkOf();
+  if (!link) return null;
+  const objs = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null };
+  const fx = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null, until: 0 };
+  let key = "", bounds = null, rev = 0, flat = false, cpuMs = 0;
+  // flatten state: the hole cells the depth holds now, their geometry, the untouched bytes
+  let applied = null, geo = null, pristine = null, busy = false, again = false, timer = 0, patches = 0, patchMs = 0, lastPatch = null;
+  const live = () => current === api && v.phase === "live" && !!v.filter;
+
+  function filterOf(slot) {
+    if (!slot.filter) {
+      slot.filter = new (host.tileFilterClass())(v.depthTex, v.info, host.frameState, v.slopeTex);
+      slot.filter.container = true;
+      slot.filter.padding = 0;
+    }
+    return slot.filter;
+  }
+  function attach(slot, cont, rect) {
+    const f = filterOf(slot);
+    if (slot.on && slot.on !== cont) detach(slot);
+    if (slot.on !== cont || !cont.filters?.includes(f)) {
+      if (slot.on !== cont) slot.prevArea = cont.filterArea ?? null;
+      slot.on = cont;
+      cont.filters = [f, ...(cont.filters ?? []).filter((x) => x !== f)];
+    }
+    slot.area.x = rect.x; slot.area.y = rect.y; slot.area.width = rect.w; slot.area.height = rect.h;
+    cont.filterArea = slot.area;
+  }
+  function detach(slot) {
+    const c = slot.on;
+    slot.on = null;
+    if (!c || c.destroyed) return;
+    if (c.filters?.includes(slot.filter)) { const rest = c.filters.filter((x) => x !== slot.filter); c.filters = rest.length ? rest : null; }
+    if (c.filterArea === slot.area) c.filterArea = slot.prevArea;
+    slot.prevArea = null;
+  }
+  const detachAll = () => { detach(objs); detach(fx); };
+
+  /** Before each render (main.mjs prerender, after the tiles). */
+  function sync() {
+    if (!live() || v.hold || globalThis.CONFIG?.moinensMapParallax?.noDrape) { detachAll(); return; }
+    if (!v.tileLinked) { host.warmTiles(v); return; }
+    const t0 = performance.now();
+    const L = link.layers();
+    if (!L?.objs || L.objs.destroyed) { detachAll(); key = ""; return; }
+    const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height, st = canvas.stage;
+    const viewT = { pivotX: st.pivot.x, pivotY: st.pivot.y, zoom: st.scale.x, posX: st.position.x, posY: st.position.y };
+    const par = v.d.parallax || v.parLin > 0, cap = par ? capPx(v.d.cap, sw, sh) : 0, pad = tilePadding(cap);
+    const k = `${viewT.pivotX},${viewT.pivotY},${viewT.zoom},${viewT.posX},${viewT.posY},${sw},${sh},${pad},${rev},${v.d.light}`;
+    if (k !== key || L.objs !== objs.on) {
+      key = k;
+      const zoom = Math.max(1e-3, viewT.zoom);
+      bounds = link.bounds(viewScene(viewT, { w: sw, h: sh }, pad / zoom)) ?? null;
+      const area = bounds ? screenArea(bounds, viewT, { w: sw, h: sh }, pad) : null;
+      // parallax only: damage on flat ground (and that far around) would not change at all
+      const map = host.mapRect();
+      flat = !!area && !v.d.light && !!v.blocks && flatUnder(v.blocks, v.info.w, v.info.h, bounds, map, cap / zoom + 2, Math.round(v.info.ground * 255));
+      if (area && !flat) attach(objs, L.objs, area); else detach(objs);
+    }
+    // the effects layer: only while an entry plays (and a moment after), over the whole screen
+    const now = performance.now();
+    if (L.fx && !L.fx.destroyed && link.entering?.()) fx.until = now + FX_TAIL_MS;
+    if (L.fx && !L.fx.destroyed && now < fx.until) attach(fx, L.fx, { x: 0, y: 0, w: sw, h: sh });
+    else detach(fx);
+    cpuMs += performance.now() - t0;
+  }
+
+  // ---------------------------------------------------------------- flatten
+
+  /** The hole set to send with the load job (null: none / no link). Remembered as applied once the load comes back. */
+  function holesForLoad(w, h) {
+    const H = link.holes?.();
+    if (!H?.mask?.length) return null;
+    const cells = holeCells(H.mask);
+    if (!cells.some((x) => x)) return null;
+    return { cells, mw: H.mw, mh: H.mh, geo: { mpx: H.mpx, ox: H.ox, oy: H.oy }, map: host.mapRect(), sigma: slopeSigma(w, h) };
+  }
+  /** The load job came back (main.mjs load): what it flattened is what the depth holds. */
+  function loaded(job, r) {
+    pristine = r.pristine ?? null;
+    applied = job ? job.cells : null;
+    geo = job ? { mw: job.mw, mh: job.mh, ...job.geo } : null;
+    lastPatch = r.holeMs !== undefined ? { ms: r.holeMs, texels: r.holeTexels ?? 0, at: "load" } : null;
+  }
+
+  function changed() {
+    rev++;
+    check();
+  }
+
+  /** Compare the shown holes with what the depth holds; patch now, or when the new crater's entry starts. */
+  async function check() {
+    if (!live()) return;
+    if (busy) { again = true; return; }
+    clearTimeout(timer); timer = 0;
+    const H = link.holes?.();
+    const target = H?.mask?.length ? holeCells(H.mask) : null;
+    const g2 = H ? { mw: H.mw, mh: H.mh, mpx: H.mpx, ox: H.ox, oy: H.oy } : geo;
+    const sameGeo = !geo || !g2 || (geo.mw === g2.mw && geo.mh === g2.mh && geo.mpx === g2.mpx && geo.ox === g2.ox && geo.oy === g2.oy);
+    let from = applied;
+    if (!sameGeo && applied) {
+      // the mask grid itself changed (scene resized): give back everything, then flatten on the new grid
+      await apply(null, { x0: 0, y0: 0, x1: geo.mw - 1, y1: geo.mh - 1 }, geo);
+      from = null;
+      if (!live()) return;
+    }
+    const diff = holeDiff(from, target, g2?.mw ?? 1);
+    if (!diff) return;
+    const now = performance.now(), start = Number(H?.start) || 0;
+    if (diff.added && start > now + 16) {
+      // a crater that has not started its entry yet: it flattens with its flash, not while it was painted / baked
+      if (diff.removed) { const keep = holesBoth(from, target), d2 = holeDiff(from, keep, g2.mw); if (d2) await apply(keep, d2, g2); }
+      if (live()) timer = setTimeout(check, Math.min(15000, start - performance.now()));
+      return;
+    }
+    await apply(target, diff, g2);
+  }
+
+  /** Patch the depth (and slope) over the changed cells `change` to show hole set `cells` (null = none) on grid `g`. */
+  async function apply(cells, change, g) {
+    busy = true;
+    try {
+      const t0 = performance.now(), base = v.base, slope = v.slopeBase, tw = v.info.w, th = v.info.h;
+      pristine ??= { q: base.resource.data.slice(), g: slope ? slope.resource.data.slice() : null };
+      const P = patchJob({
+        q: pristine.q, g: slope ? pristine.g : null, tw, th, cells, mw: g.mw, mh: g.mh, geo: g, map: host.mapRect(), change,
+        groundQ: Math.round(v.info.ground * 255), sigma: slopeSigma(tw, th)
+      });
+      if (!(P.write.w > 0 && P.write.h > 0)) { applied = cells; geo = g; return; }
+      const r = await host.runJob("patch", P.job);
+      if (current !== api || v.base !== base) return;
+      writeRect(base.resource.data, tw, P.write, r.q);
+      host.uploadRect(canvas.app.renderer, base, P.write);
+      if (slope && r.g) { writeRect(slope.resource.data, tw, P.write, r.g, 2); host.uploadRect(canvas.app.renderer, slope, P.write); }
+      updateBlocks(v.blocks, base.resource.data, tw, th, P.write);
+      for (const e of v.tiles?.values() ?? []) e.key = "";   // (raised tiles: their height is read again)
+      applied = cells; geo = g;
+      patches++; patchMs += performance.now() - t0;
+      lastPatch = { ms: performance.now() - t0, texels: r.holes, rect: P.write, at: "live" };
+    } catch (e) {
+      console.warn("moinens-map-parallax | flatten", e);
+    } finally {
+      busy = false;
+      if (again) { again = false; queueMicrotask(check); }
+    }
+  }
+
+  /** The view went live: holes that changed while the depth was loading. */
+  function wentLive() { check(); }
+
+  function destroy() {
+    clearTimeout(timer);
+    detachAll();
+    for (const s of [objs, fx]) { try { s.filter?.destroy(); } catch { /* gone */ } s.filter = null; }
+    if (current === api) current = null;
+  }
+
+  function status() {
+    let n = 0;
+    if (applied) for (let i = 0; i < applied.length; i++) n += applied[i];
+    return {
+      objs: !!objs.on, fx: !!fx.on, area: objs.on ? { x: objs.area.x, y: objs.area.y, w: objs.area.width, h: objs.area.height } : null,
+      bounds, flat, holes: n, patches, patchMs, lastPatch, pristine: !!pristine, cpuMs, applies: (objs.filter?.applies ?? 0) + (fx.filter?.applies ?? 0)
+    };
+  }
+
+  const api = { sync, holesForLoad, loaded, changed, wentLive, detachAll, destroy, status };
+  current = api;
+  return api;
+}

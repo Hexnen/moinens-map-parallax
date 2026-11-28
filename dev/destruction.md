@@ -236,3 +236,64 @@ koszt `MX.gpu` wł./wył. jak przy kaflach, zimne wejście LoAF. Wszystko jako M
 4. **Nocne poświaty przyczyn** (żar, runy) zostają w miejscu niewysuniętym. Rekomenduję **zaakceptować** (noc + dach + brzeg
    ekranu).
 5. **Zmiana w moinen-maps** (kontrakt `depthLink` v1 + kind `"shown"`, ~30–40 linii tylko do odczytu): zgoda na tę osobną zmianę.
+
+## 8. Zbudowane (2026-11-29) — stan po budowie
+
+Decyzje właściciela: 1 tak (tylko poziom 3: wybuch / zawalenie / zalanie), 2 nie teraz, 3 od razu, 4 akceptacja, 5 zgoda.
+Nic nie zacommitowane.
+
+### Pliki
+
+- **moinens-map-parallax**: nowe `scripts/drape-core.mjs` (czysta logika: maska → komórki dziur, różnica masek → prostokąt,
+  komórki → teksele, łata głębi i spadków w prostokącie, siatka maksimów, prostokąt ekranu filtra, sprawdzenie kontraktu),
+  nowe `scripts/drape.mjs` (ładowane dynamicznie tylko gdy moinen-maps jest aktywny i ma `depthLink` v1), `scripts/filter.mjs`
+  (`uploadRect` = texSubImage2D prostokąta; filtr kafla w trybie kontenera, shadery bez zmian), `scripts/depth-io.mjs`
+  (spłaszczanie przy wczytaniu, zadanie `patch`), `scripts/depth-worker.mjs` (zadanie `patch`), `scripts/main.mjs`
+  (podpięcie: prerender → `drape.sync`, wczytanie z dziurami, `api.status().drape`, `setAttached(false)` zdejmuje też drape),
+  nowe `dev/test-drape.mjs` (11 testów). Bez nowych ustawień i tekstów (en/pl bez zmian).
+- **moinen-maps** (tylko odczyt): `scripts/destruction/display.mjs` (`depthBounds`, `isEntering`, `entryStart`),
+  `scripts/destruction/destruction.mjs` (`api.destruction.depthLink` v1, zamrożony: `layers / bounds / entering / holes`;
+  hook `moinenMapsDepthLink` "shown" po każdej zmianie tego, co na ekranie), nowe `dev/destruction-depthlink.test.mjs` (19 sprawdzeń).
+- Film: `dev/videos/destruction/drape-destruction.webm` (VP9, 54 s, rozdziały w `.chapters.txt`) + `drape-destruction-strip.jpg`.
+
+### Testy
+
+- parallax `node dev/run-tests.mjs`: core 12, drape 11, light 13, prep 7, strip 3, tiles 11 — wszystkie zielone.
+- moinen-maps `node dev/run-all.mjs` (drzewo główne): przed zmianą 151/151; po zmianie 152/152 (z nowym testem).
+
+### Wydajność (lane 8, chrome-headless-shell, ANGLE D3D11, 1600×900, DPR 1, światło wł.) [Z]
+
+- GPU samego drape (izolowany pomiar: render `objs` do celu wielkości ekranu z filtrem vs bez, 60+60 prób, obszar filtra
+  ~90 % ekranu przy zoomie 1,4): **+0,15 ms** med (0,17 vs 0,03; p95 0,29).
+- Cała klatka (timer query na `renderer.render`, ścieżka pan + zoom, ~830 klatek na tryb): drape wł. 2,38 ms med / 4,10 p95,
+  drape wył. 2,42 / 3,97, cały filtr parallaxy wył. 2,39 / 3,89 — różnica ginie w szumie. CPU `drape.sync` ok. 0,016 ms/klatkę.
+- Łata spłaszczenia: zawalenie budynku (9918 tekseli) 35 ms łącznie z workerem, poza wątkiem głównym oprócz zapisu i wysłania
+  prostokąta; cofnięcie 1,4 ms, w ~200 ms od kliknięcia.
+- Zimne pierwsze odtworzenie (świeży profil przeglądarki, LoAF): wejście na scenę ma 1 długą klatkę rdzenia Foundry
+  (2,8–3,9 s, `foundry.mjs`) w obu trybach, nasz kod nie jest w żadnej długiej klatce. Pierwszy wybuch: drape wł. 1× 60 ms
+  bez skryptów w 1. przebiegu, 0 długich klatek w 2. przebiegu; drape wył. 0. Live po 3,5–5,0 s (wł.) vs 3,8 s (wył.).
+
+### §6 sprawdzone
+
+- `filterArea` obejmuje wszystko w `objs` [Z]: co klatkę porównanie granic każdego rysowanego sprite'a (przycięte do ekranu)
+  z obszarem filtra: wybuch (z odłamkami), gumka, zalanie, wybuch poziomu 2, wybuch sam na pustej scenie (obszar ~45 % ekranu)
+  — 0 klatek z czymkolwiek poza obszarem. Klatki bez filtra = nic nie rysowane (przed startem wejścia).
+- Filtr = tożsamość przy `uKZ = 0` [Z]: światło wył., zoom 0,6 / 1,4 / 3,0 — różnice tylko na animowanych iskrach żaru.
+- `StaticCache`: tryb VIEW jest domyślnie wyłączony; z wymuszonym `cacheViewMode` ta sama ścieżka daje 3 przerysowania /
+  2 okna z drape i bez [Z].
+- Bloom ADD nad pustym, kontur spłaszczenia vs krater: oglądane w filmie i na stopklatkach — bez szwu przy konturze [Z, do oka].
+
+### Nie sprawdzone
+
+- Nic jako Test Gracz 1 (tylko MG). GTX 1080 / inne GPU. DPR 2.
+- Długie pasy przy mocnym wychyleniu: odłamki na brzegu krateru leżące na pozostałym kawałku dachu rozciągają się na ścianę
+  budynku (krawędź wysokości w głębi). To samo zjawisko co ściany „dołu” w kraterze częściowym. Widoczne przy dużym wychyleniu.
+
+### Decyzje tymczasowe (agent)
+
+- Sygnał "shown" idzie osobnym hookiem `moinenMapsDepthLink`, nie nowym rodzajem w `moinenMapsDestruction`: obecni słuchacze
+  tego hooka (flood, panele) reagują na każdy rodzaj, więc nowy rodzaj dodałby im pracy.
+- Nowy krater spłaszcza się, gdy startuje jego wejście (`holes().start` = najpóźniejszy start wejścia); usunięcia od razu.
+- Warstwa efektów (`fx`) ma filtr tylko w czasie wejścia + 600 ms ogona.
+- Zamiast kafli trzymana jest pełna kopia nietkniętej głębi i spadków (tylko na scenach z dziurami), do przywracania.
+- Łaty liczy worker (zadanie `patch`); wątek główny tylko wpisuje i wysyła prostokąt.

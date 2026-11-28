@@ -6,6 +6,7 @@ import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
 import { slopeMap } from "./light.mjs";
 import { blockMax } from "./tiles.mjs";
+import { holeDiff, patchJob, patchRegion, writeRect } from "./drape-core.mjs";
 
 const makeCanvas = (w, h) => (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h)
   : Object.assign(document.createElement("canvas"), { width: w, height: h }));
@@ -39,11 +40,30 @@ export async function loadDepth(job) {
     const D = heightsFromRgba(rgba, job.w, job.h);
     const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: !!job.light });
     if (job.light) { const ts = performance.now(); r.g = slopeMap(S, job.w, job.h); r.slopeMs = performance.now() - ts; }
+    // moinen-maps craters already on screen (drape-core.mjs): flattened before anything is uploaded; the untouched bytes come back
+    // too (a hole that goes away later is restored from them)
+    if (job.holes) Object.assign(r, flattenAll(r, job));
     // tiles: the coarse max grid for the flat-floor test (tiles.mjs flatUnder; 1/64 of the depth, one pass)
     r.blocks = blockMax(r.q, job.w, job.h);
     return { ...r, w: job.w, h: job.h, srcW: bmp.width, srcH: bmp.height, ms: performance.now() - t0 };
   } finally { bmp.close?.(); }
 }
+
+/** The holes of `job.holes` ({cells, mw, mh, geo, map, sigma}) flattened in place in r.q / r.g. @returns {{pristine?, holeMs?}} */
+function flattenAll(r, job) {
+  const H = job.holes, change = holeDiff(null, H.cells, H.mw);
+  if (!change) return {};
+  const t0 = performance.now(), groundQ = Math.round(r.ground * 255);
+  const pristine = { q: r.q.slice(), g: r.g ? r.g.slice() : null };
+  const P = patchJob({ q: pristine.q, g: pristine.g, tw: job.w, th: job.h, cells: H.cells, mw: H.mw, mh: H.mh, geo: H.geo, map: H.map, change, groundQ, sigma: H.sigma });
+  const out = patchRegion(P.job);
+  writeRect(r.q, job.w, P.write, out.q);
+  if (out.g) writeRect(r.g, job.w, P.write, out.g, 2);
+  return { pristine, holeMs: performance.now() - t0, holeTexels: out.holes };
+}
+
+/** One patch (drape-core.mjs patchRegion) off the page. */
+export const patchDepth = (job) => patchRegion(job);
 
 const grey = (rgba) => {
   const o = new Float32Array(rgba.length / 4);

@@ -254,6 +254,29 @@ export function depthBaseTexture(res) {
   });
 }
 
+/**
+ * Re-send texel rect `r` {x, y, w, h} of a strip texture that is already whole on the GPU (a flattened crater, drape.mjs): the
+ * resource's data holds the new bytes. A texture not on the GPU yet (or recreated) sends every row from the data anyway.
+ */
+export function uploadRect(renderer, base, r) {
+  const res = base.resource, gl = renderer?.gl, glt = base._glTextures?.[renderer?.CONTEXT_UID];
+  if (!(r?.w > 0) || !(r?.h > 0)) return false;
+  // (not whole on the GPU yet: its strips read the data; WebGL 1: every row again)
+  if (!res?.done) return false;
+  if (!gl || !glt || renderer.context.webGLVersion < 2) { res.rows = 0; res.rowsNext = res.height; base.update(); return false; }
+  renderer.texture.bind(base, 0);
+  if (glt.dirtyId !== base.dirtyId) return true;   // (the bind sent it all)
+  const ch = res.ch, fmt = ch === 2 ? gl.RG : gl.RED, align = gl.getParameter(gl.UNPACK_ALIGNMENT);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, res.width);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, r.x);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, r.x, r.y, r.w, r.h, fmt, gl.UNSIGNED_BYTE, res.data.subarray(r.y * res.width * ch, (r.y + r.h) * res.width * ch));
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, align);
+  return true;
+}
+
 /** Send the next strip (≤ `bytes`) of a strip texture to the GPU now. @returns {boolean} done */
 export function uploadStep(renderer, base, bytes) {
   const res = base.resource;
@@ -355,6 +378,8 @@ export function tileFilterClass() {
       // (not `state`: PIXI.Filter#state is its WebGL blend state; a function there left blending undefined)
       this.frameState = state;
       this.mesh = null;
+      /** A whole container (moinen-maps' damage layers, drape.mjs) instead of a tile mesh: no texture of its own */
+      this.container = false;
       /** < 0: draped on the scene depth; else the raised tile's height (0..1 depth units; main.mjs raisedHeight) */
       this.tileH = -1;
       this._m = new PIXI.Matrix();
@@ -363,17 +388,18 @@ export function tileFilterClass() {
 
     apply(filterManager, input, output, clearMode) {
       const s = this.frameState(), u = this.uniforms, mesh = this.mesh;
-      if (s?.s2m && mesh && !mesh.destroyed && mesh._texture?.orig?.width) {
-        u.otherMatrix = filterManager.calculateSpriteMatrix(this._m, mesh);
+      if (s?.s2m && (this.container || (mesh && !mesh.destroyed && mesh._texture?.orig?.width))) {
+        // (a container: nothing of it lies off screen to fall back on - its off-screen sources are transparent)
+        u.otherMatrix = this.container ? this._m.identity() : filterManager.calculateSpriteMatrix(this._m, mesh);
         const M = s.s2m;
         u.uScreenMap = M;
         u.uS2U[0] = M.a; u.uS2U[1] = M.b; u.uS2U[2] = M.c; u.uS2U[3] = M.d;
         u.uTexPerPx = s.texPerPx;
         u.uCenter[0] = s.cx; u.uCenter[1] = s.cy;
         u.uKZ = s.kz; u.uCap = s.cap;
-        u.uMap = mesh._texture;
-        u.uAlpha = mesh.worldAlpha ?? 1;
-        u.uTileH = this.tileH;
+        u.uMap = this.container ? PIXI.Texture.EMPTY : mesh._texture;
+        u.uAlpha = this.container ? 0 : mesh.worldAlpha ?? 1;
+        u.uTileH = this.container ? -1 : this.tileH;
         if (this.light) {
           const l = s.light;
           if (l) {
