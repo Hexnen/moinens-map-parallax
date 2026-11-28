@@ -1,0 +1,4 @@
+{"maps": ["industrial-yard", "warehouse-interior", "street", "street-crop", "the-warehouse", "the-warehouse-crop"],
+ "moge3": "moge3_l9",
+ "da3": {"default": "da3_2016_fp32", "industrial-yard": "da3_1008_fp32", "warehouse-interior": "da3_1008_fp32"},
+ "dp2": {"default": "dp2h_x025", "industrial-yard": "dp2h_x2", "warehouse-interior": "dp2h_x15", "street-crop": "dp2h_x066", "the-warehouse-crop": "dp2h_x06"}}

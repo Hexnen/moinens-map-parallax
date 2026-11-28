@@ -1,0 +1,270 @@
+[
+ {
+  "name": "industrial-yard",
+  "src": "C:\\Users\\santa\\AppData\\Local\\Temp\\claude\\48dc353776a1781e\\157e03a1-c212-4488-af5f-a72ab212e5d0\\scratchpad\\work\\industrial-yard.png",
+  "moge3": [
+   {
+    "name": "moge3_l9",
+    "level": 9,
+    "refine": 3
+   },
+   {
+    "name": "moge3_l9_r0",
+    "level": 9,
+    "refine": 0
+   },
+   {
+    "name": "moge3_l9_fov10",
+    "level": 9,
+    "refine": 3,
+    "fov": 10.0
+   }
+  ],
+  "da3": [
+   {
+    "name": "da3_504",
+    "res": 504
+   },
+   {
+    "name": "da3_1008",
+    "res": 1008
+   },
+   {
+    "name": "da3_1512",
+    "res": 1512
+   }
+  ],
+  "dp2": [
+   {
+    "name": "dp2h_x1",
+    "scale": 1.0
+   },
+   {
+    "name": "dp2h_x2",
+    "scale": 2.0
+   }
+  ]
+ },
+ {
+  "name": "warehouse-interior",
+  "src": "C:\\Users\\santa\\AppData\\Local\\Temp\\claude\\48dc353776a1781e\\157e03a1-c212-4488-af5f-a72ab212e5d0\\scratchpad\\work\\warehouse-interior.png",
+  "moge3": [
+   {
+    "name": "moge3_l9",
+    "level": 9,
+    "refine": 3
+   },
+   {
+    "name": "moge3_l9_r0",
+    "level": 9,
+    "refine": 0
+   },
+   {
+    "name": "moge3_l9_fov10",
+    "level": 9,
+    "refine": 3,
+    "fov": 10.0
+   }
+  ],
+  "da3": [
+   {
+    "name": "da3_504",
+    "res": 504
+   },
+   {
+    "name": "da3_1008",
+    "res": 1008
+   },
+   {
+    "name": "da3_1512",
+    "res": 1512
+   }
+  ],
+  "dp2": [
+   {
+    "name": "dp2h_x1",
+    "scale": 1.0
+   },
+   {
+    "name": "dp2h_x15",
+    "scale": 1.5
+   }
+  ]
+ },
+ {
+  "name": "street",
+  "src": "C:\\Users\\santa\\AppData\\Local\\Temp\\claude\\48dc353776a1781e\\157e03a1-c212-4488-af5f-a72ab212e5d0\\scratchpad\\work\\street.png",
+  "moge3": [
+   {
+    "name": "moge3_l9",
+    "level": 9,
+    "refine": 3
+   },
+   {
+    "name": "moge3_l9_r0",
+    "level": 9,
+    "refine": 0
+   },
+   {
+    "name": "moge3_l9_fov10",
+    "level": 9,
+    "refine": 3,
+    "fov": 10.0
+   }
+  ],
+  "da3": [
+   {
+    "name": "da3_1008",
+    "res": 1008
+   },
+   {
+    "name": "da3_2016",
+    "res": 2016
+   },
+   {
+    "name": "da3_2520",
+    "res": 2520
+   }
+  ],
+  "dp2": [
+   {
+    "name": "dp2h_x025",
+    "scale": 0.25
+   }
+  ]
+ },
+ {
+  "name": "street-crop",
+  "src": "C:\\Users\\santa\\AppData\\Local\\Temp\\claude\\48dc353776a1781e\\157e03a1-c212-4488-af5f-a72ab212e5d0\\scratchpad\\work\\street-crop.png",
+  "moge3": [
+   {
+    "name": "moge3_l9",
+    "level": 9,
+    "refine": 3
+   },
+   {
+    "name": "moge3_l9_r0",
+    "level": 9,
+    "refine": 0
+   },
+   {
+    "name": "moge3_l9_fov10",
+    "level": 9,
+    "refine": 3,
+    "fov": 10.0
+   }
+  ],
+  "da3": [
+   {
+    "name": "da3_1008",
+    "res": 1008
+   },
+   {
+    "name": "da3_2016",
+    "res": 2016
+   },
+   {
+    "name": "da3_2520",
+    "res": 2520
+   }
+  ],
+  "dp2": [
+   {
+    "name": "dp2h_x05",
+    "scale": 0.5
+   },
+   {
+    "name": "dp2h_x066",
+    "scale": 0.66
+   }
+  ]
+ },
+ {
+  "name": "the-warehouse",
+  "src": "C:\\Users\\santa\\AppData\\Local\\Temp\\claude\\48dc353776a1781e\\157e03a1-c212-4488-af5f-a72ab212e5d0\\scratchpad\\work\\the-warehouse.png",
+  "moge3": [
+   {
+    "name": "moge3_l9",
+    "level": 9,
+    "refine": 3
+   },
+   {
+    "name": "moge3_l9_r0",
+    "level": 9,
+    "refine": 0
+   },
+   {
+    "name": "moge3_l9_fov10",
+    "level": 9,
+    "refine": 3,
+    "fov": 10.0
+   }
+  ],
+  "da3": [
+   {
+    "name": "da3_1008",
+    "res": 1008
+   },
+   {
+    "name": "da3_2016",
+    "res": 2016
+   },
+   {
+    "name": "da3_2520",
+    "res": 2520
+   }
+  ],
+  "dp2": [
+   {
+    "name": "dp2h_x025",
+    "scale": 0.25
+   }
+  ]
+ },
+ {
+  "name": "the-warehouse-crop",
+  "src": "C:\\Users\\santa\\AppData\\Local\\Temp\\claude\\48dc353776a1781e\\157e03a1-c212-4488-af5f-a72ab212e5d0\\scratchpad\\work\\the-warehouse-crop.png",
+  "moge3": [
+   {
+    "name": "moge3_l9",
+    "level": 9,
+    "refine": 3
+   },
+   {
+    "name": "moge3_l9_r0",
+    "level": 9,
+    "refine": 0
+   },
+   {
+    "name": "moge3_l9_fov10",
+    "level": 9,
+    "refine": 3,
+    "fov": 10.0
+   }
+  ],
+  "da3": [
+   {
+    "name": "da3_1008",
+    "res": 1008
+   },
+   {
+    "name": "da3_2016",
+    "res": 2016
+   },
+   {
+    "name": "da3_2520",
+    "res": 2520
+   }
+  ],
+  "dp2": [
+   {
+    "name": "dp2h_x05",
+    "scale": 0.5
+   },
+   {
+    "name": "dp2h_x06",
+    "scale": 0.6
+   }
+  ]
+ }
+]

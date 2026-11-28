@@ -1,0 +1,72 @@
+{"map": "industrial-yard", "model": "moge3", "setting": "moge3_l9", "seconds": 1.92, "vram_peak_mb_nvsmi": 3743, "cold": true}
+{"map": "industrial-yard", "model": "moge3", "setting": "moge3_l9_r0", "seconds": 0.37, "vram_peak_mb_nvsmi": 1599, "cold": false}
+{"map": "industrial-yard", "model": "moge3", "setting": "moge3_l9_fov10", "seconds": 1.23, "vram_peak_mb_nvsmi": 3903, "cold": false}
+{"map": "warehouse-interior", "model": "moge3", "setting": "moge3_l9", "seconds": 1.39, "vram_peak_mb_nvsmi": 3711, "cold": false}
+{"map": "warehouse-interior", "model": "moge3", "setting": "moge3_l9_r0", "seconds": 0.44, "vram_peak_mb_nvsmi": 1631, "cold": false}
+{"map": "warehouse-interior", "model": "moge3", "setting": "moge3_l9_fov10", "seconds": 1.33, "vram_peak_mb_nvsmi": 3871, "cold": false}
+{"map": "street", "model": "moge3", "setting": "moge3_l9", "error": "7],\\n          [-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          ...,\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927]],\\n\\n         [[-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          ...,\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927]]]], device='cuda:0')}\"], \"output\": [\"depth\"]}, \"current_outputs\": [\"4\", \"1\", \"5\", \"3\", \"2\"], \"timestamp\": 1795884412971}]]"}
+{"map": "street", "model": "moge3", "setting": "moge3_l9_r0", "error": "7],\\n          [-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          ...,\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927]],\\n\\n         [[-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          ...,\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927]]]], device='cuda:0')}\"], \"output\": [\"depth\"]}, \"current_outputs\": [\"4\", \"1\", \"5\", \"3\", \"2\"], \"timestamp\": 1795884413471}]]"}
+{"map": "street", "model": "moge3", "setting": "moge3_l9_fov10", "error": "7],\\n          [-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          ...,\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927]],\\n\\n         [[-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          [-0.0504, -0.9990,  0.0037],\\n          ...,\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927],\\n          [-0.0706, -0.0948, -0.9927]]]], device='cuda:0')}\"], \"output\": [\"depth\"]}, \"current_outputs\": [\"4\", \"1\", \"5\", \"3\", \"2\"], \"timestamp\": 1795884414985}]]"}
+{"map": "street-crop", "model": "moge3", "setting": "moge3_l9", "seconds": 2.1, "vram_peak_mb_nvsmi": 3899, "cold": false}
+{"map": "street-crop", "model": "moge3", "setting": "moge3_l9_r0", "seconds": 1.0, "vram_peak_mb_nvsmi": 1755, "cold": false}
+{"map": "street-crop", "model": "moge3", "setting": "moge3_l9_fov10", "seconds": 1.9, "vram_peak_mb_nvsmi": 3993, "cold": false}
+{"map": "the-warehouse", "model": "moge3", "setting": "moge3_l9", "error": "7],\\n          [ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          ...,\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871]],\\n\\n         [[ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          ...,\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871]]]], device='cuda:0')}\"], \"output\": [\"depth\"]}, \"current_outputs\": [\"4\", \"1\", \"5\", \"3\", \"2\"], \"timestamp\": 1795884423577}]]"}
+{"map": "the-warehouse", "model": "moge3", "setting": "moge3_l9_r0", "error": "7],\\n          [ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          ...,\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871]],\\n\\n         [[ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          ...,\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871]]]], device='cuda:0')}\"], \"output\": [\"depth\"]}, \"current_outputs\": [\"4\", \"1\", \"5\", \"3\", \"2\"], \"timestamp\": 1795884424328}]]"}
+{"map": "the-warehouse", "model": "moge3", "setting": "moge3_l9_fov10", "error": "7],\\n          [ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          ...,\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871]],\\n\\n         [[ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          [ 0.2776, -0.9014, -0.3337],\\n          ...,\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871],\\n          [-0.6753, -0.5537, -0.4871]]]], device='cuda:0')}\"], \"output\": [\"depth\"]}, \"current_outputs\": [\"4\", \"1\", \"5\", \"3\", \"2\"], \"timestamp\": 1795884425822}]]"}
+{"map": "the-warehouse-crop", "model": "moge3", "setting": "moge3_l9", "seconds": 2.18, "vram_peak_mb_nvsmi": 3892, "cold": false}
+{"map": "the-warehouse-crop", "model": "moge3", "setting": "moge3_l9_r0", "seconds": 1.12, "vram_peak_mb_nvsmi": 1844, "cold": false}
+{"map": "the-warehouse-crop", "model": "moge3", "setting": "moge3_l9_fov10", "seconds": 2.08, "vram_peak_mb_nvsmi": 4084, "cold": false}
+{"map": "industrial-yard", "model": "da3", "setting": "da3_504", "seconds": 1.06, "vram_peak_mb_nvsmi": 1572, "cold": true}
+{"map": "industrial-yard", "model": "da3", "setting": "da3_1008", "seconds": 0.51, "vram_peak_mb_nvsmi": 1396, "cold": false}
+{"map": "industrial-yard", "model": "da3", "setting": "da3_1512", "seconds": 0.61, "vram_peak_mb_nvsmi": 1812, "cold": false}
+{"map": "warehouse-interior", "model": "da3", "setting": "da3_504", "seconds": 0.41, "vram_peak_mb_nvsmi": 1396, "cold": false}
+{"map": "warehouse-interior", "model": "da3", "setting": "da3_1008", "seconds": 0.44, "vram_peak_mb_nvsmi": 1428, "cold": false}
+{"map": "warehouse-interior", "model": "da3", "setting": "da3_1512", "seconds": 0.62, "vram_peak_mb_nvsmi": 3284, "cold": false}
+{"map": "street", "model": "da3", "setting": "da3_1008", "seconds": 6.7, "vram_peak_mb_nvsmi": 2612, "cold": false}
+{"map": "street", "model": "da3", "setting": "da3_2016", "seconds": 6.01, "vram_peak_mb_nvsmi": 5173, "cold": false}
+{"map": "street", "model": "da3", "setting": "da3_2520", "seconds": 5.95, "vram_peak_mb_nvsmi": 6959, "cold": false}
+{"map": "street-crop", "model": "da3", "setting": "da3_1008", "seconds": 1.66, "vram_peak_mb_nvsmi": 2607, "cold": false}
+{"map": "street-crop", "model": "da3", "setting": "da3_2016", "seconds": 2.59, "vram_peak_mb_nvsmi": 7343, "cold": false}
+{"map": "street-crop", "model": "da3", "setting": "da3_2520", "seconds": 6.29, "vram_peak_mb_nvsmi": 7897, "cold": false}
+{"map": "the-warehouse", "model": "da3", "setting": "da3_1008", "seconds": 6.36, "vram_peak_mb_nvsmi": 2025, "cold": false}
+{"map": "the-warehouse", "model": "da3", "setting": "da3_2016", "seconds": 5.92, "vram_peak_mb_nvsmi": 6147, "cold": false}
+{"map": "the-warehouse", "model": "da3", "setting": "da3_2520", "seconds": 8.39, "vram_peak_mb_nvsmi": 7732, "cold": false}
+{"map": "the-warehouse-crop", "model": "da3", "setting": "da3_1008", "seconds": 1.89, "vram_peak_mb_nvsmi": 1652, "cold": false}
+{"map": "the-warehouse-crop", "model": "da3", "setting": "da3_2016", "seconds": 2.66, "vram_peak_mb_nvsmi": 7380, "cold": false}
+{"map": "the-warehouse-crop", "model": "da3", "setting": "da3_2520", "seconds": 4.85, "vram_peak_mb_nvsmi": 7732, "cold": false}
+DONE
+{"map": "street-tile-r0c0", "model": "moge3", "setting": "moge3_l9", "seconds": 3.29, "vram_peak_mb_nvsmi": 3782, "cold": true}
+{"map": "street-tile-r0c1", "model": "moge3", "setting": "moge3_l9", "seconds": 2.32, "vram_peak_mb_nvsmi": 3884, "cold": false}
+{"map": "street-tile-r1c0", "model": "moge3", "setting": "moge3_l9", "seconds": 2.37, "vram_peak_mb_nvsmi": 3788, "cold": false}
+{"map": "street-tile-r1c1", "model": "moge3", "setting": "moge3_l9", "seconds": 2.41, "vram_peak_mb_nvsmi": 3810, "cold": false}
+{"map": "street-tile-r2c0", "model": "moge3", "setting": "moge3_l9", "seconds": 2.36, "vram_peak_mb_nvsmi": 3746, "cold": false}
+{"map": "street-tile-r2c1", "model": "moge3", "setting": "moge3_l9", "seconds": 2.33, "vram_peak_mb_nvsmi": 3842, "cold": false}
+{"map": "street-tile-r3c0", "model": "moge3", "setting": "moge3_l9", "seconds": 2.37, "vram_peak_mb_nvsmi": 3906, "cold": false}
+{"map": "street-tile-r3c1", "model": "moge3", "setting": "moge3_l9", "seconds": 2.29, "vram_peak_mb_nvsmi": 3906, "cold": false}
+{"map": "street-tile-r0c0", "model": "da3", "setting": "da3_2394", "seconds": 5.04, "vram_peak_mb_nvsmi": 7730, "cold": true}
+{"map": "street-tile-r0c1", "model": "da3", "setting": "da3_2394", "seconds": 4.51, "vram_peak_mb_nvsmi": 4354, "cold": false}
+{"map": "street-tile-r1c0", "model": "da3", "setting": "da3_2394", "seconds": 4.65, "vram_peak_mb_nvsmi": 7547, "cold": false}
+{"map": "street-tile-r1c1", "model": "da3", "setting": "da3_2394", "seconds": 4.55, "vram_peak_mb_nvsmi": 4372, "cold": false}
+{"map": "street-tile-r2c0", "model": "da3", "setting": "da3_2394", "seconds": 4.6, "vram_peak_mb_nvsmi": 7764, "cold": false}
+{"map": "street-tile-r2c1", "model": "da3", "setting": "da3_2394", "seconds": 4.31, "vram_peak_mb_nvsmi": 7860, "cold": false}
+{"map": "street-tile-r3c0", "model": "da3", "setting": "da3_2394", "seconds": 4.47, "vram_peak_mb_nvsmi": 5301, "cold": false}
+{"map": "street-tile-r3c1", "model": "da3", "setting": "da3_2394", "seconds": 4.47, "vram_peak_mb_nvsmi": 7509, "cold": false}
+DONE
+loaded depthpro2-h 26.0 s
+{"map": "industrial-yard", "model": "dp2", "setting": "dp2h_x1", "size": [561, 1000], "run_px": [561, 1000], "seconds": 6.38, "vram_peak_mb": 5321, "load_s": 26.0, "f_px": 803.1158447265625}
+{"map": "industrial-yard", "model": "dp2", "setting": "dp2h_x2", "size": [561, 1000], "run_px": [1122, 2000], "seconds": 3.15, "vram_peak_mb": 7446, "load_s": 26.0, "f_px": 1520.4246826171875}
+{"map": "warehouse-interior", "model": "dp2", "setting": "dp2h_x1", "size": [736, 1308], "run_px": [736, 1308], "seconds": 0.57, "vram_peak_mb": 5475, "load_s": 26.0, "f_px": 985.4732055664062}
+Traceback (most recent call last):
+torch.AcceleratorError: CUDA error: out of memory
+Search for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+loaded depthpro2-h 24.7 s
+{"map": "street-tile-r0c0", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 4.73, "vram_peak_mb": 6018, "load_s": 24.7, "f_px": 3619.78564453125}
+{"map": "street-tile-r0c1", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 0.91, "vram_peak_mb": 6031, "load_s": 24.7, "f_px": 3811.258544921875}
+{"map": "street-tile-r1c0", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 0.78, "vram_peak_mb": 6029, "load_s": 24.7, "f_px": 4596.96337890625}
+{"map": "street-tile-r1c1", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 0.79, "vram_peak_mb": 6030, "load_s": 24.7, "f_px": 2744.540771484375}
+{"map": "street-tile-r2c0", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 0.81, "vram_peak_mb": 6030, "load_s": 24.7, "f_px": 2928.107177734375}
+{"map": "street-tile-r2c1", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 0.78, "vram_peak_mb": 6030, "load_s": 24.7, "f_px": 3363.339599609375}
+{"map": "street-tile-r3c0", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 0.8, "vram_peak_mb": 6030, "load_s": 24.7, "f_px": 6521.2099609375}
+{"map": "street-tile-r3c1", "model": "dp2", "setting": "dp2h_x05", "size": [2400, 2400], "run_px": [1200, 1200], "seconds": 0.8, "vram_peak_mb": 6030, "load_s": 24.7, "f_px": 5156.845703125}
+DONE
+ALLDONE

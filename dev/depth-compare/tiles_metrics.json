@@ -1,0 +1,23 @@
+{
+ "moge3": {
+  "seam_mean": 0.0705,
+  "seam_max": 0.2611,
+  "drift_vs_global": 0.0366,
+  "edge_ncc_image_global": 0.108,
+  "edge_ncc_image_tiled": 0.173
+ },
+ "da3": {
+  "seam_mean": 0.0176,
+  "seam_max": 0.0586,
+  "drift_vs_global": 0.0213,
+  "edge_ncc_image_global": 0.093,
+  "edge_ncc_image_tiled": 0.068
+ },
+ "dp2": {
+  "seam_mean": 0.0696,
+  "seam_max": 0.1627,
+  "drift_vs_global": 0.0354,
+  "edge_ncc_image_global": 0.21,
+  "edge_ncc_image_tiled": 0.225
+ }
+}
