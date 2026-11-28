@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   leanAt, sourceAt, shiftOf, kFor, capPx, stepsFor, marchHeight, groundMode, snapFloor, quantize, depthSize, cleanAlign,
   drawTransform, mapToDepth, cornerError, fadeAt, cleanFlag, decide, depthCandidates, cleanNumber, K_PER_STRENGTH, MAX_STEPS, MIN_STEPS,
-  STRENGTH_RANGE
+  STRENGTH_RANGE, mapKey, autoEntryOf, pickAlign, foreignSidecar
 } from "../scripts/core.mjs";
 
 let n = 0;
@@ -136,6 +136,28 @@ t("depth file candidates", () => {
   assert.deepEqual(depthCandidates(""), []);
   assert.deepEqual(depthCandidates("data:image/png;base64,xx"), []);
   assert.equal(depthCandidates("a/b.webp?x=1")[0], "a/b_depth.webp");
+});
+
+t("bughunt r4: auto depth and alignment are per map (levels, a swapped background)", () => {
+  const k1 = mapKey("maps/floor1.webp"), k2 = mapKey("maps/floor2.webp");
+  assert.match(k1, /^m[0-9a-z]+$/); assert.notEqual(k1, k2); assert.equal(mapKey("maps/floor1.webp?v=3"), k1);
+  const A1 = { sx: 1.01, sy: 1, tx: -3, ty: 2, score: 0.5, base: 0.4, auto: true, depth: "maps/floor1_depth.webp" };
+  const raw = { align: { sx: 1.2, sy: 1.2, tx: 9, ty: 9 }, auto: { [k1]: { map: "maps/floor1.webp", depth: "maps/floor1_depth.webp", align: A1 } } };
+  assert.equal(autoEntryOf(raw, "maps/floor1.webp").depth, "maps/floor1_depth.webp");
+  assert.equal(autoEntryOf(raw, "maps/floor2.webp").depth, "", "the other level has its own (none yet)");
+  assert.deepEqual(pickAlign(raw, "maps/floor1.webp", "maps/floor1_depth.webp"), { align: { sx: 1.01, sy: 1, tx: -3, ty: 2 }, needsAlign: false });
+  // another depth file for the same map (picked in the scene config): measured again; the older scene-wide value meanwhile
+  assert.deepEqual(pickAlign(raw, "maps/floor1.webp", "d/floor1_moge3.png"), { align: { sx: 1.2, sy: 1.2, tx: 9, ty: 9 }, needsAlign: true });
+  assert.deepEqual(pickAlign(raw, "maps/floor2.webp", "maps/floor2_depth.webp").needsAlign, true);
+  assert.deepEqual(pickAlign({}, "maps/floor2.webp", "x.webp"), { align: null, needsAlign: true });
+  // a key collision (another map stored under the same key) is not used
+  assert.equal(autoEntryOf({ auto: { [k1]: { map: "other.webp", depth: "o_depth.webp" } } }, "maps/floor1.webp").depth, "");
+  for (const bad of [null, 3, { auto: "x" }, { auto: { [k1]: 5 } }]) assert.equal(autoEntryOf(bad, "maps/floor1.webp").depth, "");
+  // the scene-wide path of older versions: another map's sidecar is stale for this map; a hand-picked file is not
+  assert.equal(foreignSidecar("maps/floor1_depth.webp", "maps/floor2.webp"), true);
+  assert.equal(foreignSidecar("maps/floor2_depth.png", "maps/floor2.webp"), false);
+  assert.equal(foreignSidecar("depth/floor2_moge3.png", "maps/floor2.webp"), false);
+  assert.equal(foreignSidecar("", "maps/floor2.webp"), false);
 });
 
 console.log(`test-core: ${n} passed`);

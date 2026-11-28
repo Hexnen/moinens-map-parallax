@@ -3,7 +3,7 @@
 // gentle clean-up, the stored alignment with a button to align again, and the cursor light (on / off, strength, radius, shade
 // outside the light, colour). The inputs are named `flags.<module>.<key>`, so the
 // window's own Save writes them; nothing else is touched.
-import { cleanFlag, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
+import { cleanFlag, autoEntryOf, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
 import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -22,7 +22,9 @@ export function registerSceneConfig(MODULE_ID) {
       const raw = scene.flags?.[MODULE_ID] ?? {};
       const L = (k) => esc(game.i18n.localize(`MMPX.Scene.${k}`));
       const n = (k) => `flags.${MODULE_ID}.${k}`;
-      const a = f.align;
+      // the alignment of the scene's map (stored per map since bughunt r4), else the older scene-wide one
+      const a = autoEntryOf(raw, scene.background?.src).align ?? f.align;
+      const stored = raw.align !== undefined || (raw.auto && typeof raw.auto === "object" && Object.keys(raw.auto).length > 0);
       const alignText = a
         ? game.i18n.format("MMPX.Scene.AlignStored", { sx: a.sx.toFixed(4), sy: a.sy.toFixed(4), tx: a.tx.toFixed(1), ty: a.ty.toFixed(1) })
         : game.i18n.localize("MMPX.Scene.AlignNone");
@@ -62,7 +64,7 @@ export function registerSceneConfig(MODULE_ID) {
         <div class="form-group">
           <label>${L("Align")}</label>
           <div class="form-fields"><span class="mmpx-align">${esc(alignText)}</span>
-            <button type="button" class="mmpx-realign" ${raw.align === undefined ? "disabled" : ""}><i class="fa-solid fa-arrows-to-dot"></i> ${L("Realign")}</button></div>
+            <button type="button" class="mmpx-realign" ${stored ? "" : "disabled"}><i class="fa-solid fa-arrows-to-dot"></i> ${L("Realign")}</button></div>
           <p class="hint">${L("AlignHint")}</p>
         </div>
         <fieldset class="mmpx-light">
@@ -96,7 +98,8 @@ export function registerSceneConfig(MODULE_ID) {
         // the button before the await: currentTarget is null once the click has finished dispatching (bughunt r3)
         const btn = ev.currentTarget;
         btn.disabled = true;
-        try { await scene.unsetFlag(MODULE_ID, "align"); }
+        // every map's alignment and auto-found depth (per map) and the older scene-wide alignment, in one update
+        try { await scene.update({ flags: { [MODULE_ID]: { align: _del, auto: _del } } }); }
         catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | realign`, e); return; }
         fs.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));

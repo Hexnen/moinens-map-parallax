@@ -12,6 +12,7 @@
 // and fades in over FADE_MS. Until then the map is simply flat.
 import {
   decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
+  mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { program, filterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
@@ -109,13 +110,14 @@ function mapSrc() {
 }
 function isVideo(mesh) { try { return !!game.video?.getVideoSource?.(mesh); } catch { return false; } }
 
-function decision(scene = canvas?.scene) {
+/** shared = what a client without its own "off for me" switches and reduced motion would run (the GM's shared jobs). */
+function decision(scene = canvas?.scene, { shared = false } = {}) {
   const mesh = background();
   const hasBg = !!mesh && !mesh.destroyed && !!mesh.texture?.valid && mesh.texture !== PIXI.Texture.EMPTY && mesh.texture !== PIXI.Texture.WHITE;
   return decide({
-    world: get(S.enabled, true) !== false, worldLight: worldLight(), flag: scene?.flags?.[MODULE_ID], clientOff: get(S.clientOff, false) === true,
-    lightOff: get(S.lightOff, false) === true,
-    reducedMotion: reducedMotion(), hasBackground: hasBg, video: hasBg && isVideo(mesh),
+    world: get(S.enabled, true) !== false, worldLight: worldLight(), flag: scene?.flags?.[MODULE_ID], clientOff: !shared && get(S.clientOff, false) === true,
+    lightOff: !shared && get(S.lightOff, false) === true,
+    reducedMotion: !shared && reducedMotion(), hasBackground: hasBg, video: hasBg && isVideo(mesh),
     worldStrength: get(S.strength, STRENGTH_DEFAULT), worldCap: get(S.cap, CAP_DEFAULT)
   });
 }
@@ -131,13 +133,29 @@ function urlOf(path, rev = null) {
 }
 function decodeURIComponentSafe(s) { try { return decodeURIComponent(s); } catch { return s; } }
 
+/** GM: store auto values of one map (leaf paths, so the depth and the alignment never overwrite each other). */
+function writeAuto(scene, src, values) {
+  const base = `flags.${MODULE_ID}.auto.${mapKey(src)}`;
+  const upd = { [`${base}.map`]: String(src ?? "").split(/[?#]/)[0] };
+  for (const [k, v] of Object.entries(values)) upd[`${base}.${k}`] = v;
+  return scene.update(upd).catch((e) => console.warn(`${MODULE_ID} | store`, e));
+}
+
+/** One update that forgets every stored alignment and auto-found depth (the per-map values and the older scene-wide one). */
+const forgetAuto = () => ({ flags: { [MODULE_ID]: { align: _del, auto: _del } } });
+
 /**
- * Which depth map: the scene's own path, else ai-gen's depth index (public api.depthMaps), else a file next to the map
- * (<map>_depth.webp / .png / .jpg). A GM stores what was found in the scene flag (players then skip the search).
+ * Which depth map: the scene's own path, else the one a GM found for this map before (flags.auto, per map), else ai-gen's
+ * depth index (public api.depthMaps), else a file next to the map (<map>_depth.webp / .png / .jpg). A GM stores a found
+ * file per map (players then skip the search; each level / background has its own; bughunt r4). A scene path that is
+ * another map's sidecar (stored scene-wide by older versions) only counts when nothing is found for this map.
  * @returns {Promise<{path: string, rev: number|null, source: string}|null>}
  */
 async function findDepth(scene, flag, src) {
-  if (flag.depth) return { path: flag.depth, rev: null, source: "scene" };
+  const stale = !!flag.depth && foreignSidecar(flag.depth, src);
+  if (flag.depth && !stale) return { path: flag.depth, rev: null, source: "scene" };
+  const known = autoEntryOf(scene?.flags?.[MODULE_ID], src).depth;
+  if (known) return { path: known, rev: null, source: "file" };
   const dm = game.modules.get(AIGEN_ID)?.active ? game.modules.get(AIGEN_ID)?.api?.depthMaps : null;
   if (dm?.lookup) {
     try {
@@ -149,14 +167,12 @@ async function findDepth(scene, flag, src) {
     try {
       const r = await fetch(urlOf(c), { method: "HEAD" });
       if (r.ok) {
-        if (game.user?.isGM && scene && !scene.flags?.[MODULE_ID]?.depth) {
-          scene.setFlag(MODULE_ID, "depth", c).catch(() => {});
-        }
+        if (game.user?.isGM && scene) writeAuto(scene, src, { depth: c });
         return { path: c, rev: null, source: "file" };
       }
     } catch { /* next */ }
   }
-  return null;
+  return stale ? { path: flag.depth, rev: null, source: "scene" } : null;
 }
 
 // ------------------------------------------------------------------ worker
@@ -304,7 +320,17 @@ function start(cold) {
     t0: performance.now(), mesh: null, filter: null, base: null, info: null, fadeT0: 0, attachedAt: 0, parLin: d.parallax ? 1 : 0, parT: 0,
     times: {}, linked: false, depth: null, error: ""
   };
-  if (!d.on) return;
+  if (!d.on) {
+    // a GM who is off only for personal reasons ("off for me", reduced motion) still does the shared jobs (find and store
+    // the depth, the auto-alignment) without drawing anything: players would otherwise stay unaligned (bughunt r4)
+    if (game.user?.isGM && decision(scene, { shared: true }).on) {
+      v.chores = true; v.phase = "wait";
+      v.tick = () => tick(v);
+      canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
+      if (!cold) v.frames = 2;
+    }
+    return;
+  }
   const live = () => job === my;
   // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it)
   const p = program(d.light);
@@ -328,10 +354,11 @@ async function load(v) {
   v.times.find = performance.now() - t0;
   if (!found) { v.phase = "off"; v.status = "noDepth"; return; }
   v.depth = found;
-  let align = flag.align;
-  const rawAlign = scene.flags?.[MODULE_ID]?.align;
-  // GM, first time: auto-align the depth to the map (generator maps drift by up to ~20 px) and store it for everyone
-  if (rawAlign === undefined && game.user?.isGM) {
+  v.src = src;
+  // the alignment measured for this map and depth file (per map: levels / a swapped background; bughunt r4)
+  let { align, needsAlign } = pickAlign(scene.flags?.[MODULE_ID], src, found.path);
+  // GM, first time for this map + depth: auto-align (generator maps drift by up to ~20 px) and store it for everyone
+  if (needsAlign && game.user?.isGM) {
     v.status = "aligning";
     try {
       const ta = performance.now();
@@ -343,11 +370,13 @@ async function load(v) {
       const store = better ? { sx: round(a.sx, 5), sy: round(a.sy, 5), tx: round(a.tx, 2), ty: round(a.ty, 2), score: round(a.score, 4), base: round(a.base, 4), auto: true }
         : { sx: 1, sy: 1, tx: 0, ty: 0, score: round(a.base, 4), base: round(a.base, 4), auto: true };
       v.alignResult = { ...store, cornerPx: cornerError(store, a.mapW, a.mapH) };
-      align = store;
-      v.ownWrite = JSON.stringify(store);
-      scene.setFlag(MODULE_ID, "align", store).catch(() => {});
+      align = cleanAlign(store);
+      v.alignUsed = align;   // (before the write: its updateScene must find what this view uses)
+      writeAuto(scene, src, { align: { ...store, depth: found.path } });
     } catch (e) { console.warn(`${MODULE_ID} | auto-align`, e); }
   }
+  v.alignUsed = align;
+  if (v.chores) { v.phase = "off"; v.status = `off:${v.d.why}`; return; }   // the shared jobs only (see start)
   v.status = "decoding";
   const maxTex = canvas.app.renderer.gl?.getParameter?.(canvas.app.renderer.gl.MAX_TEXTURE_SIZE) ?? 4096;
   const size = depthSize(mapW, mapH, get(S.quality, "full"), maxTex);
@@ -454,7 +483,7 @@ Hooks.once("init", () => {
     /** GM: forget the stored alignment of the current scene and align again. */
     async realign(scene = canvas?.scene) {
       if (!game.user?.isGM || !scene) return false;
-      await scene.unsetFlag(MODULE_ID, "align");
+      await scene.update(forgetAuto());
       return true;
     },
     /** Checks only: the filter off / on without unloading (A/B of the GPU cost). */
@@ -476,15 +505,28 @@ Hooks.on("canvasTearDown", () => stop());
 // canvasReady: nothing synchronous beyond reading the flag (the work starts after the first frames, in tick())
 Hooks.on("canvasReady", () => start(true));
 
+/** Do the stored per-map values still give this view what it uses? (a GM's own write, or another map's / level's entry) */
+function autoUnchanged(scene, v) {
+  if (!v?.depth || v.src === undefined) return false;
+  const raw = scene.flags?.[MODULE_ID];
+  const known = autoEntryOf(raw, v.src).depth;
+  if (v.depth.source === "file" && known && known !== v.depth.path) return false;
+  if (v.alignUsed === undefined) return true;   // a GM still aligning (its own found path came back): the load reads the rest
+  return JSON.stringify(pickAlign(raw, v.src, v.depth.path).align) === JSON.stringify(v.alignUsed ?? null);
+}
+
 Hooks.on("updateScene", (scene, change) => {
   if (scene !== canvas?.scene) return;
-  const f = change?.flags?.[MODULE_ID];
-  const removed = change?.flags && Object.keys(change.flags).some((k) => k === `-=${MODULE_ID}`);
-  if (f === undefined && !removed) return;
-  // our own writes that change nothing we use now (the found path, the alignment we just computed and used)
-  if (f && view) {
+  // v14: deleting / replacing a whole flag scope puts an operator (ForcedDeletion / ForcedReplacement) in the diff, never a
+  // "-=" key, and it has no own keys: the module's flags went away or were replaced, read everything again (bughunt r4)
+  const Op = foundry.data?.operators?.DataFieldOperator;
+  const isOp = (x) => !!Op && x instanceof Op;
+  const f = isOp(change?.flags) ? change.flags : change?.flags?.[MODULE_ID];
+  if (f === undefined) return;
+  // our own writes that change nothing we use now (the found path, the per-map values we just computed and used)
+  if (f && !isOp(f) && view) {
     const keys = Object.keys(f);
-    const own = keys.every((k) => (k === "depth" && f.depth === view.depth?.path) || (k === "align" && view.ownWrite && JSON.stringify(f.align) === view.ownWrite));
+    const own = keys.every((k) => (k === "depth" && f.depth === view.depth?.path) || (k === "auto" && !isOp(f.auto) && autoUnchanged(scene, view)));
     if (own) return;
     // strength / lean cap / light look / the two on-off boxes: updateLook takes them live or restarts (the parallax box only
     // ramps the lean while the light runs; depth / ground / clean / align need the depth again)

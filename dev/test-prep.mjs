@@ -18,6 +18,13 @@ t("heights from RGBA: R channel, uncovered rim takes the nearest covered pixel",
   near(D[0], 101 / 255, 1e-6); near(D[3], 102 / 255, 1e-6); near(D[2 * w + 1], 101 / 255, 1e-6);
 });
 
+t("heights from RGBA: a partly covered rim pixel (non-premultiplied data) keeps its height, and so does the margin copied from it", () => {
+  const w = 5, h = 1, rgba = new Uint8ClampedArray(w * h * 4);
+  for (let x = 1; x < w; x++) { const j = x * 4; rgba[j] = rgba[j + 1] = rgba[j + 2] = 102; rgba[j + 3] = x === 1 ? 180 : 255; }
+  const D = heightsFromRgba(rgba, w, h);
+  for (let x = 0; x < w; x++) near(D[x], 102 / 255, 1e-6, `x ${x}`);
+});
+
 t("morph: running max/min equals brute force", () => {
   const w = 23, h = 17, D = new Float32Array(w * h);
   for (let i = 0; i < D.length; i++) D[i] = Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;

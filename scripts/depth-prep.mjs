@@ -21,8 +21,10 @@ export function heightsFromRgba(rgba, w, h) {
   for (let y = 0; y < h; y++) {
     const yy = clamp(y, y0, y1);
     for (let x = 0; x < w; x++) {
-      const xx = clamp(x, x0, x1), j = (yy * w + xx) * 4, a = rgba[j + 3];
-      D[y * w + x] = a > 0 ? Math.min(1, rgba[j] / a) : rgba[j] / 255;   // (canvas data is not premultiplied; a < 255 only on the rim)
+      // getImageData is NOT premultiplied: a partly covered rim pixel (smoothing, a < 255) already holds the true height, so
+      // no division by alpha (that raised the rim, and every uncovered column copied from it, by 255 / a; bughunt r4)
+      const xx = clamp(x, x0, x1), j = (yy * w + xx) * 4;
+      D[y * w + x] = rgba[j] / 255;
     }
   }
   return D;

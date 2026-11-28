@@ -193,3 +193,28 @@ Niezweryfikowane:
 Sprzątanie: scena testowa usunięta, The Warehouse aktywna, pauza wł., ustawienia modułu (świat + localStorage) usunięte,
 moduł usunięty z `core.moduleConfiguration` lane 8, junction i kopie map usunięte, serwer lane 8 zatrzymany, lock usunięty,
 przeglądarka zamknięta, slot oddany.
+
+## Bughunt r4: wartości na mapę, prace MG, usunięcie flag (2026-11-28)
+
+Decyzje tymczasowe (wybrane najbezpieczniejsze zachowanie, czekają na właściciela):
+
+1. **Głębia znaleziona automatycznie i wyrównanie są zapisywane osobno dla każdej mapy**, nie dla całej sceny:
+   `flags.moinens-map-parallax.auto[<klucz mapy>] = { map, depth, align }` (klucz = skrót ścieżki mapy, `core.mjs mapKey`;
+   `align.depth` = plik głębi, dla którego zmierzono). Każdy poziom v14 ma swoje tło, a tło sceny można podmienić; dawniej
+   wartość jednego poziomu przechodziła na pozostałe. Ręcznie wpisana ścieżka głębi (`depth`) zostaje wspólna dla sceny.
+   - Stare sceny: dawne wspólne `align` służy graczom jako najlepsze przybliżenie, dopóki MG nie zmierzy pary mapa + głębia
+     (MG mierzy raz, przy pierwszym otwarciu po aktualizacji). Dawna wspólna ścieżka, która jest plikiem `_depth` **innej**
+     mapy, jest pomijana, gdy bieżąca mapa ma własny plik (gdy nie ma — używana jak dawniej).
+   - Nowy plik głębi wybrany dla mapy = nowe wyrównanie (stare było zmierzone dla innego pliku).
+2. **MG wyłączony tylko u siebie** („Wyłącz u mnie…”, ograniczony ruch) i tak wykonuje wspólne prace: szuka i zapisuje głębię,
+   mierzy wyrównanie — bez rysowania, bez filtra. Inaczej gracze zostawali bez wyrównania.
+3. **„Dopasuj ponownie”** (okno sceny i `api.realign`) zapomina wyrównanie i automatycznie znalezioną głębię **wszystkich** map
+   sceny jednym zapisem; bieżąca mapa jest mierzona od razu, pozostałe przy pierwszym wejściu na ich poziom.
+4. Usunięcie lub zastąpienie całego zakresu flag modułu (makro, `flags: { "moinens-map-parallax": _del }`) restartuje widok u
+   wszystkich (v14 daje w diffie operator, nie klucz `-=`).
+
+Poprawka bez decyzji: `heightsFromRgba` nie dzieli już przez alfę (dane z `getImageData` nie są premnożone), więc brzeg
+częściowo pokryty przy wygładzaniu i pas skopiowany z niego przy przesunięciu wyrównania mają prawdziwą wysokość.
+
+Zweryfikowane [T]: `node dev/run-tests.mjs` (test-core 12, test-light 13, test-prep 7, test-strip 3). Niezweryfikowane na
+żywo: scena wielopoziomowa, MG z „Wyłącz u mnie”, zapis i odczyt `auto` przez serwer, usunięcie całego zakresu flag.

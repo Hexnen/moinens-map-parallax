@@ -264,6 +264,55 @@ export function worldLightOf({ lightStored = false, light = true, enabledStored 
 
 /** Depth file names tried next to a map: <base>_depth.<ext>. */
 export const DEPTH_EXTS = Object.freeze(["webp", "png", "jpg", "jpeg"]);
+/** A map path without query / hash (what the auto values are keyed by). */
+const mapPath = (src) => String(src ?? "").split(/[?#]/)[0];
+
+/**
+ * A short, flag-safe key of a map path (FNV-1a 32, base 36). The depth file a GM found next to a map and the alignment it
+ * measured are stored per map (flags.<module>.auto[key] = {map, depth, align}): each v14 level shows its own background,
+ * and a scene's background can be swapped, so one scene-wide value was wrong for the other map (bughunt r4).
+ */
+export function mapKey(src) {
+  const s = mapPath(src);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return `m${h.toString(36)}`;
+}
+
+/** The stored auto values of one map: {depth, align, alignDepth} (align: measured for the depth file alignDepth). */
+export function autoEntryOf(raw, src) {
+  const none = { depth: "", align: null, alignDepth: "" };
+  const all = raw?.auto;
+  const e = all && typeof all === "object" ? all[mapKey(src)] : null;
+  if (!e || typeof e !== "object" || (typeof e.map === "string" && e.map !== mapPath(src))) return none;   // (a key collision)
+  return {
+    depth: typeof e.depth === "string" ? e.depth.trim() : "",
+    align: cleanAlign(e.align),
+    alignDepth: typeof e.align?.depth === "string" ? e.align.depth : ""
+  };
+}
+
+/**
+ * The alignment for (map, depth file): the one measured for exactly this pair, else the scene-wide one stored before per-map
+ * values existed (a best guess until a GM measures the pair), else none. needsAlign = a GM should measure this pair.
+ */
+export function pickAlign(raw, src, depthPath) {
+  const e = autoEntryOf(raw, src);
+  if (e.align && e.alignDepth === depthPath) return { align: e.align, needsAlign: false };
+  return { align: cleanAlign(raw?.align), needsAlign: true };
+}
+
+/**
+ * Is the scene's depth path another map's sidecar (<other map>_depth.<ext>)? Before per-map values a GM stored the sidecar
+ * it found for the map / level it then saw as the scene's path; for another map that is a stale value, so the search runs
+ * for the current map first (and falls back to the stored path when it finds nothing).
+ */
+export function foreignSidecar(depthPath, src) {
+  const p = mapPath(depthPath);
+  if (!/_depth\.[a-z0-9]+$/i.test(p)) return false;
+  return !depthCandidates(src).includes(p);
+}
+
 export function depthCandidates(src) {
   const s = String(src ?? "").split(/[?#]/)[0];
   if (!s || /^(data|blob):/i.test(s)) return [];
