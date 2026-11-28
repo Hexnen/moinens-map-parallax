@@ -1,5 +1,8 @@
 // Moinen's Map Parallax, phase 1 (proposal §10.1 "Rdzeń"): the whole scene background leans with the camera, per client, no
 // sync. Ground pixels never move (tokens, walls, grid, fog stay aligned); higher things lean away from the screen centre.
+// The cursor light (light.mjs, proposal §7): off by default, the GM switches it on per scene; each client's own pointer lights
+// the map from the same depth (its own program variant and a slope map baked in the worker); it runs with or without the
+// parallax and stays on under reduced motion.
 //
 // Cold entry (proposal §6): NOTHING runs in canvasInit / canvasReady except reading the flag, starting the program's background
 // link and adding one ticker listener. After the first frame: the depth is fetched, decoded, aligned and cleaned in a worker;
@@ -10,6 +13,7 @@ import {
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { program, filterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
+import { lightUniforms, follow } from "./light.mjs";
 import { warmProgram } from "./gl-warm.mjs";
 import { registerSceneConfig } from "./scene-config.mjs";
 
@@ -21,8 +25,10 @@ const MAX_WAIT_FRAMES = 30;            // ... but never wait longer than this ma
 const LINK_TIMEOUT_MS = 8000;          // after this the first use compiles the program (as PIXI always does)
 
 const S = {
-  enabled: "enabled", strength: "strength", cap: "leanCap", clientOff: "clientOff", quality: "quality"
+  enabled: "enabled", strength: "strength", cap: "leanCap", clientOff: "clientOff", lightOff: "lightOff", quality: "quality"
 };
+/** Scene flag keys of the cursor light that only change uniforms (no reload). */
+const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "lightColor"]);
 
 let job = 0;
 let view = null;            // the live state of the current scene (see start())
@@ -30,6 +36,11 @@ let worker = null, workerBroken = false, workerSeq = 0;
 const workerJobs = new Map();
 const stats = { loads: 0, aligns: 0, attached: 0, detached: 0, lastError: "" };
 let rmq = null;
+// the pointer in client px (window listener, only while a scene's light is live) and the board's position on the page
+const ptr = { x: 0, y: 0, has: false };
+let boardRect = null;
+const onPointer = (ev) => { ptr.x = ev.clientX; ptr.y = ev.clientY; ptr.has = true; };
+const onResize = () => { boardRect = null; };
 
 const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
 const reducedMotion = () => !!rmq?.matches;
@@ -57,6 +68,10 @@ function registerSettings() {
     name: "MMPX.Settings.ClientOff.Name", hint: "MMPX.Settings.ClientOff.Hint", scope: "client", config: true,
     type: new F.BooleanField({ initial: false }), onChange
   });
+  game.settings.register(MODULE_ID, S.lightOff, {
+    name: "MMPX.Settings.LightOff.Name", hint: "MMPX.Settings.LightOff.Hint", scope: "client", config: true,
+    type: new F.BooleanField({ initial: false }), onChange
+  });
   game.settings.register(MODULE_ID, S.quality, {
     name: "MMPX.Settings.Quality.Name", hint: "MMPX.Settings.Quality.Hint", scope: "client", config: true,
     type: new F.StringField({ choices: { full: "MMPX.Settings.Quality.Full", light: "MMPX.Settings.Quality.Light" }, initial: "full" }),
@@ -81,6 +96,7 @@ function decision(scene = canvas?.scene) {
   const hasBg = !!mesh && !mesh.destroyed && !!mesh.texture?.valid && mesh.texture !== PIXI.Texture.EMPTY && mesh.texture !== PIXI.Texture.WHITE;
   return decide({
     world: get(S.enabled, true) !== false, flag: scene?.flags?.[MODULE_ID], clientOff: get(S.clientOff, false) === true,
+    lightOff: get(S.lightOff, false) === true,
     reducedMotion: reducedMotion(), hasBackground: hasBg, video: hasBg && isVideo(mesh),
     worldStrength: get(S.strength, STRENGTH_DEFAULT), worldCap: get(S.cap, CAP_DEFAULT)
   });
@@ -177,18 +193,35 @@ function filterState() {
   const v = view;
   if (!v?.mesh) return null;
   const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height;
-  const amount = v.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0;
+  const now = performance.now(), amount = v.fadeT0 ? fadeAt(now - v.fadeT0) : 0;
+  const zoom = canvas.stage?.scale?.x ?? 1, grid = canvas.dimensions?.size ?? 100;
+  const par = v.d.parallax;
   return {
     mesh: v.mesh, cx: sw / 2, cy: sh / 2,
-    kz: kFor(v.d.strength, canvas.dimensions?.size ?? 100, amount) * (canvas.stage?.scale?.x ?? 1),
-    cap: capPx(v.d.cap, sw, sh) * amount
+    kz: par ? kFor(v.d.strength, grid, amount) * zoom : 0,
+    cap: par ? capPx(v.d.cap, sw, sh) * amount : 0,
+    light: v.d.light ? lightState(v, now, sw, sh, grid, zoom, amount) : null
   };
+}
+
+/** The light this frame: follows the pointer (screen px of the board), its uniforms (light.mjs). */
+function lightState(v, now, sw, sh, grid, zoom, amount) {
+  let target = { x: sw / 2, y: sh / 2 };
+  if (ptr.has) {
+    if (!boardRect) boardRect = canvas.app.view.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+    target = { x: ptr.x - boardRect.left, y: ptr.y - boardRect.top };
+  }
+  const dt = v.lightT ? (now - v.lightT) / 1000 : 0;
+  v.lightPos = v.lightPos ? follow(v.lightPos, target, dt) : target;
+  v.lightT = now;
+  const u = lightUniforms(v.d.lightSet, grid, zoom, amount);
+  return { x: v.lightPos.x, y: v.lightPos.y, ...u };
 }
 
 function updateLook() {
   if (!view) return refresh("look");
   const d = decision();
-  if (!d.on) return refresh("look");
+  if (!d.on || d.light !== view.d?.light) return refresh("look");
   view.d = d;
 }
 
@@ -214,6 +247,13 @@ function detachFilter() {
   if (v) v.mesh = null;
 }
 
+function lightListen(on) {
+  const fn = on ? "addEventListener" : "removeEventListener";
+  window[fn]("pointermove", onPointer, { capture: true, passive: true });
+  window[fn]("resize", onResize, { passive: true });
+  boardRect = null;
+}
+
 function stop() {
   job++;
   const v = view;
@@ -221,8 +261,10 @@ function stop() {
   canvas?.app?.ticker?.remove?.(v.tick);
   detachFilter();
   view = null;
+  lightListen(false);
   try { v.filter?.destroy?.(); } catch { /* gone */ }
   try { v.base?.destroy?.(); } catch { /* gone */ }
+  try { v.slopeBase?.destroy?.(); } catch { /* gone */ }
 }
 
 /**
@@ -243,7 +285,8 @@ function start(cold) {
   if (!d.on) return;
   const live = () => job === my;
   // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it)
-  const p = program();
+  const p = program(d.light);
+  if (d.light) lightListen(true);
   const tl = performance.now();
   v.linkP = warmProgram(canvas.app.renderer, p, live).catch(() => false).finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
   v.tick = () => tick(v);
@@ -288,14 +331,16 @@ async function load(v) {
   const size = depthSize(mapW, mapH, get(S.quality, "full"), maxTex);
   const td = performance.now();
   const r = await runJob("load", {
-    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean
+    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean, light: v.d.light
   });
   if (!live()) return;
   stats.loads++;
   v.times.decode = performance.now() - td;
   v.times.workerMs = r.ms;
   v.info = { w: r.w, h: r.h, ground: r.ground, groundAuto: r.groundAuto, hMin: r.hMin, hMax: r.hMax, srcW: r.srcW, srcH: r.srcH, mapW, mapH, align };
+  v.times.slopeMs = r.slopeMs;
   v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));
+  if (r.g) v.slopeBase = depthBaseTexture(stripResource(r.g, r.w, r.h, 2));
   v.phase = "upload";
   v.status = "uploading";
   v.times.uploadStart = performance.now();
@@ -323,17 +368,20 @@ function tick(v) {
     case "upload": {
       if (dt > ROOM_MS && v.waitFrames < MAX_WAIT_FRAMES) { v.waitFrames++; return; }
       v.waitFrames = 0;
-      const done = uploadStep(canvas.app.renderer, v.base, UPLOAD_BYTES);
-      if (!done) return;
+      // the heights first, then (the light) the slope map, one strip per frame with room
+      const pending = () => !v.base.resource.done ? v.base : (v.slopeBase && !v.slopeBase.resource.done ? v.slopeBase : null);
+      const next = pending();
+      if (next) uploadStep(canvas.app.renderer, next, UPLOAD_BYTES);
+      if (pending()) return;
       v.times.upload = performance.now() - v.times.uploadStart;
-      v.times.uploadGlMs = v.base.resource.uploadMs;
+      v.times.uploadGlMs = v.base.resource.uploadMs + (v.slopeBase?.resource.uploadMs ?? 0);
       v.phase = "link"; v.status = "linking";
       v.linkWaitT0 = performance.now();
       return;
     }
     case "link":
       if (!v.linked && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
-      v.filter = new (filterClass())(new PIXI.Texture(v.base), v.info, filterState);
+      v.filter = new (filterClass())(new PIXI.Texture(v.base), v.info, filterState, v.slopeBase ? new PIXI.Texture(v.slopeBase) : null);
       attach();
       v.phase = "live"; v.status = "live";
       v.times.live = performance.now() - v.t0;
@@ -374,6 +422,7 @@ Hooks.once("init", () => {
         scene: v?.scene?.name ?? null, status: v?.status ?? "idle", phase: v?.phase ?? null, frames: v?.frames ?? 0, decision: v?.d ?? null, depth: v?.depth ?? null, info: v?.info ?? null,
         align: v?.alignResult ?? null, times: v ? { ...v.times } : null, attached: !!v?.mesh?.filters?.includes(v?.filter),
         fade: v?.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0, applies: v?.filter?.applies ?? 0, cpuMs: v?.filter?.cpuMs ?? 0,
+        light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase } : null,
         error: v?.error ?? "", stats: { ...stats }
       };
     },
@@ -406,7 +455,9 @@ Hooks.on("updateScene", (scene, change) => {
     if (own) return;
     // strength / lean cap only: new uniforms, no reload (enabled / depth / ground / clean / align need the depth again)
     const prev = cleanFlag({ ...(view.scene?.flags?.[MODULE_ID] ?? {}) });
-    if (keys.every((k) => k === "strength" || k === "cap" || ((k === "enabled") && !!f.enabled === prev.enabled && view.filter))) { updateLook(); return; }
+    if (keys.every((k) => k === "strength" || k === "cap" || LIGHT_LOOK_KEYS.has(k)
+      || ((k === "enabled") && !!f.enabled === prev.enabled && view.filter)
+      || ((k === "light") && !!f.light === !!view.d?.lightSet?.on && view.filter))) { updateLook(); return; }
   }
   refresh("scene");
 });

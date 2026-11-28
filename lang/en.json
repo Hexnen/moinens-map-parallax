@@ -1,6 +1,6 @@
 {
   "MMPX.Settings.Enabled.Name": "Map parallax",
-  "MMPX.Settings.Enabled.Hint": "Scene backgrounds with a depth map lean with the camera: roofs and crates tilt away from the middle of the screen as you pan and zoom, the ground stays put. Each scene is switched on in its own configuration.",
+  "MMPX.Settings.Enabled.Hint": "Scene backgrounds with a depth map lean with the camera: roofs and crates tilt away from the middle of the screen as you pan and zoom, the ground stays put. Each scene is switched on in its own configuration. Off here also turns off the cursor light.",
   "MMPX.Settings.Strength.Name": "Strength",
   "MMPX.Settings.Strength.Hint": "How far tall things lean. A scene can set its own.",
   "MMPX.Settings.Cap.Name": "Maximum lean",
@@ -30,5 +30,16 @@
   "MMPX.Scene.Realign": "Align again",
   "MMPX.Scene.RealignDone": "The depth map will be aligned again the next time a GM views this scene.",
   "MMPX.Scene.Auto": "auto",
-  "MMPX.Scene.World": "world"
+  "MMPX.Scene.World": "world",
+  "MMPX.Settings.LightOff.Name": "Turn the cursor light off for me",
+  "MMPX.Settings.LightOff.Hint": "Only on this device. The GM switches the cursor light on for each scene; it stays on when your system asks for reduced motion.",
+  "MMPX.Scene.LightLegend": "Cursor light",
+  "MMPX.Scene.Light": "On for this scene",
+  "MMPX.Scene.LightHint": "Everyone's own cursor lights up the map around it and makes tall things cast short shadows, so the shapes of the map read better. Each person sees only their own light. Uses the same depth map as the parallax and works with or without it.",
+  "MMPX.Scene.LightStrength": "Brightness",
+  "MMPX.Scene.LightRadius": "Reach",
+  "MMPX.Scene.LightRadiusHint": "Size of the lit circle, in grid squares.",
+  "MMPX.Scene.LightShade": "Darken the rest",
+  "MMPX.Scene.LightShadeHint": "How much darker the map is away from the light (0 = not at all).",
+  "MMPX.Scene.LightColor": "Light colour"
 }

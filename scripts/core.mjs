@@ -8,6 +8,8 @@
 // where c is the screen centre. Ground pixels (h = ground) never move; higher things lean away from the screen centre, more
 // towards the edges and when zooming in, like a real camera; the cap keeps the lean at the screen edge in check.
 
+import { cleanLight } from "./light.mjs";
+
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
@@ -206,24 +208,30 @@ export function cleanFlag(raw) {
 }
 
 /**
- * Is the parallax on for this client and scene, and why not. World switch, the scene's switch, this client's "off for me",
- * reduced motion (owner decision §13.8: parallax off), a video background, no background.
- * @returns {{on: boolean, why: string, strength: number, cap: number}}
+ * What runs for this client and scene, and why not. Two effects share the depth map: the parallax (the scene's `enabled`) and
+ * the cursor light (the scene's `light`, light.mjs). The world switch turns both off; "off for me" is separate for each
+ * (`clientOff` / `lightOff`); reduced motion turns the parallax off and keeps the light (owner decision §13.8); a video
+ * background or none turns both off. `why` = the reason nothing runs ("" when something does).
+ * @returns {{on: boolean, why: string, parallax: boolean, light: boolean, strength: number, cap: number, lightSet: object}}
  */
-export function decide({ world = true, flag = {}, clientOff = false, reducedMotion = false, hasBackground = true, video = false,
-  worldStrength = STRENGTH_DEFAULT, worldCap = CAP_DEFAULT } = {}) {
-  const f = cleanFlag(flag);
+export function decide({ world = true, flag = {}, clientOff = false, lightOff = false, reducedMotion = false, hasBackground = true,
+  video = false, worldStrength = STRENGTH_DEFAULT, worldCap = CAP_DEFAULT } = {}) {
+  const f = cleanFlag(flag), lightSet = cleanLight(flag);
   const strength = f.strength ?? cleanNumber(worldStrength, STRENGTH_RANGE, STRENGTH_DEFAULT);
   const cap = f.cap ?? cleanNumber(worldCap, CAP_RANGE, CAP_DEFAULT);
-  let why = "";
+  let why = "", parallax = false, light = false;
   if (!world) why = "world";
-  else if (!f.enabled) why = "scene";
-  else if (clientOff) why = "client";
-  else if (reducedMotion) why = "reducedMotion";
-  else if (!hasBackground) why = "noBackground";
-  else if (video) why = "video";
-  else if (!(strength > 0)) why = "strength";
-  return { on: !why, why, strength, cap };
+  else {
+    const pWhy = !f.enabled ? "scene" : clientOff ? "client" : reducedMotion ? "reducedMotion" : "";
+    const lWhy = !lightSet.on ? "scene" : lightOff ? "lightClient" : "";
+    parallax = !pWhy; light = !lWhy;
+    if (!parallax && !light) why = pWhy;
+    else if (!hasBackground) why = "noBackground";
+    else if (video) why = "video";
+    else if (parallax && !(strength > 0)) { parallax = false; if (!light) why = "strength"; }
+  }
+  if (why) { parallax = false; light = false; }
+  return { on: !why, why, parallax, light, strength, cap, lightSet };
 }
 
 /** Depth file names tried next to a map: <base>_depth.<ext>. */

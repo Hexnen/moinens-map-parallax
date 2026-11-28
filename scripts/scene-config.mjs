@@ -1,8 +1,10 @@
 // GM switches of one scene, in the scene's own configuration window (Basics tab): parallax on / off, the depth map (empty =
 // found automatically), the ground level (empty = the most common height), strength and lean cap (empty = the world's), the
-// gentle clean-up, and the stored alignment with a button to align again. The inputs are named `flags.<module>.<key>`, so the
+// gentle clean-up, the stored alignment with a button to align again, and the cursor light (on / off, strength, radius, shade
+// outside the light, colour). The inputs are named `flags.<module>.<key>`, so the
 // window's own Save writes them; nothing else is touched.
 import { cleanFlag, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
+import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -15,7 +17,8 @@ export function registerSceneConfig(MODULE_ID) {
       if (!root || !scene || root.querySelector(".mmpx-fieldset")) return;
       const tab = root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]');
       if (!tab) return;
-      const f = cleanFlag(scene.flags?.[MODULE_ID]);
+      const f = cleanFlag(scene.flags?.[MODULE_ID]), lt = cleanLight(scene.flags?.[MODULE_ID]);
+      const range = (k, [min, max, step], v) => `<range-picker name="${n(k)}" min="${min}" max="${max}" step="${step}" value="${v}"></range-picker>`;
       const raw = scene.flags?.[MODULE_ID] ?? {};
       const L = (k) => esc(game.i18n.localize(`MMPX.Scene.${k}`));
       const n = (k) => `flags.${MODULE_ID}.${k}`;
@@ -61,7 +64,33 @@ export function registerSceneConfig(MODULE_ID) {
           <div class="form-fields"><span class="mmpx-align">${esc(alignText)}</span>
             <button type="button" class="mmpx-realign" ${raw.align === undefined ? "disabled" : ""}><i class="fa-solid fa-arrows-to-dot"></i> ${L("Realign")}</button></div>
           <p class="hint">${L("AlignHint")}</p>
-        </div>`;
+        </div>
+        <fieldset class="mmpx-light">
+        <legend>${L("LightLegend")}</legend>
+        <div class="form-group">
+          <label>${L("Light")}</label>
+          <div class="form-fields"><input type="checkbox" name="${n("light")}" ${lt.on ? "checked" : ""}></div>
+          <p class="hint">${L("LightHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("LightStrength")}</label>
+          <div class="form-fields">${range("lightStrength", LIGHT_STRENGTH_RANGE, lt.strength)}</div>
+        </div>
+        <div class="form-group">
+          <label>${L("LightRadius")}</label>
+          <div class="form-fields">${range("lightRadius", LIGHT_RADIUS_RANGE, lt.radius)}</div>
+          <p class="hint">${L("LightRadiusHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("LightShade")}</label>
+          <div class="form-fields">${range("lightShade", LIGHT_SHADE_RANGE, lt.shade)}</div>
+          <p class="hint">${L("LightShadeHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("LightColor")}</label>
+          <div class="form-fields"><color-picker name="${n("lightColor")}" value="${esc(lt.color)}"></color-picker></div>
+        </div>
+        </fieldset>`;
       fs.querySelector(".mmpx-realign")?.addEventListener("click", async (ev) => {
         ev.preventDefault();
         await scene.unsetFlag(MODULE_ID, "align");

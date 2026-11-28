@@ -1,0 +1,191 @@
+// The cursor light (proposal §7, owner decisions §13.2 / §13.8), pure parts (no PIXI, no Foundry; Node tests dev/test-light.mjs):
+// the scene's light settings, the light's geometry in screen px, the slope map the worker bakes from the cleaned heights
+// (smoothed, so 8-bit depth steps do not show as stripes in the shading), and a JS twin of the shader's shading (Lambert from
+// the depth normals, a soft Gaussian spot, a short shadow march towards the light through the height field).
+//
+// Model: a point light above the ground under the cursor. Everything is in screen px: a height unit (depth value 0..1) is
+// `relief` grid squares tall, the light hangs `height` x radius above the ground. The shading point is the surface the
+// parallax shows at that pixel (its flat map position and height), so the light stays glued to the map while it leans.
+import { clamp } from "./core.mjs";
+
+/** Light settings of one scene: strength (gain), radius (grid squares), shade (darkening outside the light), colour. */
+export const LIGHT_STRENGTH_DEFAULT = 1;
+export const LIGHT_STRENGTH_RANGE = Object.freeze([0.1, 2, 0.05]);
+export const LIGHT_RADIUS_DEFAULT = 4;
+export const LIGHT_RADIUS_RANGE = Object.freeze([2, 20, 0.5]);
+export const LIGHT_SHADE_DEFAULT = 0.35;
+export const LIGHT_SHADE_RANGE = Object.freeze([0, 0.8, 0.05]);
+export const LIGHT_COLOR_DEFAULT = "#ffe4c0";
+/** Height of the light above the ground, as a share of its radius. */
+export const LIGHT_HEIGHT = 0.6;
+/** Grid squares of height for one unit of depth (the prototype: 0.13 of the map's shorter side ≈ 2.2 squares on its maps). */
+export const RELIEF_SQUARES = 2.2;
+/** Direct light gain at full strength (the prototype's 1.15) and the small additive warm glow (0.06). */
+export const GAIN = 1.15;
+export const GLOW = 0.06;
+/** Highlights above max(KNEE, the map's own colour) roll off towards white instead of clipping. */
+export const KNEE = 0.75;
+/** Shadow march steps (only over the part of the ray that is still below the highest point of the map). */
+export const SHADOW_STEPS = 16;
+/** Shadow edge softness: penumbra px = PEN0 + PEN1 x distance from the shaded point to the occluder (contact-hardening). */
+export const PEN0 = 1.5;
+export const PEN1 = 0.12;
+/** Slope map: slopes are stored companded (sqrt) in [-SLOPE_MAX, SLOPE_MAX] height units per depth texel. */
+export const SLOPE_MAX = 0.125;
+/** Light follows the cursor with this time constant (s): soft, no visible lag. */
+export const FOLLOW_TAU = 0.035;
+
+const num = (v, range, dflt) => {
+  if (v === null || v === undefined || v === "") return dflt;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return dflt;
+  const [min, max, step] = range, c = clamp(n, min, max);
+  return Math.round((Math.round((c - min) / step) * step + min) * 1e6) / 1e6;
+};
+
+/** "#rgb" / "#rrggbb" (any case) -> "#rrggbb", or null. */
+export function cleanColor(v) {
+  const s = String(v ?? "").trim().toLowerCase();
+  let m = s.match(/^#?([0-9a-f]{6})$/);
+  if (m) return `#${m[1]}`;
+  m = s.match(/^#?([0-9a-f])([0-9a-f])([0-9a-f])$/);
+  return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}` : null;
+}
+export const rgbOf = (hex) => { const h = cleanColor(hex) ?? LIGHT_COLOR_DEFAULT; return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255); };
+
+/** The scene flag (any shape) -> the light's settings. `on` = the GM's switch for this scene (default off, §13.2). */
+export function cleanLight(raw) {
+  const f = raw && typeof raw === "object" ? raw : {};
+  return {
+    on: f.light === true,
+    strength: num(f.lightStrength, LIGHT_STRENGTH_RANGE, LIGHT_STRENGTH_DEFAULT),
+    radius: num(f.lightRadius, LIGHT_RADIUS_RANGE, LIGHT_RADIUS_DEFAULT),
+    shade: num(f.lightShade, LIGHT_SHADE_RANGE, LIGHT_SHADE_DEFAULT),
+    color: cleanColor(f.lightColor) ?? LIGHT_COLOR_DEFAULT
+  };
+}
+
+/**
+ * The light's uniforms for one frame. `grid` = scene px per square, `zoom` = screen px per scene px, `amount` = fade 0..1.
+ * radius / lz / zr in screen px (zr = px per height unit); col = colour x strength x gain x fade; amb = 1 - shade x fade.
+ */
+export function lightUniforms(light, grid, zoom, amount = 1) {
+  const sq = (Number(grid) > 0 ? Number(grid) : 100) * (Number(zoom) > 0 ? Number(zoom) : 1);
+  const a = clamp(amount, 0, 1), radius = light.radius * sq;
+  const [r, g, b] = rgbOf(light.color);
+  const k = light.strength * a;
+  return { radius, lz: LIGHT_HEIGHT * radius, zr: RELIEF_SQUARES * sq, col: [r * k, g * k, b * k], amb: 1 - light.shade * a };
+}
+
+/** Exponential follow towards the target over dt seconds (dt <= 0: no move; a long pause: snaps). */
+export function follow(cur, target, dt, tau = FOLLOW_TAU) {
+  if (!(dt > 0)) return { x: cur.x, y: cur.y };
+  const f = 1 - Math.exp(-dt / Math.max(1e-6, tau));
+  return { x: cur.x + (target.x - cur.x) * f, y: cur.y + (target.y - cur.y) * f };
+}
+
+// ------------------------------------------------------------------ slope map (worker)
+
+/** One box pass of radius r along lines (running sum, clamped edges), src -> dst. */
+function boxLine(src, dst, off, stride, n, r) {
+  const k = 2 * r + 1;
+  const at = (i) => src[off + clamp(i, 0, n - 1) * stride];
+  let s = 0;
+  for (let i = -r; i <= r; i++) s += at(i);
+  for (let i = 0; i < n; i++) {
+    dst[off + i * stride] = s / k;
+    s += at(i + r + 1) - at(i - r);
+  }
+}
+
+/** Gaussian-like blur of `sigma` texels: three box passes per axis (O(n) whatever the sigma). */
+export function blur3(D, w, h, sigma) {
+  if (!(sigma > 0.3)) return Float32Array.from(D);
+  // three boxes of width k approximate a Gaussian with sigma^2 = 3 (k^2 - 1) / 12
+  const r = Math.max(1, Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2));
+  let A = Float32Array.from(D), B = new Float32Array(D.length);
+  for (let p = 0; p < 3; p++) {
+    for (let y = 0; y < h; y++) boxLine(A, B, y * w, 1, w, r);
+    [A, B] = [B, A];
+  }
+  for (let p = 0; p < 3; p++) {
+    for (let x = 0; x < w; x++) boxLine(A, B, x, w, h, r);
+    [A, B] = [B, A];
+  }
+  return A;
+}
+
+/** Smoothing of the slope map in depth texels (the prototype: 0.4 % of the shorter side), at least 1.2. */
+export const slopeSigma = (w, h) => Math.max(1.2, Math.min(w, h) * 0.004);
+
+/** A slope (height units per texel) -> one byte 1..255, 128 = flat exactly, sqrt-companded (fine near flat, coarse on cliffs). */
+export function encodeSlope(g) {
+  const t = clamp(Math.abs(g) / SLOPE_MAX, 0, 1);
+  return 128 + Math.round(127 * Math.sign(g) * Math.sqrt(t));
+}
+/** The shader's decode of one byte (as a 0..1 texture value). */
+export function decodeSlope(v01) {
+  const e = clamp((v01 * 255 - 128) / 127, -1, 1);
+  return Math.sign(e) * e * e * SLOPE_MAX;
+}
+
+/**
+ * The slope map of the cleaned heights S (0..1, w x h): blurred, central differences, RG bytes (x slope, y slope; y grows
+ * downwards like the texture). A flat floor is 128 / 128 = slope 0.
+ */
+export function slopeMap(S, w, h, sigma = slopeSigma(w, h)) {
+  const B = blur3(S, w, h, sigma), out = new Uint8Array(w * h * 2);
+  for (let y = 0; y < h; y++) {
+    const ya = y > 0 ? y - 1 : 0, yb = y < h - 1 ? y + 1 : h - 1, dy = yb - ya || 1;
+    for (let x = 0; x < w; x++) {
+      const xa = x > 0 ? x - 1 : 0, xb = x < w - 1 ? x + 1 : w - 1, dx = xb - xa || 1;
+      const i = y * w + x;
+      out[i * 2] = encodeSlope((B[y * w + xb] - B[y * w + xa]) / dx);
+      out[i * 2 + 1] = encodeSlope((B[yb * w + x] - B[ya * w + x]) / dy);
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ shading (JS twin of the shader)
+
+/**
+ * The light factor at one surface point, as the shader computes it. All lengths in screen px.
+ *   P      flat map position of the surface (screen px), h its height (0..1)
+ *   slope  {x, y}: height units per screen px at P (the shader: decoded texel slope x texels per px)
+ *   Hs(q)  height at flat screen point q
+ *   u      {lx, ly, radius, lz, zr, ground, hMax}
+ * @returns {{att, lam, vis, direct}} direct = att x lam x vis (what multiplies the colour)
+ */
+export function shadeAt(P, h, slope, Hs, u, steps = SHADOW_STEPS) {
+  const vx = u.lx - P.x, vy = u.ly - P.y, dd = vx * vx + vy * vy;
+  const att = Math.exp(-dd / (u.radius * u.radius));
+  const nx = -slope.x * u.zr, ny = -slope.y * u.zr, nl = Math.hypot(nx, ny, 1);
+  const z = (h - u.ground) * u.zr, lzz = u.lz - z, ll = Math.hypot(vx, vy, lzz);
+  const lam = Math.max(0, (nx * vx + ny * vy + lzz) / (nl * ll));
+  let vis = 1;
+  if (lam > 0 && att > 0.004) {
+    const Lh = u.ground + u.lz / u.zr;
+    const tEnd = Lh > h ? clamp((u.hMax - h) / (Lh - h), 0, 1) : 0;
+    const dist = Math.sqrt(dd);
+    for (let k = 1; k <= steps && tEnd > 0; k++) {
+      const t = (tEnd * k) / steps;
+      const zq = h + (Lh - h) * t;
+      const ex = (Hs({ x: P.x + vx * t, y: P.y + vy * t }) - zq) * u.zr - 1.5;   // px of occluder above the ray
+      const wPx = PEN0 + PEN1 * t * dist;                                           // penumbra widens away from P
+      vis = Math.min(vis, clamp(0.5 - ex / wPx, 0, 1));
+    }
+  }
+  return { att, lam, vis, direct: att * lam * vis };
+}
+
+/** Final colour (0..1 each) of a surface with albedo `c` lit with uniforms {col, amb} (lightUniforms) and shadeAt's direct. */
+export function litColor(c, direct, { col, amb }) {
+  return c.map((v, i) => rolloff(v * (amb + GAIN * col[i] * direct) + GLOW * col[i] * direct, v));
+}
+
+/** The highlight roll-off of the shader: x above th = max(KNEE, own) approaches 1 smoothly; below it, unchanged. */
+export function rolloff(x, own) {
+  const th = Math.max(KNEE, own), sp = Math.max(1 - th, 1e-4);
+  return x > th ? th + sp * (1 - Math.exp(-(x - th) / sp)) : x;
+}

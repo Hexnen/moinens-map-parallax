@@ -1,6 +1,6 @@
 {
   "MMPX.Settings.Enabled.Name": "Paralaksa map",
-  "MMPX.Settings.Enabled.Hint": "Tło sceny z mapą głębi odchyla się razem z kamerą: dachy i skrzynie wychylają się od środka ekranu, kiedy przesuwasz i przybliżasz widok, a grunt stoi w miejscu. Każdą scenę włącza się w jej konfiguracji.",
+  "MMPX.Settings.Enabled.Hint": "Tło sceny z mapą głębi odchyla się razem z kamerą: dachy i skrzynie wychylają się od środka ekranu, kiedy przesuwasz i przybliżasz widok, a grunt stoi w miejscu. Każdą scenę włącza się w jej konfiguracji. Wyłączenie tutaj wyłącza też światło z kursora.",
   "MMPX.Settings.Strength.Name": "Siła",
   "MMPX.Settings.Strength.Hint": "Jak mocno wychylają się wysokie rzeczy. Scena może mieć własną.",
   "MMPX.Settings.Cap.Name": "Największe wychylenie",
@@ -30,5 +30,16 @@
   "MMPX.Scene.Realign": "Dopasuj ponownie",
   "MMPX.Scene.RealignDone": "Mapa głębi zostanie dopasowana ponownie, gdy MG następnym razem otworzy tę scenę.",
   "MMPX.Scene.Auto": "auto",
-  "MMPX.Scene.World": "świat"
+  "MMPX.Scene.World": "świat",
+  "MMPX.Settings.LightOff.Name": "Wyłącz u mnie światło z kursora",
+  "MMPX.Settings.LightOff.Hint": "Tylko na tym urządzeniu. Światło włącza MG osobno dla każdej sceny; zostaje włączone także wtedy, gdy system prosi o ograniczenie ruchu.",
+  "MMPX.Scene.LightLegend": "Światło z kursora",
+  "MMPX.Scene.Light": "Włączone na tej scenie",
+  "MMPX.Scene.LightHint": "Kursor każdego gracza oświetla mapę wokół siebie, a wysokie rzeczy rzucają krótkie cienie, więc lepiej widać kształty na mapie. Każdy widzi tylko swoje światło. Korzysta z tej samej mapy głębi co paralaksa i działa z nią albo bez niej.",
+  "MMPX.Scene.LightStrength": "Jasność",
+  "MMPX.Scene.LightRadius": "Zasięg",
+  "MMPX.Scene.LightRadiusHint": "Wielkość oświetlonego koła w polach siatki.",
+  "MMPX.Scene.LightShade": "Przyciemnienie reszty",
+  "MMPX.Scene.LightShadeHint": "O ile ciemniejsza jest mapa z dala od światła (0 = wcale).",
+  "MMPX.Scene.LightColor": "Kolor światła"
 }

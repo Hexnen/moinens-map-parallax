@@ -10,6 +10,7 @@
 //     screen; the output alpha is the input's alpha (the background's silhouette never changes).
 // GLSL ES 3.00 (PIXI 7 compiles `#version 300 es` programs as they are on WebGL2).
 import { MAX_STEPS, BISECT } from "./core.mjs";
+import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1 } from "./light.mjs";
 
 export const VS = `#version 300 es
 in vec2 aVertexPosition;
@@ -28,7 +29,16 @@ void main(void){
   vScreen = position;
 }`;
 
-export const FS = `#version 300 es
+/**
+ * The fragment shader. `light` adds the cursor light (light.mjs; proposal §7): the surface the pixel shows (its flat map
+ * position P = screen + d and height h, so the light sticks to the map while it leans) is lit by a point light above the ground
+ * under the cursor: Lambert from the baked slope map, a Gaussian spot, and a short shadow march towards the light through the
+ * height field (only over the part of the ray still below the map's highest point; per-texel dither against step banding).
+ * Outside the spot the background is darkened by uAmb. Pixels outside the spot skip all of it. Scenes without the light use
+ * the plain program (the light costs them nothing).
+ */
+export function fragmentSource(light = false) {
+  return `#version 300 es
 precision highp float;
 in vec2 vTextureCoord;
 in vec2 vMapUv;
@@ -48,20 +58,28 @@ uniform float uHMin;
 uniform float uHMax;
 uniform float uTexPerPx;      // depth texels per screen px
 uniform float uMaxSteps;
-
+${light ? `uniform sampler2D uSlope;   // RG8 companded slopes (height units per depth texel)
+uniform vec2 uDepthSize;      // depth texels
+uniform vec2 uLightS;         // light (screen px, flat map)
+uniform float uLightR;        // spot radius (screen px)
+uniform float uLightZ;        // light height above the ground (screen px)
+uniform float uZR;            // screen px per height unit
+uniform vec3 uLightCol;       // colour * strength * fade
+uniform float uAmb;           // 1 - shade * fade
+` : ""}
 float H(vec2 uv){ return textureLod(uDepth, uv, 0.0).r; }
 vec2 uvOf(vec2 d){ return vMapUv + vec2(uS2U.x * d.x + uS2U.z * d.y, uS2U.y * d.x + uS2U.w * d.y); }
 
-void main(void){
-  // (derivatives before any branch: later reads sit in non-uniform control flow; the input and depth have no mipmaps)
-  vec2 gx = dFdx(vMapUv), gy = dFdy(vMapUv);
-  vec4 orig = textureLod(uSampler, vTextureCoord, 0.0);
-  if (orig.a <= 0.0) { fragColor = orig; return; }
+// The parallax: the colour this pixel shows (premultiplied), the shift d (screen px) to the flat map position of that surface
+// and its height h.
+vec4 lean(vec4 orig, vec2 gx, vec2 gy, out vec2 d, out float h){
+  d = vec2(0.0);
+  h = ${light ? "H(vMapUv)" : "uGround"};
   vec2 L = uKZ * (vScreen - uCenter);
   float m = length(L);
-  if (m > uCap) { L *= uCap / m; m = uCap; }
+  if (m > uCap) { L *= uCap / max(m, 1e-6); m = uCap; }
   float travel = m * (uHMax - uHMin);
-  if (travel < 0.05) { fragColor = orig; return; }
+  if (travel < 0.05) return orig;
   float n = clamp(ceil(travel * uTexPerPx / 1.5) + 3.0, 3.0, uMaxSteps);
   float hPrev = uHMax, hit = -1.0;
   for (int i = 0; i <= ${MAX_STEPS}; i++) {
@@ -71,52 +89,106 @@ void main(void){
     if (H(uvOf(-L * (hh - uGround))) >= hh) { hit = hh; break; }
     hPrev = hh;
   }
-  float h = uHMin;
+  h = uHMin;
   if (hit >= uHMax) h = uHMax;
   else if (hit >= 0.0) {
     float lo = hit, hi = hPrev;
     for (int k = 0; k < ${BISECT}; k++) { float mm = 0.5 * (lo + hi); if (H(uvOf(-L * (mm - uGround))) >= mm) lo = mm; else hi = mm; }
     h = 0.5 * (lo + hi);
   }
-  vec2 d = -L * (h - uGround);
-  if (dot(d, d) < 1e-4) { fragColor = orig; return; }
+  d = -L * (h - uGround);
+  if (dot(d, d) < 1e-4) { d = vec2(0.0); return orig; }
   vec2 tc = vTextureCoord + d * inputSize.zw;
   vec4 c;
   if (tc.x >= inputClamp.x && tc.y >= inputClamp.y && tc.x <= inputClamp.z && tc.y <= inputClamp.w) c = textureLod(uSampler, tc, 0.0);
   else c = textureGrad(uMap, clamp(uvOf(d), 0.0, 1.0), gx, gy);
-  if (c.a <= 0.004) { fragColor = orig; return; }
-  fragColor = vec4(c.rgb / c.a * orig.a, orig.a);
+  if (c.a <= 0.004) { d = vec2(0.0); return orig; }
+  return vec4(c.rgb / c.a * orig.a, orig.a);
+}
+${light ? `
+// direct light at the surface (flat position P, height h): spot * Lambert * shadow
+float direct(vec2 P, float h){
+  vec2 v = uLightS - P;
+  float dd = dot(v, v);
+  float att = exp(-dd / (uLightR * uLightR));
+  if (att < 0.004) return 0.0;
+  vec2 puv = uvOf(P - vScreen);
+  vec2 e = clamp((textureLod(uSlope, puv, 0.0).rg * 255.0 - 128.0) / 127.0, -1.0, 1.0);
+  vec2 sl = sign(e) * e * e * ${SLOPE_MAX.toFixed(6)} * (uZR * uTexPerPx);   // screen px of height per screen px
+  vec3 nrm = vec3(-sl, 1.0);
+  float z = (h - uGround) * uZR;
+  vec3 Lv = vec3(v, uLightZ - z);
+  float lam = dot(nrm, Lv) * inversesqrt(dot(nrm, nrm) * dot(Lv, Lv));
+  if (lam <= 0.0) return 0.0;
+  float Lh = uGround + uLightZ / uZR;
+  float tEnd = Lh > h ? clamp((uHMax - h) / (Lh - h), 0.0, 1.0) : 0.0;
+  float vis = 1.0;
+  if (tEnd > 0.0) {
+    float dist = sqrt(dd);
+    // per-texel dither of the step positions (fixed to the map, so it never crawls while the camera moves)
+    vec2 tx = floor(puv * uDepthSize);
+    float j = fract(52.9829189 * fract(dot(tx, vec2(0.06711056, 0.00583715))));
+    for (int k = 1; k <= ${SHADOW_STEPS}; k++) {
+      float t = tEnd * (float(k) - j) / ${SHADOW_STEPS}.0;
+      float zq = mix(h, Lh, t);
+      float ex = (H(uvOf(P + v * t - vScreen)) - zq) * uZR - 1.5;
+      float w = ${PEN0.toFixed(3)} + ${PEN1.toFixed(3)} * t * dist;
+      vis = min(vis, clamp(0.5 - ex / w, 0.0, 1.0));
+      if (vis <= 0.0) break;
+    }
+  }
+  return att * lam * vis;
+}
+` : ""}
+void main(void){
+  // (derivatives before any branch: later reads sit in non-uniform control flow; the input and depth have no mipmaps)
+  vec2 gx = dFdx(vMapUv), gy = dFdy(vMapUv);
+  vec4 orig = textureLod(uSampler, vTextureCoord, 0.0);
+  if (orig.a <= 0.0) { fragColor = orig; return; }
+  vec2 d; float h;
+  vec4 c = lean(orig, gx, gy, d, h);
+${light ? `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;
+  vec3 a = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+  vec3 x = a * (uAmb + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k;
+  // highlights roll off above max(knee, the map's own colour) instead of clipping: lit concrete keeps its texture
+  vec3 th = max(vec3(${KNEE.toFixed(4)}), a), sp = max(vec3(1.0) - th, vec3(1e-4));
+  // (max: the exp of the unused branch must stay finite, or mix() gives NaN where x < th)
+  x = mix(x, th + sp * (1.0 - exp(-max(x - th, vec3(0.0)) / sp)), step(th, x));
+  fragColor = vec4(x * c.a, c.a);` : "  fragColor = c;"}
 }`;
+}
+export const FS = fragmentSource(false);
 
 /** The shared program (PIXI caches programs by source: the filter built later gets this same object, warmed or not). */
-export const program = () => PIXI.Program.from(VS, FS, "moinens-map-parallax");
+export const program = (light = false) => PIXI.Program.from(VS, fragmentSource(light), light ? "moinens-map-parallax-light" : "moinens-map-parallax");
 
 let StripClass = null;
 /**
- * R8 texture data uploaded in strips: the first upload allocates the whole texture (no data), every later `step()` sends the
- * next rows (at most `bytes` per step). `done` once every row is on the GPU.
+ * R8 (or RG8 with `ch` 2) texture data uploaded in strips: the first upload allocates the whole texture (no data), every later
+ * `step()` sends the next rows (at most `bytes` per step). `done` once every row is on the GPU.
  */
-export function stripResource(data, w, h) {
+export function stripResource(data, w, h, ch = 1) {
   if (!StripClass) {
     StripClass = class StripResource extends PIXI.Resource {
-      constructor(d, ww, hh) { super(ww, hh); this.data = d; this.rows = 0; this.rowsNext = hh; this.alloc = new WeakSet(); this.uploadMs = 0; }
+      constructor(d, ww, hh, cc) { super(ww, hh); this.data = d; this.ch = cc; this.rows = 0; this.rowsNext = hh; this.alloc = new WeakSet(); this.uploadMs = 0; }
       get done() { return this.rows >= this.height; }
       upload(renderer, baseTexture, glTexture) {
-        const gl = renderer.gl, w2 = this.width, h2 = this.height, t0 = performance.now();
+        const gl = renderer.gl, w2 = this.width, h2 = this.height, t0 = performance.now(), ch = this.ch;
+        const ifmt = ch === 2 ? gl.RG8 : gl.R8, fmt = ch === 2 ? gl.RG : gl.RED;
         const align = gl.getParameter(gl.UNPACK_ALIGNMENT);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         if (!this.alloc.has(glTexture) || glTexture.width !== w2 || glTexture.height !== h2) {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w2, h2, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+          gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, w2, h2, 0, fmt, gl.UNSIGNED_BYTE, null);
           glTexture.width = w2; glTexture.height = h2;
-          glTexture.internalFormat = gl.R8; glTexture.format = gl.RED; glTexture.type = gl.UNSIGNED_BYTE;
+          glTexture.internalFormat = ifmt; glTexture.format = fmt; glTexture.type = gl.UNSIGNED_BYTE;
           this.alloc.add(glTexture);
           this.rows = 0;
         }
         const n = Math.min(this.rowsNext, h2 - this.rows);
         if (n > 0) {
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.rows, w2, n, gl.RED, gl.UNSIGNED_BYTE, this.data.subarray(this.rows * w2, (this.rows + n) * w2));
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, this.rows, w2, n, fmt, gl.UNSIGNED_BYTE, this.data.subarray(this.rows * w2 * ch, (this.rows + n) * w2 * ch));
           this.rows += n;
         }
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, align);
@@ -125,13 +197,13 @@ export function stripResource(data, w, h) {
       }
     };
   }
-  return new StripClass(data, w, h);
+  return new StripClass(data, w, h, ch);
 }
 
-/** A BaseTexture over a strip resource (R8, linear, clamped, no mipmaps). */
+/** A BaseTexture over a strip resource (R8 / RG8, linear, clamped, no mipmaps). */
 export function depthBaseTexture(res) {
   return new PIXI.BaseTexture(res, {
-    format: PIXI.FORMATS.RED, type: PIXI.TYPES.UNSIGNED_BYTE, scaleMode: PIXI.SCALE_MODES.LINEAR,
+    format: res.ch === 2 ? PIXI.FORMATS.RG : PIXI.FORMATS.RED, type: PIXI.TYPES.UNSIGNED_BYTE, scaleMode: PIXI.SCALE_MODES.LINEAR,
     mipmap: PIXI.MIPMAP_MODES.OFF, wrapMode: PIXI.WRAP_MODES.CLAMP, alphaMode: PIXI.ALPHA_MODES.NO_PREMULTIPLIED_ALPHA
   });
 }
@@ -140,23 +212,32 @@ export function depthBaseTexture(res) {
 export function uploadStep(renderer, base, bytes) {
   const res = base.resource;
   if (res.done) return true;
-  res.rowsNext = Math.max(1, Math.floor(bytes / Math.max(1, res.width)));
+  res.rowsNext = Math.max(1, Math.floor(bytes / Math.max(1, res.width * res.ch)));
   base.update();
   renderer.texture.bind(base, 0);
   return res.done;
 }
 
 let FilterClass = null;
-/** The filter class (made on first use: PIXI is a page global). `state()` returns the per-frame inputs (main.mjs). */
+/**
+ * The filter class (made on first use: PIXI is a page global). `state()` returns the per-frame inputs (main.mjs). With a slope
+ * texture the filter runs the light program (the light's inputs come in `state().light`: screen px, light.mjs lightUniforms).
+ */
 export function filterClass() {
   if (FilterClass) return FilterClass;
   FilterClass = class MapParallaxFilter extends PIXI.Filter {
-    constructor(depthTex, info, state) {
-      super(VS, FS, {
+    constructor(depthTex, info, state, slopeTex = null) {
+      const light = !!slopeTex;
+      super(VS, fragmentSource(light), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(),
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
-        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS
+        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS,
+        ...(light ? {
+          uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
+          uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
+        } : {})
       });
+      this.light = light;
       this.padding = 0;
       this.info = info;
       this.state = state;
@@ -179,7 +260,17 @@ export function filterClass() {
         u.uCenter[0] = s.cx; u.uCenter[1] = s.cy;
         u.uKZ = s.kz; u.uCap = s.cap;
         u.uMap = mesh._texture;
-      } else u.uKZ = 0;
+        if (this.light) {
+          const l = s.light;
+          if (l) {
+            u.uLightS[0] = l.x; u.uLightS[1] = l.y; u.uLightR = Math.max(1, l.radius); u.uLightZ = Math.max(1, l.lz); u.uZR = Math.max(1e-3, l.zr);
+            u.uLightCol[0] = l.col[0]; u.uLightCol[1] = l.col[1]; u.uLightCol[2] = l.col[2]; u.uAmb = l.amb;
+          } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+        }
+      } else {
+        u.uKZ = 0;
+        if (this.light) { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+      }
       this.applies++;
       filterManager.applyFilter(this, input, output, clearMode);
       this.cpuMs += performance.now() - t0;

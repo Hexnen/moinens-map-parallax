@@ -6,7 +6,7 @@ self.onmessage = async (ev) => {
   try {
     if (typeof OffscreenCanvas !== "function") throw Object.assign(new Error("no OffscreenCanvas"), { noCanvas: true });
     const r = kind === "align" ? await alignDepth(job) : await loadDepth(job);
-    self.postMessage({ id, ok: true, r }, r.q ? [r.q.buffer] : []);
+    self.postMessage({ id, ok: true, r }, [r.q?.buffer, r.g?.buffer].filter(Boolean));
   } catch (e) {
     self.postMessage({ id, ok: false, error: String(e?.message ?? e), status: e?.status ?? 0, noCanvas: !!e?.noCanvas });
   }

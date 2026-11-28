@@ -153,9 +153,10 @@ export const closingRadius = (w, h, mapScale = 1) => Math.max(1, Math.round(Math
  * The whole preparation. `D` heights 0..1 at the target size. `ground` = the scene's own (0..1) or null (= mode, measured
  * BEFORE the clean-up). `clean` = the gentle clean-up. Returns 8-bit heights and their range / ground as the shader sees them
  * (quantised, so ground texels equal the ground uniform exactly).
- * @returns {{q: Uint8Array, ground: number, groundAuto: number, hMin: number, hMax: number}}
+ * `keep` also returns the float heights as `S`.
+ * @returns {{q: Uint8Array, ground: number, groundAuto: number, hMin: number, hMax: number, S?: Float32Array}}
  */
-export function prepareHeights(D, w, h, { ground = null, clean = true } = {}) {
+export function prepareHeights(D, w, h, { ground = null, clean = true, keep = false } = {}) {
   const groundAuto = groundMode(D);
   const g = ground ?? groundAuto;
   let S = D;
@@ -171,5 +172,7 @@ export function prepareHeights(D, w, h, { ground = null, clean = true } = {}) {
   let mn = 255, mx = 0;
   for (let i = 0; i < S.length; i++) { const v = quantize(S[i]); q[i] = v; if (v < mn) mn = v; if (v > mx) mx = v; }
   const gq = quantize(g) / 255;
-  return { q, ground: gq, groundAuto, hMin: Math.min(mn / 255, gq), hMax: Math.max(mx / 255, gq) };
+  const r = { q, ground: gq, groundAuto, hMin: Math.min(mn / 255, gq), hMax: Math.max(mx / 255, gq) };
+  if (keep) r.S = S;   // the float heights before quantising (the cursor light's slope map is made from them)
+  return r;
 }
