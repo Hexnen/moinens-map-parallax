@@ -215,6 +215,9 @@ export function uploadStep(renderer, base, bytes) {
   res.rowsNext = Math.max(1, Math.floor(bytes / Math.max(1, res.width * res.ch)));
   base.update();
   renderer.texture.bind(base, 0);
+  // any later upload PIXI starts on its own (a new GL texture after a context restore or texture GC) must send every row:
+  // nothing calls uploadStep once the view is live
+  res.rowsNext = res.height;
   return res.done;
 }
 
