@@ -1,0 +1,412 @@
+// Moinen's Map Parallax, phase 1 (proposal §10.1 "Rdzeń"): the whole scene background leans with the camera, per client, no
+// sync. Ground pixels never move (tokens, walls, grid, fog stay aligned); higher things lean away from the screen centre.
+//
+// Cold entry (proposal §6): NOTHING runs in canvasInit / canvasReady except reading the flag, starting the program's background
+// link and adding one ticker listener. After the first frame: the depth is fetched, decoded, aligned and cleaned in a worker;
+// uploaded to the GPU in strips in frames with room; the filter goes on once the program is linked and the texture is complete,
+// and fades in over FADE_MS. Until then the map is simply flat.
+import {
+  decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError,
+  STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
+} from "./core.mjs";
+import { program, filterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
+import { warmProgram } from "./gl-warm.mjs";
+import { registerSceneConfig } from "./scene-config.mjs";
+
+export const MODULE_ID = "moinens-map-parallax";
+const AIGEN_ID = "moinens-ai-gen";
+const UPLOAD_BYTES = 1 << 20;          // per frame with room
+const ROOM_MS = 20;                    // a frame "has room" when the previous one took less than this
+const MAX_WAIT_FRAMES = 30;            // ... but never wait longer than this many frames for room
+const LINK_TIMEOUT_MS = 8000;          // after this the first use compiles the program (as PIXI always does)
+
+const S = {
+  enabled: "enabled", strength: "strength", cap: "leanCap", clientOff: "clientOff", quality: "quality"
+};
+
+let job = 0;
+let view = null;            // the live state of the current scene (see start())
+let worker = null, workerBroken = false, workerSeq = 0;
+const workerJobs = new Map();
+const stats = { loads: 0, aligns: 0, attached: 0, detached: 0, lastError: "" };
+let rmq = null;
+
+const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
+const reducedMotion = () => !!rmq?.matches;
+
+// ------------------------------------------------------------------ settings
+
+function registerSettings() {
+  const F = foundry.data.fields;
+  const onChange = () => refresh("setting");
+  game.settings.register(MODULE_ID, S.enabled, {
+    name: "MMPX.Settings.Enabled.Name", hint: "MMPX.Settings.Enabled.Hint", scope: "world", config: true,
+    type: new F.BooleanField({ initial: true }), onChange
+  });
+  game.settings.register(MODULE_ID, S.strength, {
+    name: "MMPX.Settings.Strength.Name", hint: "MMPX.Settings.Strength.Hint", scope: "world", config: true,
+    type: new F.NumberField({ min: STRENGTH_RANGE[0], max: STRENGTH_RANGE[1], step: STRENGTH_RANGE[2], initial: STRENGTH_DEFAULT, nullable: false }),
+    onChange: () => updateLook()
+  });
+  game.settings.register(MODULE_ID, S.cap, {
+    name: "MMPX.Settings.Cap.Name", hint: "MMPX.Settings.Cap.Hint", scope: "world", config: true,
+    type: new F.NumberField({ min: CAP_RANGE[0], max: CAP_RANGE[1], step: CAP_RANGE[2], initial: CAP_DEFAULT, nullable: false }),
+    onChange: () => updateLook()
+  });
+  game.settings.register(MODULE_ID, S.clientOff, {
+    name: "MMPX.Settings.ClientOff.Name", hint: "MMPX.Settings.ClientOff.Hint", scope: "client", config: true,
+    type: new F.BooleanField({ initial: false }), onChange
+  });
+  game.settings.register(MODULE_ID, S.quality, {
+    name: "MMPX.Settings.Quality.Name", hint: "MMPX.Settings.Quality.Hint", scope: "client", config: true,
+    type: new F.StringField({ choices: { full: "MMPX.Settings.Quality.Full", light: "MMPX.Settings.Quality.Light" }, initial: "full" }),
+    onChange
+  });
+}
+
+// ------------------------------------------------------------------ scene inputs
+
+const flagOf = (scene) => cleanFlag(scene?.flags?.[MODULE_ID]);
+const background = () => canvas?.primary?.background ?? null;
+function mapSrc() {
+  const lv = canvas?.level?.background?.src;
+  if (lv) return lv;
+  const mesh = background();
+  return mesh?.texture?.baseTexture?.resource?.src ?? canvas?.scene?.background?.src ?? "";
+}
+function isVideo(mesh) { try { return !!game.video?.getVideoSource?.(mesh); } catch { return false; } }
+
+function decision(scene = canvas?.scene) {
+  const mesh = background();
+  const hasBg = !!mesh && !mesh.destroyed && !!mesh.texture?.valid && mesh.texture !== PIXI.Texture.EMPTY && mesh.texture !== PIXI.Texture.WHITE;
+  return decide({
+    world: get(S.enabled, true) !== false, flag: scene?.flags?.[MODULE_ID], clientOff: get(S.clientOff, false) === true,
+    reducedMotion: reducedMotion(), hasBackground: hasBg, video: hasBg && isVideo(mesh),
+    worldStrength: get(S.strength, STRENGTH_DEFAULT), worldCap: get(S.cap, CAP_DEFAULT)
+  });
+}
+
+/** Data path -> fetch URL (route prefix, encoded segments; URLs unchanged). */
+function urlOf(path, rev = null) {
+  let p = String(path ?? "");
+  if (!/^(https?:|data:|blob:)/i.test(p)) {
+    p = p.replace(/^\/+/, "").split("/").map((seg) => encodeURIComponent(decodeURIComponentSafe(seg))).join("/");
+    p = new URL(foundry.utils.getRoute(p), window.location.href).href;
+  }
+  return rev ? `${p}${p.includes("?") ? "&" : "?"}v=${rev}` : p;
+}
+function decodeURIComponentSafe(s) { try { return decodeURIComponent(s); } catch { return s; } }
+
+/**
+ * Which depth map: the scene's own path, else ai-gen's depth index (public api.depthMaps), else a file next to the map
+ * (<map>_depth.webp / .png / .jpg). A GM stores what was found in the scene flag (players then skip the search).
+ * @returns {Promise<{path: string, rev: number|null, source: string}|null>}
+ */
+async function findDepth(scene, flag, src) {
+  if (flag.depth) return { path: flag.depth, rev: null, source: "scene" };
+  const dm = game.modules.get(AIGEN_ID)?.active ? game.modules.get(AIGEN_ID)?.api?.depthMaps : null;
+  if (dm?.lookup) {
+    try {
+      const info = await dm.lookup(src);
+      if (info?.depth) return { path: info.depth, rev: info.rev || null, source: "aigen" };
+    } catch { /* ai-gen answers null on errors; ignore */ }
+  }
+  for (const c of depthCandidates(src)) {
+    try {
+      const r = await fetch(urlOf(c), { method: "HEAD" });
+      if (r.ok) {
+        if (game.user?.isGM && scene && !scene.flags?.[MODULE_ID]?.depth) {
+          scene.setFlag(MODULE_ID, "depth", c).catch(() => {});
+        }
+        return { path: c, rev: null, source: "file" };
+      }
+    } catch { /* next */ }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------ worker
+
+function getWorker() {
+  if (worker || workerBroken || typeof Worker !== "function") return worker;
+  try {
+    worker = new Worker(new URL("./depth-worker.mjs", import.meta.url), { type: "module" });
+    worker.onmessage = (ev) => {
+      const j = workerJobs.get(ev.data?.id);
+      if (!j) return;
+      workerJobs.delete(ev.data.id);
+      if (ev.data.ok) j.resolve(ev.data.r);
+      else j.reject(Object.assign(new Error(ev.data.error), { status: ev.data.status, noCanvas: ev.data.noCanvas }));
+    };
+    worker.onerror = (ev) => {
+      console.warn(`${MODULE_ID} | depth worker failed, preparing on the page`, ev?.message ?? ev);
+      workerBroken = true;
+      try { worker.terminate(); } catch { /* gone */ }
+      worker = null;
+      for (const j of workerJobs.values()) j.reject(Object.assign(new Error("worker"), { noCanvas: true }));
+      workerJobs.clear();
+    };
+  } catch { workerBroken = true; worker = null; }
+  return worker;
+}
+
+/** Run a depth job in the worker; on the page (after an idle callback) when there is no worker or no OffscreenCanvas there. */
+async function runJob(kind, jobData) {
+  const w = getWorker();
+  if (w) {
+    try {
+      return await new Promise((resolve, reject) => {
+        const id = ++workerSeq;
+        workerJobs.set(id, { resolve, reject });
+        w.postMessage({ id, kind, job: jobData });
+      });
+    } catch (e) {
+      if (!e?.noCanvas) throw e;
+      if (e.noCanvas) workerBroken = true;
+    }
+  }
+  await new Promise((r) => (globalThis.requestIdleCallback ?? setTimeout)(r, { timeout: 500 }));
+  const io = await import("./depth-io.mjs");
+  return kind === "align" ? io.alignDepth(jobData) : io.loadDepth(jobData);
+}
+
+// ------------------------------------------------------------------ the live view
+
+/** Per-frame inputs of the filter (cheap: read in its apply). */
+function filterState() {
+  const v = view;
+  if (!v?.mesh) return null;
+  const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height;
+  const amount = v.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0;
+  return {
+    mesh: v.mesh, cx: sw / 2, cy: sh / 2,
+    kz: kFor(v.d.strength, canvas.dimensions?.size ?? 100, amount) * (canvas.stage?.scale?.x ?? 1),
+    cap: capPx(v.d.cap, sw, sh) * amount
+  };
+}
+
+function updateLook() {
+  if (!view) return refresh("look");
+  const d = decision();
+  if (!d.on) return refresh("look");
+  view.d = d;
+}
+
+function attach() {
+  const v = view, mesh = background();
+  if (!v || !v.filter || !mesh || mesh.destroyed) return;
+  if (v.mesh && v.mesh !== mesh) detachFilter();
+  v.mesh = mesh;
+  const list = (mesh.filters ?? []).filter((f) => f !== v.filter);
+  mesh.filters = [v.filter, ...list];
+  if (!v.fadeT0) v.fadeT0 = performance.now();
+  if (!v.attachedAt) v.attachedAt = performance.now();
+  stats.attached++;
+}
+
+function detachFilter() {
+  const v = view, mesh = v?.mesh;
+  if (mesh && !mesh.destroyed && mesh.filters?.includes(v.filter)) {
+    const rest = mesh.filters.filter((f) => f !== v.filter);
+    mesh.filters = rest.length ? rest : null;
+    stats.detached++;
+  }
+  if (v) v.mesh = null;
+}
+
+function stop() {
+  job++;
+  const v = view;
+  if (!v) return;
+  canvas?.app?.ticker?.remove?.(v.tick);
+  detachFilter();
+  view = null;
+  try { v.filter?.destroy?.(); } catch { /* gone */ }
+  try { v.base?.destroy?.(); } catch { /* gone */ }
+}
+
+/**
+ * Start on the current scene (from canvasReady or a refresh). `cold` = right after a scene load: wait for the first frames
+ * before doing anything.
+ */
+function start(cold) {
+  stop();
+  const scene = canvas?.scene;
+  if (!scene || !canvas.ready && !cold) return;
+  const d = decision(scene);
+  const my = job;
+  const v = view = {
+    scene, d, my, status: d.on ? "waiting" : `off:${d.why}`, phase: d.on ? "wait" : "off", frames: 0, waitFrames: 0,
+    t0: performance.now(), mesh: null, filter: null, base: null, info: null, fadeT0: 0, attachedAt: 0,
+    times: {}, linked: false, depth: null, error: ""
+  };
+  if (!d.on) return;
+  const live = () => job === my;
+  // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it)
+  const p = program();
+  const tl = performance.now();
+  v.linkP = warmProgram(canvas.app.renderer, p, live).catch(() => false).finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
+  v.tick = () => tick(v);
+  canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
+  if (!cold) v.frames = 2;
+}
+
+async function load(v) {
+  const live = () => job === v.my && view === v;
+  const scene = v.scene, flag = flagOf(scene), src = mapSrc();
+  const mesh = background();
+  const res = mesh?.texture?.baseTexture?.resource;
+  const mapW = res?.width || mesh?.texture?.baseTexture?.realWidth || 0, mapH = res?.height || mesh?.texture?.baseTexture?.realHeight || 0;
+  const t0 = performance.now();
+  const found = await findDepth(scene, flag, src);
+  if (!live()) return;
+  v.times.find = performance.now() - t0;
+  if (!found) { v.phase = "off"; v.status = "noDepth"; return; }
+  v.depth = found;
+  let align = flag.align;
+  const rawAlign = scene.flags?.[MODULE_ID]?.align;
+  // GM, first time: auto-align the depth to the map (generator maps drift by up to ~20 px) and store it for everyone
+  if (rawAlign === undefined && game.user?.isGM) {
+    v.status = "aligning";
+    try {
+      const ta = performance.now();
+      const a = await runJob("align", { mapUrl: urlOf(src), depthUrl: urlOf(found.path, found.rev), side: 1024 });
+      stats.aligns++;
+      v.times.align = performance.now() - ta;
+      if (!live()) return;
+      const better = a.score > a.base + 0.005;
+      const store = better ? { sx: round(a.sx, 5), sy: round(a.sy, 5), tx: round(a.tx, 2), ty: round(a.ty, 2), score: round(a.score, 4), base: round(a.base, 4), auto: true }
+        : { sx: 1, sy: 1, tx: 0, ty: 0, score: round(a.base, 4), base: round(a.base, 4), auto: true };
+      v.alignResult = { ...store, cornerPx: cornerError(store, a.mapW, a.mapH) };
+      align = store;
+      v.ownWrite = JSON.stringify(store);
+      scene.setFlag(MODULE_ID, "align", store).catch(() => {});
+    } catch (e) { console.warn(`${MODULE_ID} | auto-align`, e); }
+  }
+  v.status = "decoding";
+  const maxTex = canvas.app.renderer.gl?.getParameter?.(canvas.app.renderer.gl.MAX_TEXTURE_SIZE) ?? 4096;
+  const size = depthSize(mapW, mapH, get(S.quality, "full"), maxTex);
+  const td = performance.now();
+  const r = await runJob("load", {
+    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean
+  });
+  if (!live()) return;
+  stats.loads++;
+  v.times.decode = performance.now() - td;
+  v.times.workerMs = r.ms;
+  v.info = { w: r.w, h: r.h, ground: r.ground, groundAuto: r.groundAuto, hMin: r.hMin, hMax: r.hMax, srcW: r.srcW, srcH: r.srcH, mapW, mapH, align };
+  v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));
+  v.phase = "upload";
+  v.status = "uploading";
+  v.times.uploadStart = performance.now();
+}
+
+const round = (x, n) => Math.round(x * 10 ** n) / 10 ** n;
+
+function tick(v) {
+  if (view !== v || job !== v.my) { canvas?.app?.ticker?.remove?.(v.tick); return; }
+  v.frames++;
+  const dt = canvas.app.ticker.deltaMS;
+  switch (v.phase) {
+    case "wait":
+      // the scene's first frames belong to Foundry; then fetch / decode / align in the worker
+      if (v.frames < 3) return;
+      v.phase = "loading"; v.status = "loading";
+      load(v).catch((e) => {
+        if (view !== v) return;
+        v.phase = "off"; v.status = "error"; v.error = String(e?.message ?? e); stats.lastError = v.error;
+        console.warn(`${MODULE_ID} | depth`, e);
+      });
+      return;
+    case "loading":
+      return;   // (the worker is busy; load() moves on to "upload")
+    case "upload": {
+      if (dt > ROOM_MS && v.waitFrames < MAX_WAIT_FRAMES) { v.waitFrames++; return; }
+      v.waitFrames = 0;
+      const done = uploadStep(canvas.app.renderer, v.base, UPLOAD_BYTES);
+      if (!done) return;
+      v.times.upload = performance.now() - v.times.uploadStart;
+      v.times.uploadGlMs = v.base.resource.uploadMs;
+      v.phase = "link"; v.status = "linking";
+      v.linkWaitT0 = performance.now();
+      return;
+    }
+    case "link":
+      if (!v.linked && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
+      v.filter = new (filterClass())(new PIXI.Texture(v.base), v.info, filterState);
+      attach();
+      v.phase = "live"; v.status = "live";
+      v.times.live = performance.now() - v.t0;
+      return;
+    case "live":
+      // a level change or a redraw may replace the background mesh: follow it (checked every 30 frames)
+      if (v.frames % 30 === 0 && !v.hold) {
+        const mesh = background();
+        if (mesh !== v.mesh || !mesh?.filters?.includes(v.filter)) attach();
+      }
+      return;
+    default:
+      canvas.app.ticker.remove(v.tick);
+  }
+}
+
+function refresh(why = "") {
+  if (!canvas?.ready) return;
+  start(false);
+  if (view) view.why = why;
+}
+
+// ------------------------------------------------------------------ hooks
+
+Hooks.once("init", () => {
+  registerSettings();
+  registerSceneConfig(MODULE_ID);
+  try {
+    rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+    rmq?.addEventListener?.("change", () => refresh("reducedMotion"));
+  } catch { rmq = null; }
+  const mod = game.modules.get(MODULE_ID);
+  mod.api = {
+    /** What this client does on the current scene. */
+    status() {
+      const v = view;
+      return {
+        scene: v?.scene?.name ?? null, status: v?.status ?? "idle", phase: v?.phase ?? null, frames: v?.frames ?? 0, decision: v?.d ?? null, depth: v?.depth ?? null, info: v?.info ?? null,
+        align: v?.alignResult ?? null, times: v ? { ...v.times } : null, attached: !!v?.mesh?.filters?.includes(v?.filter),
+        fade: v?.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0, applies: v?.filter?.applies ?? 0, cpuMs: v?.filter?.cpuMs ?? 0,
+        error: v?.error ?? "", stats: { ...stats }
+      };
+    },
+    /** Read settings and flags again and restart on the current scene. */
+    refresh: () => refresh("api"),
+    /** GM: forget the stored alignment of the current scene and align again. */
+    async realign(scene = canvas?.scene) {
+      if (!game.user?.isGM || !scene) return false;
+      await scene.unsetFlag(MODULE_ID, "align");
+      return true;
+    },
+    /** Checks only: the filter off / on without unloading (A/B of the GPU cost). */
+    setAttached(on) { if (!view?.filter) return false; view.hold = !on; if (on) attach(); else detachFilter(); return true; }
+  };
+});
+
+Hooks.on("canvasTearDown", () => stop());
+// canvasReady: nothing synchronous beyond reading the flag (the work starts after the first frames, in tick())
+Hooks.on("canvasReady", () => start(true));
+
+Hooks.on("updateScene", (scene, change) => {
+  if (scene !== canvas?.scene) return;
+  const f = change?.flags?.[MODULE_ID];
+  const removed = change?.flags && Object.keys(change.flags).some((k) => k === `-=${MODULE_ID}`);
+  if (f === undefined && !removed) return;
+  // our own writes that change nothing we use now (the found path, the alignment we just computed and used)
+  if (f && view) {
+    const keys = Object.keys(f);
+    const own = keys.every((k) => (k === "depth" && f.depth === view.depth?.path) || (k === "align" && view.ownWrite && JSON.stringify(f.align) === view.ownWrite));
+    if (own) return;
+    // strength / lean cap only: new uniforms, no reload (enabled / depth / ground / clean / align need the depth again)
+    const prev = cleanFlag({ ...(view.scene?.flags?.[MODULE_ID] ?? {}) });
+    if (keys.every((k) => k === "strength" || k === "cap" || ((k === "enabled") && !!f.enabled === prev.enabled && view.filter))) { updateLook(); return; }
+  }
+  refresh("scene");
+});

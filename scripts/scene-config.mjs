@@ -1,0 +1,75 @@
+// GM switches of one scene, in the scene's own configuration window (Basics tab): parallax on / off, the depth map (empty =
+// found automatically), the ground level (empty = the most common height), strength and lean cap (empty = the world's), the
+// gentle clean-up, and the stored alignment with a button to align again. The inputs are named `flags.<module>.<key>`, so the
+// window's own Save writes them; nothing else is touched.
+import { cleanFlag, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+export function registerSceneConfig(MODULE_ID) {
+  Hooks.on("renderSceneConfig", (app, element) => {
+    try {
+      if (!game.user?.isGM) return;
+      const root = element instanceof HTMLElement ? element : element?.[0];
+      const scene = app.document;
+      if (!root || !scene || root.querySelector(".mmpx-fieldset")) return;
+      const tab = root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]');
+      if (!tab) return;
+      const f = cleanFlag(scene.flags?.[MODULE_ID]);
+      const raw = scene.flags?.[MODULE_ID] ?? {};
+      const L = (k) => esc(game.i18n.localize(`MMPX.Scene.${k}`));
+      const n = (k) => `flags.${MODULE_ID}.${k}`;
+      const a = f.align;
+      const alignText = a
+        ? game.i18n.format("MMPX.Scene.AlignStored", { sx: a.sx.toFixed(4), sy: a.sy.toFixed(4), tx: a.tx.toFixed(1), ty: a.ty.toFixed(1) })
+        : game.i18n.localize("MMPX.Scene.AlignNone");
+      const fs = document.createElement("fieldset");
+      fs.className = "mmpx-fieldset";
+      fs.innerHTML = `
+        <legend>${L("Legend")}</legend>
+        <div class="form-group">
+          <label>${L("Enabled")}</label>
+          <div class="form-fields"><input type="checkbox" name="${n("enabled")}" ${f.enabled ? "checked" : ""}></div>
+          <p class="hint">${L("EnabledHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("Depth")}</label>
+          <div class="form-fields"><file-picker name="${n("depth")}" type="image" value="${esc(f.depth)}"></file-picker></div>
+          <p class="hint">${L("DepthHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("Ground")}</label>
+          <div class="form-fields"><input type="number" name="${n("ground")}" min="0" max="1" step="0.005" value="${f.ground ?? ""}" placeholder="${L("Auto")}"></div>
+          <p class="hint">${L("GroundHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("Strength")}</label>
+          <div class="form-fields"><input type="number" name="${n("strength")}" min="${STRENGTH_RANGE[0]}" max="${STRENGTH_RANGE[1]}" step="${STRENGTH_RANGE[2]}" value="${f.strength ?? ""}" placeholder="${L("World")}"></div>
+        </div>
+        <div class="form-group">
+          <label>${L("Cap")}</label>
+          <div class="form-fields"><input type="number" name="${n("cap")}" min="${CAP_RANGE[0]}" max="${CAP_RANGE[1]}" step="${CAP_RANGE[2]}" value="${f.cap ?? ""}" placeholder="${L("World")}"></div>
+          <p class="hint">${L("CapHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("Clean")}</label>
+          <div class="form-fields"><input type="checkbox" name="${n("clean")}" ${f.clean ? "checked" : ""}></div>
+          <p class="hint">${L("CleanHint")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("Align")}</label>
+          <div class="form-fields"><span class="mmpx-align">${esc(alignText)}</span>
+            <button type="button" class="mmpx-realign" ${raw.align === undefined ? "disabled" : ""}><i class="fa-solid fa-arrows-to-dot"></i> ${L("Realign")}</button></div>
+          <p class="hint">${L("AlignHint")}</p>
+        </div>`;
+      fs.querySelector(".mmpx-realign")?.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        await scene.unsetFlag(MODULE_ID, "align");
+        fs.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
+        ev.currentTarget.disabled = true;
+        ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));
+      });
+      tab.append(fs);
+    } catch (e) { console.warn(`${MODULE_ID} | scene config`, e); }
+  });
+}
