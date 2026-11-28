@@ -209,29 +209,57 @@ export function cleanFlag(raw) {
 
 /**
  * What runs for this client and scene, and why not. Two effects share the depth map: the parallax (the scene's `enabled`) and
- * the cursor light (the scene's `light`, light.mjs). The world switch turns both off; "off for me" is separate for each
- * (`clientOff` / `lightOff`); reduced motion turns the parallax off and keeps the light (owner decision §13.8); a video
- * background or none turns both off. `why` = the reason nothing runs ("" when something does).
+ * the cursor light (the scene's `light`, light.mjs). Each has its own switch at every level, so "light only" (the map never
+ * moves, the light still relights it) works per scene, per world and per client:
+ *   parallax: world `world` (setting "enabled") + scene `enabled` + client `clientOff` + reduced motion (owner decision §13.8);
+ *   light:    world `worldLight` + scene `light` + client `lightOff` (reduced motion keeps it).
+ * A video background or none turns both off. `why` = the reason nothing runs ("" when something does).
  * @returns {{on: boolean, why: string, parallax: boolean, light: boolean, strength: number, cap: number, lightSet: object}}
  */
-export function decide({ world = true, flag = {}, clientOff = false, lightOff = false, reducedMotion = false, hasBackground = true,
-  video = false, worldStrength = STRENGTH_DEFAULT, worldCap = CAP_DEFAULT } = {}) {
+export function decide({ world = true, worldLight = true, flag = {}, clientOff = false, lightOff = false, reducedMotion = false,
+  hasBackground = true, video = false, worldStrength = STRENGTH_DEFAULT, worldCap = CAP_DEFAULT } = {}) {
   const f = cleanFlag(flag), lightSet = cleanLight(flag);
   const strength = f.strength ?? cleanNumber(worldStrength, STRENGTH_RANGE, STRENGTH_DEFAULT);
   const cap = f.cap ?? cleanNumber(worldCap, CAP_RANGE, CAP_DEFAULT);
-  let why = "", parallax = false, light = false;
-  if (!world) why = "world";
-  else {
-    const pWhy = !f.enabled ? "scene" : clientOff ? "client" : reducedMotion ? "reducedMotion" : "";
-    const lWhy = !lightSet.on ? "scene" : lightOff ? "lightClient" : "";
-    parallax = !pWhy; light = !lWhy;
-    if (!parallax && !light) why = pWhy;
-    else if (!hasBackground) why = "noBackground";
-    else if (video) why = "video";
-    else if (parallax && !(strength > 0)) { parallax = false; if (!light) why = "strength"; }
-  }
+  let why = "";
+  const pWhy = !world ? "world" : !f.enabled ? "scene" : clientOff ? "client" : reducedMotion ? "reducedMotion" : "";
+  const lWhy = !worldLight ? "worldLight" : !lightSet.on ? "scene" : lightOff ? "lightClient" : "";
+  let parallax = !pWhy, light = !lWhy;
+  if (!parallax && !light) why = pWhy;   // (both world switches off: "world")
+  else if (!hasBackground) why = "noBackground";
+  else if (video) why = "video";
+  else if (parallax && !(strength > 0)) { parallax = false; if (!light) why = "strength"; }
   if (why) { parallax = false; light = false; }
   return { on: !why, why, parallax, light, strength, cap, lightSet };
+}
+
+/**
+ * Does a new decision need a restart (reload the depth, maybe another program), or can the live view just take it? Only the
+ * light needs its own program and slope map; the parallax is uniforms only (it fades in / out on the live filter), so a change
+ * that keeps the view running and keeps the light as it was is taken live.
+ */
+export const needsRestart = (prev, next) => !prev?.on || !next?.on || !!prev.light !== !!next.light;
+
+/**
+ * The parallax ramp on a live view: `lin` 0..1 moves towards 1 (parallax on) or 0 (off) by dtMs / dur; returns the new value.
+ * The lean uses smoothstep(lin). 0 is exact: no lean at all (light only = the map does not move).
+ */
+export function rampParallax(lin, on, dtMs, dur = FADE_MS) {
+  const step = Math.max(0, Number(dtMs) || 0) / Math.max(1, dur);
+  const l = clamp(Number(lin) || 0, 0, 1);
+  return on ? Math.min(1, l + step) : Math.max(0, l - step);
+}
+export const easeRamp = (lin) => smooth(0, 1, lin);
+
+/**
+ * The world switch of the cursor light ("worldLight", added 2026-11-28). Before it, the world switch "enabled" turned BOTH
+ * effects off; now it is the parallax only. A world that has never stored "worldLight" keeps its old behaviour: the light
+ * follows the stored "enabled" (a GM client then stores it once, see main.mjs). `stored*` = the world has the value saved.
+ */
+export function worldLightOf({ lightStored = false, light = true, enabledStored = false, enabled = true } = {}) {
+  if (lightStored) return light !== false;
+  if (enabledStored) return enabled !== false;
+  return true;
 }
 
 /** Depth file names tried next to a map: <base>_depth.<ext>. */

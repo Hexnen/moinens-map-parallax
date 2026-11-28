@@ -4,7 +4,7 @@ import {
   cleanLight, cleanColor, rgbOf, lightUniforms, follow, blur3, slopeMap, encodeSlope, decodeSlope, shadeAt, litColor, slopeSigma, rolloff, KNEE,
   LIGHT_RADIUS_DEFAULT, LIGHT_STRENGTH_DEFAULT, LIGHT_SHADE_DEFAULT, LIGHT_COLOR_DEFAULT, LIGHT_HEIGHT, RELIEF_SQUARES, SLOPE_MAX
 } from "../scripts/light.mjs";
-import { decide } from "../scripts/core.mjs";
+import { decide, needsRestart, rampParallax, easeRamp, worldLightOf, kFor, leanAt, shiftOf, capPx } from "../scripts/core.mjs";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -139,7 +139,7 @@ t("colour: faded light = the map untouched; shade darkens outside; clamped", () 
   assert.ok(lit2 > lit && lit2 < 1, "bright surfaces keep their differences under the light");
 });
 
-t("decide: light is its own switch; reduced motion keeps it; world / video stop both", () => {
+t("decide: light is its own switch; reduced motion keeps it; video stops both", () => {
   const both = { world: true, flag: { enabled: true, light: true } };
   let d = decide(both);
   assert.ok(d.on && d.parallax && d.light);
@@ -151,11 +151,52 @@ t("decide: light is its own switch; reduced motion keeps it; world / video stop 
   assert.ok(d.on && d.parallax && !d.light);
   d = decide({ world: true, flag: { light: true }, lightOff: true });
   assert.ok(!d.on); assert.equal(d.why, "scene");
-  assert.equal(decide({ ...both, world: false }).why, "world");
+  d = decide({ ...both, world: false });
+  assert.ok(d.on && !d.parallax && d.light, "world parallax switch off: light only");
+  d = decide({ ...both, worldLight: false });
+  assert.ok(d.on && d.parallax && !d.light, "world light switch off: parallax only");
+  d = decide({ ...both, world: false, worldLight: false }); assert.ok(!d.on); assert.equal(d.why, "world");
+  d = decide({ ...both, clientOff: true });
+  assert.ok(d.on && !d.parallax && d.light, "player turns parallax off for themselves: light only");
+  d = decide({ world: true, worldLight: false, flag: { light: true } }); assert.ok(!d.on); assert.equal(d.why, "scene");
   d = decide({ ...both, video: true }); assert.ok(!d.on && !d.light && !d.parallax); assert.equal(d.why, "video");
   d = decide({ world: true, flag: { enabled: true, strength: 0, light: true } });
   assert.ok(d.on && !d.parallax && d.light, "strength 0 keeps the light");
   assert.equal(decide({ world: true, flag: { enabled: true } }).light, false, "light is off by default");
+});
+
+t("light only: live switching and zero displacement", () => {
+  const lightOnly = decide({ world: true, flag: { light: true } }), both = decide({ world: true, flag: { enabled: true, light: true } });
+  const parOnly = decide({ world: true, flag: { enabled: true } }), none = decide({ world: true, flag: {} });
+  assert.equal(needsRestart(lightOnly, both), false, "parallax on while the light runs: live");
+  assert.equal(needsRestart(both, lightOnly), false, "parallax off while the light runs: live");
+  assert.equal(needsRestart(both, parOnly), true, "the light changes: another program");
+  assert.equal(needsRestart(none, lightOnly), true, "nothing ran before");
+  assert.equal(needsRestart(lightOnly, none), true, "nothing runs now: stop");
+  assert.equal(needsRestart(null, both), true);
+  // the ramp: 1 s each way, smooth, exactly 0 / 1 at the ends
+  let l = 0;
+  for (let i = 0; i < 30; i++) l = rampParallax(l, true, 1000 / 60);
+  near(l, 0.5, 1e-9); near(easeRamp(l), 0.5, 1e-9);
+  for (let i = 0; i < 100; i++) l = rampParallax(l, true, 1000 / 60);
+  assert.equal(l, 1); assert.equal(easeRamp(1), 1);
+  for (let i = 0; i < 100; i++) l = rampParallax(l, false, 1000 / 60);
+  assert.equal(l, 0); assert.equal(easeRamp(0), 0);
+  assert.equal(rampParallax(0.4, false, 1e9), 0); assert.equal(rampParallax(0.4, true, NaN), 0.4);
+  // ramp 0 = k 0 and cap 0: every pixel at every height shows itself (the map does not move at any pan / zoom)
+  const k = kFor(0.5, 100, 0 * easeRamp(0)), cap = capPx(0.06, 1920, 1080) * 0;
+  for (const zoom of [0.3, 1, 3]) for (const s of [{ x: 0, y: 0 }, { x: 1920, y: 1080 }, { x: 400, y: 900 }]) {
+    const L = leanAt(s, { x: 960, y: 540 }, k, zoom, cap);
+    for (const h of [0, 0.3, 1]) { const sh = shiftOf(L, h, 0.3); assert.equal(Math.abs(sh.x) + Math.abs(sh.y), 0); }
+  }
+});
+
+t("world light switch: worlds from before it keep their behaviour", () => {
+  assert.equal(worldLightOf({}), true, "fresh world: on");
+  assert.equal(worldLightOf({ enabledStored: true, enabled: false }), false, "old master switch off: the light was off too");
+  assert.equal(worldLightOf({ enabledStored: true, enabled: true }), true);
+  assert.equal(worldLightOf({ lightStored: true, light: true, enabledStored: true, enabled: false }), true, "stored light wins: light only");
+  assert.equal(worldLightOf({ lightStored: true, light: false }), false);
 });
 
 console.log(`test-light: ${n} passed`);

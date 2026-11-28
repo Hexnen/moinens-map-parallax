@@ -141,3 +141,55 @@ równo z mapą podczas przejazdu; bez pasków od 8-bitowej głębi.
 Sceny testowe usunięte, The Warehouse z powrotem aktywna, pauza wł., moduł usunięty z `core.moduleConfiguration` lane 8,
 brak ustawień świata modułu. Junction modułu i kopie map usunięte z lane 8. Serwer lane 8 zatrzymany, lock usunięty.
 Przeglądarki zamknięte, slot oddany. Nic nie działa.
+
+## Samo światło, bez paralaksy (2026-11-28, prośba właściciela)
+
+„Powinna być też możliwość samego światła ale bez paralaksy przy ruchu kamery”. Każdy poziom ma teraz dwa osobne przełączniki
+(paralaksa / światło), więc „samo światło” działa wszędzie:
+
+| poziom | samo światło | zmiana |
+|---|---|---|
+| scena (MG) | „Światło z kursora → Włączone na tej scenie” wł., „Paralaksa na tej scenie” wył. | było; podpowiedzi mówią to wprost |
+| świat (MG) | nowy przełącznik **„Światło z kursora”** (`worldLight`, wł.) wł., „Paralaksa map” wył. | „Paralaksa map” wyłącza już **tylko paralaksę** (dawniej oba) |
+| klient (gracz) | „Wyłącz u mnie paralaksę map” wł. | było (światło zostawało); podpowiedź mówi to wprost |
+
+- **Migracja**: świat, który miał zapisane „Paralaksa map” = wył. (dawniej = wszystko wył.), dostaje przy pierwszym wejściu MG
+  zapisane `worldLight` = wył., więc nic się nie zapala samo. Do tego czasu klienci liczą to samo z odczytu
+  (`worldLightOf`: brak zapisanego `worldLight` → idzie za zapisanym `enabled`). Świat bez zapisów: oba wł., jak wcześniej.
+  Decyzja tymczasowa 1 wyżej jest tym zastąpiona.
+- **Przełączanie na żywo**: włączenie/wyłączenie paralaksy przy działającym świetle (scena, świat, klient, ograniczony ruch)
+  nie przeładowuje głębi: paralaksa wjeżdża/zjeżdża rampą 1 s (`rampParallax`, smoothstep) na tym samym filtrze. Zmiana światła
+  dalej restartuje (inny program + mapa nachyleń) — `needsRestart`.
+- **Zero ruchu**: przy rampie 0 `uKZ = 0` i `uCap = 0`, shader wychodzi przed marszem (d = 0), światło liczy się na płaskiej
+  pozycji piksela z jego wysokości, więc jest przyklejone do mapy. Nic nie działa, gdy oba są wyłączone (brak filtra,
+  nasłuchu, tickera) — bez zmian.
+- Pliki: `scripts/core.mjs` (`decide` z `worldLight`, `needsRestart`, `rampParallax`/`easeRamp`, `worldLightOf`),
+  `scripts/main.mjs` (ustawienie `worldLight`, migracja w `ready` u MG, rampa w `filterState`, `updateLook` dla przełączników
+  i flag `enabled`/`light`, `api.status().parallax` = bieżąca rampa), `lang/en.json`, `lang/pl.json`, `dev/test-light.mjs`
+  (+2 testy, poprawiony przypadek świata).
+
+Zweryfikowane:
+- [T] `node dev/run-tests.mjs`: test-core 11, test-light 13, test-prep 6, zielone. Nowe: przełączniki świata/klienta w
+  `decide`, `needsRestart`, rampa (0,5 w połowie, dokładnie 0 i 1 na końcach), zerowe przesunięcie przy rampie 0 na
+  każdym zoomie/wysokości, `worldLightOf` (stare światy).
+- [Z] lane 8, GM (claude), industrial-yard 3× z głębią MoGe-3, 1280×720:
+  - migracja: zapisane `enabled` = false bez `worldLight` → po przeładowaniu `worldLight` zapisane jako false;
+  - samo światło (świat: paralaksa wył., światło wł.): klatka z filtrem vs bez filtra (światło odsunięte poza ekran,
+    przyciemnienie 0) przy 4 ustawieniach kamery (zoom 0,6–3, różne miejsca): **różnica 0 we wszystkich pikselach**
+    wnętrza; jedyna różnica to 1 kolumna na samym brzegu tła mapy (ułamkowy piksel brzegu przez obszar filtra PIXI;
+    jest przy każdym filtrze, nie jest przesunięciem);
+  - paralaksa wł. na żywo (świat): rampa 0,17 po 250 ms, 1 po 1,5 s, `uKZ` 0,216, obraz się wychyla (różnica do 220),
+    bez przeładowania głębi (`loads` 1 → 1); wył.: rampa 0, `uKZ` = `uCap` = 0, różnica znowu 0;
+  - scena („Paralaksa na tej scenie” wył./wł.) i klient („Wyłącz u mnie paralaksę map”) to samo: samo światło, różnica 0,
+    bez przeładowania; `worldLight` wył. → restart do samej paralaksy; oba wył. → `off:world`, filtra brak;
+  - światło w trybie samego światła widać na zrzucie (plama + cienie przy kontenerze pod kursorem);
+  - okno ustawień: „Map parallax”, „Cursor light”, …; okno sceny: nowe podpowiedzi.
+
+Niezweryfikowane:
+- Gracz (nie-MG) na żywo i polskie napisy w oknach (tylko sprawdzone w plikach); ograniczony ruch po zmianie na `updateLook`
+  (logika `decide` ta sama, testy node).
+- Nagrania nie robiłem (lekki slot); rampa sprawdzona liczbami, nie okiem w ruchu.
+
+Sprzątanie: scena testowa usunięta, The Warehouse aktywna, pauza wł., ustawienia modułu (świat + localStorage) usunięte,
+moduł usunięty z `core.moduleConfiguration` lane 8, junction i kopie map usunięte, serwer lane 8 zatrzymany, lock usunięty,
+przeglądarka zamknięta, slot oddany.

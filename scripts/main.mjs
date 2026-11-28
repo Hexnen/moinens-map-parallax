@@ -2,14 +2,16 @@
 // sync. Ground pixels never move (tokens, walls, grid, fog stay aligned); higher things lean away from the screen centre.
 // The cursor light (light.mjs, proposal §7): off by default, the GM switches it on per scene; each client's own pointer lights
 // the map from the same depth (its own program variant and a slope map baked in the worker); it runs with or without the
-// parallax and stays on under reduced motion.
+// parallax and stays on under reduced motion. "Light only" (the map never moves) works at every level: the scene's two boxes,
+// the world's two switches ("enabled" = parallax, "worldLight") and each client's two "off for me" switches. Turning the
+// parallax on / off while the light runs is uniforms only: it fades on the live filter, no reload.
 //
 // Cold entry (proposal §6): NOTHING runs in canvasInit / canvasReady except reading the flag, starting the program's background
 // link and adding one ticker listener. After the first frame: the depth is fetched, decoded, aligned and cleaned in a worker;
 // uploaded to the GPU in strips in frames with room; the filter goes on once the program is linked and the texture is complete,
 // and fades in over FADE_MS. Until then the map is simply flat.
 import {
-  decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError,
+  decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { program, filterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
@@ -25,7 +27,7 @@ const MAX_WAIT_FRAMES = 30;            // ... but never wait longer than this ma
 const LINK_TIMEOUT_MS = 8000;          // after this the first use compiles the program (as PIXI always does)
 
 const S = {
-  enabled: "enabled", strength: "strength", cap: "leanCap", clientOff: "clientOff", lightOff: "lightOff", quality: "quality"
+  enabled: "enabled", worldLight: "worldLight", strength: "strength", cap: "leanCap", clientOff: "clientOff", lightOff: "lightOff", quality: "quality"
 };
 /** Scene flag keys of the cursor light that only change uniforms (no reload). */
 const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "lightColor"]);
@@ -44,14 +46,30 @@ const onResize = () => { boardRect = null; };
 
 const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
 const reducedMotion = () => !!rmq?.matches;
+/** Has the world saved a value for this setting (not just the default)? */
+function worldStored(k) {
+  try {
+    const ws = game.settings.storage.get("world"), key = `${MODULE_ID}.${k}`;
+    return !!(ws?.getSetting?.(key) ?? ws?.find?.((x) => x.key === key));
+  } catch { return false; }
+}
+/** The world light switch; worlds from before it existed follow their old master switch (core.mjs worldLightOf). */
+const worldLight = () => worldLightOf({
+  lightStored: worldStored(S.worldLight), light: get(S.worldLight, true), enabledStored: worldStored(S.enabled), enabled: get(S.enabled, true)
+});
 
 // ------------------------------------------------------------------ settings
 
 function registerSettings() {
   const F = foundry.data.fields;
-  const onChange = () => refresh("setting");
+  // switches: taken live when possible (the parallax fades on the running filter), else a restart (updateLook)
+  const onChange = () => updateLook();
   game.settings.register(MODULE_ID, S.enabled, {
     name: "MMPX.Settings.Enabled.Name", hint: "MMPX.Settings.Enabled.Hint", scope: "world", config: true,
+    type: new F.BooleanField({ initial: true }), onChange
+  });
+  game.settings.register(MODULE_ID, S.worldLight, {
+    name: "MMPX.Settings.WorldLight.Name", hint: "MMPX.Settings.WorldLight.Hint", scope: "world", config: true,
     type: new F.BooleanField({ initial: true }), onChange
   });
   game.settings.register(MODULE_ID, S.strength, {
@@ -75,7 +93,7 @@ function registerSettings() {
   game.settings.register(MODULE_ID, S.quality, {
     name: "MMPX.Settings.Quality.Name", hint: "MMPX.Settings.Quality.Hint", scope: "client", config: true,
     type: new F.StringField({ choices: { full: "MMPX.Settings.Quality.Full", light: "MMPX.Settings.Quality.Light" }, initial: "full" }),
-    onChange
+    onChange: () => refresh("setting")
   });
 }
 
@@ -95,7 +113,7 @@ function decision(scene = canvas?.scene) {
   const mesh = background();
   const hasBg = !!mesh && !mesh.destroyed && !!mesh.texture?.valid && mesh.texture !== PIXI.Texture.EMPTY && mesh.texture !== PIXI.Texture.WHITE;
   return decide({
-    world: get(S.enabled, true) !== false, flag: scene?.flags?.[MODULE_ID], clientOff: get(S.clientOff, false) === true,
+    world: get(S.enabled, true) !== false, worldLight: worldLight(), flag: scene?.flags?.[MODULE_ID], clientOff: get(S.clientOff, false) === true,
     lightOff: get(S.lightOff, false) === true,
     reducedMotion: reducedMotion(), hasBackground: hasBg, video: hasBg && isVideo(mesh),
     worldStrength: get(S.strength, STRENGTH_DEFAULT), worldCap: get(S.cap, CAP_DEFAULT)
@@ -195,11 +213,14 @@ function filterState() {
   const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height;
   const now = performance.now(), amount = v.fadeT0 ? fadeAt(now - v.fadeT0) : 0;
   const zoom = canvas.stage?.scale?.x ?? 1, grid = canvas.dimensions?.size ?? 100;
-  const par = v.d.parallax;
+  // the parallax ramps on its own (switching it on / off live); at 0 there is no lean at all (light only: the map is still)
+  v.parLin = rampParallax(v.parLin, v.d.parallax, v.parT ? now - v.parT : 0);
+  v.parT = now;
+  const pa = amount * easeRamp(v.parLin);
   return {
     mesh: v.mesh, cx: sw / 2, cy: sh / 2,
-    kz: par ? kFor(v.d.strength, grid, amount) * zoom : 0,
-    cap: par ? capPx(v.d.cap, sw, sh) * amount : 0,
+    kz: pa > 0 ? kFor(v.d.strength, grid, pa) * zoom : 0,
+    cap: pa > 0 ? capPx(v.d.cap, sw, sh) * pa : 0,
     light: v.d.light ? lightState(v, now, sw, sh, grid, zoom, amount) : null
   };
 }
@@ -218,10 +239,11 @@ function lightState(v, now, sw, sh, grid, zoom, amount) {
   return { x: v.lightPos.x, y: v.lightPos.y, ...u };
 }
 
+/** New settings / flags / reduced motion: the live view takes them (uniforms, the parallax ramp) unless the light changes. */
 function updateLook() {
   if (!view) return refresh("look");
   const d = decision();
-  if (!d.on || d.light !== view.d?.light) return refresh("look");
+  if (needsRestart(view.d, d)) return refresh("look");
   view.d = d;
 }
 
@@ -279,7 +301,7 @@ function start(cold) {
   const my = job;
   const v = view = {
     scene, d, my, status: d.on ? "waiting" : `off:${d.why}`, phase: d.on ? "wait" : "off", frames: 0, waitFrames: 0,
-    t0: performance.now(), mesh: null, filter: null, base: null, info: null, fadeT0: 0, attachedAt: 0,
+    t0: performance.now(), mesh: null, filter: null, base: null, info: null, fadeT0: 0, attachedAt: 0, parLin: d.parallax ? 1 : 0, parT: 0,
     times: {}, linked: false, depth: null, error: ""
   };
   if (!d.on) return;
@@ -411,7 +433,7 @@ Hooks.once("init", () => {
   registerSceneConfig(MODULE_ID);
   try {
     rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
-    rmq?.addEventListener?.("change", () => refresh("reducedMotion"));
+    rmq?.addEventListener?.("change", () => updateLook());
   } catch { rmq = null; }
   const mod = game.modules.get(MODULE_ID);
   mod.api = {
@@ -423,6 +445,7 @@ Hooks.once("init", () => {
         align: v?.alignResult ?? null, times: v ? { ...v.times } : null, attached: !!v?.mesh?.filters?.includes(v?.filter),
         fade: v?.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0, applies: v?.filter?.applies ?? 0, cpuMs: v?.filter?.cpuMs ?? 0,
         light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase } : null,
+        parallax: v ? easeRamp(v.parLin ?? 0) : 0,
         error: v?.error ?? "", stats: { ...stats }
       };
     },
@@ -439,6 +462,16 @@ Hooks.once("init", () => {
   };
 });
 
+// worlds from before the separate light switch: store what they had (the old master switch) once, so turning the parallax off
+// later does not also turn the light off (core.mjs worldLightOf)
+Hooks.once("ready", () => {
+  try {
+    if (game.user?.isGM && !worldStored(S.worldLight)) {
+      game.settings.set(MODULE_ID, S.worldLight, worldLight()).catch((e) => console.warn(`${MODULE_ID} | migrate worldLight`, e));
+    }
+  } catch (e) { console.warn(`${MODULE_ID} | migrate worldLight`, e); }
+});
+
 Hooks.on("canvasTearDown", () => stop());
 // canvasReady: nothing synchronous beyond reading the flag (the work starts after the first frames, in tick())
 Hooks.on("canvasReady", () => start(true));
@@ -453,11 +486,9 @@ Hooks.on("updateScene", (scene, change) => {
     const keys = Object.keys(f);
     const own = keys.every((k) => (k === "depth" && f.depth === view.depth?.path) || (k === "align" && view.ownWrite && JSON.stringify(f.align) === view.ownWrite));
     if (own) return;
-    // strength / lean cap only: new uniforms, no reload (enabled / depth / ground / clean / align need the depth again)
-    const prev = cleanFlag({ ...(view.scene?.flags?.[MODULE_ID] ?? {}) });
-    if (keys.every((k) => k === "strength" || k === "cap" || LIGHT_LOOK_KEYS.has(k)
-      || ((k === "enabled") && !!f.enabled === prev.enabled && view.filter)
-      || ((k === "light") && !!f.light === !!view.d?.lightSet?.on && view.filter))) { updateLook(); return; }
+    // strength / lean cap / light look / the two on-off boxes: updateLook takes them live or restarts (the parallax box only
+    // ramps the lean while the light runs; depth / ground / clean / align need the depth again)
+    if (keys.every((k) => k === "strength" || k === "cap" || k === "enabled" || k === "light" || LIGHT_LOOK_KEYS.has(k))) { updateLook(); return; }
   }
   refresh("scene");
 });
