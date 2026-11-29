@@ -18,6 +18,7 @@ import {
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
 import { tileOptedOut, tileSceneRect, tileWanted, screenToUv, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
 import { lightUniforms, follow } from "./light.mjs";
+import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS } from "./tokens.mjs";
 import { warmProgram } from "./gl-warm.mjs";
 import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
@@ -30,7 +31,8 @@ const MAX_WAIT_FRAMES = 30;            // ... but never wait longer than this ma
 const LINK_TIMEOUT_MS = 8000;          // after this the first use compiles the program (as PIXI always does)
 
 const S = {
-  enabled: "enabled", worldLight: "worldLight", strength: "strength", cap: "leanCap", clientOff: "clientOff", lightOff: "lightOff", quality: "quality"
+  enabled: "enabled", worldLight: "worldLight", strength: "strength", cap: "leanCap", clientOff: "clientOff", lightOff: "lightOff", quality: "quality",
+  tokens: "tokens"
 };
 /** Scene flag keys of the cursor light that only change uniforms (no reload). */
 const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "lightColor"]);
@@ -84,6 +86,11 @@ function registerSettings() {
     name: "MMPX.Settings.Cap.Name", hint: "MMPX.Settings.Cap.Hint", scope: "world", config: true,
     type: new F.NumberField({ min: CAP_RANGE[0], max: CAP_RANGE[1], step: CAP_RANGE[2], initial: CAP_DEFAULT, nullable: false }),
     onChange: () => updateLook()
+  });
+  // tokens ride the parallax (tokens.mjs): read every frame, taken live (off = every token back where Foundry put it)
+  game.settings.register(MODULE_ID, S.tokens, {
+    name: "MMPX.Settings.Tokens.Name", hint: "MMPX.Settings.Tokens.Hint", scope: "world", config: true,
+    type: new F.BooleanField({ initial: true })
   });
   game.settings.register(MODULE_ID, S.clientOff, {
     name: "MMPX.Settings.ClientOff.Name", hint: "MMPX.Settings.ClientOff.Hint", scope: "client", config: true,
@@ -325,6 +332,7 @@ function stop() {
   if (!v) return;
   canvas?.app?.ticker?.remove?.(v.tick);
   tilesListen(v, false);
+  resetTokens(v);
   try { v.drape?.destroy(); } catch { /* gone */ }
   v.drape = null;
   detachTiles(v);
@@ -520,7 +528,7 @@ function warmTiles(v) {
 function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
-  if (on && !v.onPre) { v.onPre = () => { syncTiles(v); v.drape?.sync(); }; v.tiles ??= new Map(); r.on("prerender", v.onPre); }
+  if (on && !v.onPre) { v.onPre = () => { syncTiles(v); syncTokens(v); v.drape?.sync(); }; v.tiles ??= new Map(); r.on("prerender", v.onPre); }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
 }
 
@@ -623,6 +631,110 @@ function detachTiles(v) {
   v.tiles.clear();
 }
 
+// ------------------------------------------------------------------ tokens (tokens.mjs)
+
+/** Tokens on this canvas plus the drag / movement preview clones (a dragged ghost rides the height under it too). */
+function tokenList() {
+  const L = canvas.tokens, out = L?.placeables ? [...L.placeables] : [];
+  for (const c of L?.preview?.children ?? []) if (c?.document && c.mesh && !out.includes(c)) out.push(c);
+  return out;
+}
+
+/** Set a point only when it changes (each write invalidates the object's transform). */
+function setPt(pt, x, y) { if (pt.x !== x || pt.y !== y) pt.set(x, y); }
+
+/**
+ * Before each render: every token moves as one rigid piece by the shift the background gives the map surface it stands on
+ * (tokens.mjs). The token's container (border, bars, nameplate, effects, target arrows, hit area) and its picture in the
+ * primary group get a pivot; the document, token.x / token.y, the centre, vision, the ruler and the grid stay on the ground.
+ */
+function syncTokens(v) {
+  if (view !== v || v.phase !== "live" || !v.filter || !v.info) return;
+  const st = v.tokSt ??= new Map();
+  const on = !v.hold && get(S.tokens, true) !== false;
+  const fs = on ? frameState() : null;
+  if (!fs || !(fs.kz > 0)) { if (st.size) resetTokens(v); return; }
+  const t0 = performance.now(), now = t0;
+  const stage = canvas.stage, zoom = stage.scale.x || 1, px = stage.pivot.x, py = stage.pivot.y, ox = stage.position.x, oy = stage.position.y;
+  const c = { x: fs.cx, y: fs.cy }, ground = v.info.ground, mapR = mapRect(), q = v.base?.resource?.data;
+  const bottom = canvas.level?.elevation?.bottom ?? 0, distance = canvas.dimensions?.distance ?? 5;
+  const seen = v.tokSeen ??= new Set();
+  seen.clear();
+  const halos = haloMap(v);
+  let n = 0, moved = 0;
+  for (const t of tokenList()) {
+    const mesh = t.mesh, doc = t.document;
+    if (t.destroyed || !mesh || mesh.destroyed || !doc) continue;
+    let e = st.get(t);
+    if (!e) { e = { key: "", mapH: ground, h: NaN, tH: 0, sx: 0, sy: 0 }; st.set(t, e); }
+    seen.add(t);
+    const ctr = doc.getCenterPoint(), size = doc.getSize?.() ?? { width: t.w, height: t.h };
+    const key = footKey(ctr.x, ctr.y, size.width, size.height, doc.elevation, bottom);
+    if (e.key !== key) {
+      e.key = key;
+      e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground);
+      e.elevH = elevHeight(doc.elevation, bottom, distance, ground);
+    }
+    e.h = easeHeight(e.h, tokenHeight(e.mapH, e.elevH), e.tH ? now - e.tH : 0);
+    e.tH = now;
+    const p = { x: (ctr.x - px) * zoom + ox, y: (ctr.y - py) * zoom + oy };
+    const s = rigidShift(p, c, fs.kz, fs.cap, e.h, ground);
+    let dx = s.x / zoom, dy = s.y / zoom;
+    if (Math.abs(dx) < SHIFT_EPS && Math.abs(dy) < SHIFT_EPS) dx = dy = 0;
+    e.sx = dx; e.sy = dy;
+    setPt(t.pivot, -dx, -dy);
+    const mp = (dx || dy) ? pivotFor({ x: dx, y: dy }, mesh.rotation, mesh.scale.x, mesh.scale.y) : { x: 0, y: 0 };
+    setPt(mesh.pivot, mp.x, mp.y);
+    const halo = halos?.get(doc.id);
+    if (halo) { e.halo = halo; rideAlong(halo, dx, dy); }
+    else if (e.halo) { unfollow(e.halo); e.halo = null; }
+    n++;
+    if (dx || dy) moved++;
+  }
+  // tokens that went away: forget them (a destroyed one needs no reset)
+  if (st.size > n) for (const [t, e] of st) if (!seen.has(t)) { unshift(t, e); st.delete(t); }
+  v.tokCount = n; v.tokMoved = moved;
+  v.tokCpuMs = (v.tokCpuMs ?? 0) + performance.now() - t0;
+}
+
+/**
+ * Things other modules draw for a token in the primary group at its ground centre, which must ride with it: invincible-plus-ultra's
+ * token halo (`isp-halo-<token id>`, placed on refreshToken only, so the pivot set here each frame stays). id -> container, or null.
+ */
+const HALO = "isp-halo-";
+function haloMap(v) {
+  let m = null;
+  for (const c of canvas.primary?.children ?? []) {
+    const nm = c?.name;
+    if (typeof nm === "string" && nm.startsWith(HALO) && !c.destroyed) (m ??= v.haloM ??= new Map()).set(nm.slice(HALO.length), c);
+  }
+  if (!m && v.haloM?.size) v.haloM.clear();
+  else if (m) for (const [id, c] of m) if (c.destroyed || c.parent !== canvas.primary) m.delete(id);
+  return m;
+}
+function rideAlong(o, dx, dy) {
+  const p = (dx || dy) ? pivotFor({ x: dx, y: dy }, o.rotation ?? 0, o.scale?.x ?? 1, o.scale?.y ?? 1) : { x: 0, y: 0 };
+  setPt(o.pivot, p.x, p.y);
+}
+function unfollow(o) { try { if (!o.destroyed) setPt(o.pivot, 0, 0); } catch { /* gone */ } }
+
+/** One token back where Foundry put it. */
+function unshift(t, e = null) {
+  try {
+    if (!t.destroyed && t.pivot) setPt(t.pivot, 0, 0);
+    if (t.mesh && !t.mesh.destroyed) setPt(t.mesh.pivot, 0, 0);
+    if (e?.halo) unfollow(e.halo);
+  } catch { /* gone */ }
+}
+
+/** Every token of view `v` back where Foundry put it (off, light only, the view stops). */
+function resetTokens(v) {
+  if (!v?.tokSt) return;
+  for (const [t, e] of v.tokSt) unshift(t, e);
+  v.tokSt.clear();
+  v.tokMoved = 0;
+}
+
 function refresh(why = "") {
   if (!canvas?.ready) return;
   start(false);
@@ -652,8 +764,18 @@ Hooks.once("init", () => {
         parallax: v ? easeRamp(v.parLin ?? 0) : 0,
         tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0 } : null,
         drape: v?.drape?.status() ?? null,
+        tokens: v?.tokSt ? { tracked: v.tokSt.size, shifted: v.tokMoved ?? 0, cpuMs: v.tokCpuMs ?? 0 } : null,
         error: v?.error ?? "", stats: { ...stats }
       };
+    },
+    /**
+     * The rigid shift (scene px) this client draws a token with now (the map's parallax at the height it stands on), {x, y}; 0 when
+     * none. For other modules that draw things on a token (follow it: add this to the token's centre).
+     */
+    tokenShift(token) {
+      const t = typeof token === "string" ? canvas.tokens?.get(token) : token?.object ?? token;
+      const e = view?.tokSt?.get(t);
+      return e ? { x: e.sx, y: e.sy } : { x: 0, y: 0 };
     },
     /** Read settings and flags again and restart on the current scene. */
     refresh: () => refresh("api"),
@@ -669,7 +791,7 @@ Hooks.once("init", () => {
       if (!v?.filter) return false;
       v.hold = !on;
       if (on) attach();
-      else { for (const e of v.tiles?.values() ?? []) detachTile(e); v.drape?.detachAll(); detachFilter(); }
+      else { for (const e of v.tiles?.values() ?? []) detachTile(e); v.drape?.detachAll(); resetTokens(v); detachFilter(); }
       return true;
     }
   };

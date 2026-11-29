@@ -46,5 +46,7 @@
   "MMPX.Scene.LightColor": "Light colour",
   "MMPX.Tile.Legend": "Map parallax",
   "MMPX.Tile.Off": "Ignore the map's parallax and light",
-  "MMPX.Tile.OffHint": "Tiles lie on the map under them: on the floor they stay put, over a crate they lean and are lit like the crate, and the cursor light and its shadows fall on them. Tick this to keep this tile flat and unlit."
+  "MMPX.Tile.OffHint": "Tiles lie on the map under them: on the floor they stay put, over a crate they lean and are lit like the crate, and the cursor light and its shadows fall on them. Tick this to keep this tile flat and unlit.",
+  "MMPX.Settings.Tokens.Name": "Tokens ride the map parallax",
+  "MMPX.Settings.Tokens.Hint": "Tokens move with the map surface they stand on: a token on a roof shifts with the roof, a token on the street stays with the street. The token is moved as one piece, never stretched; a flying token (elevation) is lifted a bit more. Clicks, selection, bars and nameplates move with it."
 }

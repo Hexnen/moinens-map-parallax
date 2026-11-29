@@ -340,3 +340,107 @@ Brak nowych ustawień świata / klienta / sceny. Nowa flaga kafla `tileOff` (okn
 Sprzątanie: sceny testowe usunięte, The Warehouse aktywna, pauza wł., moduł usunięty z `core.moduleConfiguration` lane 8,
 ustawienia modułu (świat + localStorage) usunięte, junction modułu, mapy, głębie i kafle testowe usunięte z lane 8, serwer
 lane 8 zatrzymany, lock usunięty, przeglądarka zamknięta, sloty oddane. Nic nie działa.
+
+## Tokeny (2026-11-29, prośba właściciela)
+
+„Tak jak na tile działa paralaksa tak na tokeny powinna działać, ale nie powinna ich zniekształcać, ale powinny wyglądać
+jakby respektowały wysokość”.
+
+### Co robi
+
+- Każdy token przesuwa się **w całości, sztywno** (bez filtra, bez zniekształcenia) o to przesunięcie, które paralaksa tła
+  daje powierzchni mapy pod nim: token na dachu / kontenerze jedzie z dachem, token na ulicy stoi z ulicą. Przesunięcie
+  liczone tym samym modelem co shader (`tokens.mjs rigidShift`: punkt stały s = p + L(s)(h − grunt), z limitem wychylenia),
+  więc token trzyma się dokładnie tego miejsca dachu, na którym stoi [T: test „ta sama pozycja co tło”, Z: klip].
+- **Wysokość pod tokenem** = mediana wysokości mapy w środkowej połowie pola tokenu (≤ 256 odczytów, tylko gdy token się
+  ruszy / zmieni rozmiar / wysokość): krawędź dachu albo pojedynczy szum głębi go nie podnosi. Pokazywana wysokość dochodzi
+  do nowej łagodnie (stała czasu 70 ms), więc wejście z ulicy na dach to krótkie „wspięcie się”, nie skok.
+- **Wysokość własna tokenu (elevation)**: liczy się, gdy jest wyższa niż mapa pod nim: (elevation − dół poziomu) / dystans
+  pola / 2,2 pola na jednostkę wysokości (`RELIEF_SQUARES` światła), najwyżej 1,5 jednostki nad gruntem. Token na dachu
+  z elevation równą dachowi nie dostaje podwójnie.
+- Jak: `pivot` kontenera tokenu (ramka zaznaczenia, paski, nazwa, ikony efektów, strzałki celu, znacznik tury, tooltip,
+  **obszar klikania**) i `pivot` obrazka tokenu w grupie primary (z odwróconą macierzą obrotu / skali, więc obrót, lustro
+  i skala tekstury działają). `token.x/y`, dokument, `center`, wizja, światła, linijka, siatka zostają na gruncie.
+  Pozycji (`position`) nie ruszamy, więc moinen-maps (unoszenie / „ext” w carry, które dodają do `mesh.position`) składa
+  się z tym bez konfliktu.
+- **ai-gen (własne pochylenie tokenu z jego mapy głębi, też z ramką Tokenizera)**: filtr ai-gen siedzi na obrazku tokenu,
+  który my tylko przesuwamy, więc oba się składają (sztywne przesunięcie mapy + wewnętrzne pochylenie ai-gen) [Z: Piotr na
+  dachu, ai-gen „live”, głębia załadowana, token przesunięty, klip].
+- **Halo invincible-plus-ultra** (`isp-halo-<id>`, pierścień zaznaczenia w grupie primary, ustawiany tylko przy
+  `refreshToken`): bez tego zostawało na gruncie obok przesuniętego tokenu [Z: zrzut]; teraz dostaje ten sam pivot co token
+  (po nazwie, bez zmian w plus-ultra) [Z].
+- **Podgląd przeciągania** (klon w `canvas.tokens.preview`) też jedzie z wysokością pod sobą.
+- Wył. / samo światło / ograniczony ruch / `setAttached(false)` / zmiana sceny: wszystkie pivoty wracają do 0.
+- Nowe ustawienie świata **„Tokeny podążają za paralaksą mapy”** (domyślnie wł., na żywo). API: `api.tokenShift(token|id)`
+  → bieżące przesunięcie {x, y} w px sceny (dla innych modułów, które rysują coś „przy tokenie”); `api.status().tokens`.
+
+### Co NIE idzie za tokenem (zostaje na gruncie)
+
+Linijka ruchu Foundry i podświetlenie pól ruchu (plan na podłodze, jak siatka), wizja / mgła / światła tokenu, maska
+okluzji dachów (zanikanie dachu nad tokenem liczone na gruncie), efekty Sequencera / moinen-pixel-vfx / moinen-maps fx
+(cień unoszenia itp.) przypięte do `token.center`, HUD tokenu (HTML). Różnica to najwyżej kilkadziesiąt px przy brzegu
+ekranu; moduły, które chcą iść za tokenem, mogą dodać `api.tokenShift(token)`.
+
+### Wydajność (RTX 3070 Ti, chrome-headless-shell, lane 3, 1600×900, zegar filmu 30 kl./s, ulica 4320×7680, głębia MoGe-3)
+
+Ścieżka kamery pan + zoom 0,6–1,4, 2 × wł. / 2 × wył. naprzemiennie [Z]:
+
+| tokenów | przesuniętych | `syncTokens` CPU / klatkę | CPU renderu wł. med / p95 | wył. med / p95 |
+|---|---|---|---|---|
+| 30 | 19 | **0,06 ms** | 0,7 / 0,9 ms; 0,6 / 0,8 ms | 0,7 / 0,8; 0,6 / 0,8 ms |
+| 100 | 60 | **0,10 ms** | 1,1 / 1,3; 1,1 / 1,2 ms | 1,1 / 1,3; 1,2 / 1,5 ms |
+
+- GPU: **zero dodatkowych przebiegów** (brak filtra; pivot to tylko inna macierz). Render nie różni się wł./wył. w granicach
+  dokładności zegara (0,1 ms).
+- Pierwsza klatka po włączeniu (wszystkie wysokości liczone od nowa, 100 tokenów): 0,3–0,5 ms łącznie [Z]. Zimne wejście:
+  nic przed „live” (tokeny ruszają dopiero, gdy tło żyje); budżet 6,06 ms nienaruszony.
+
+### Zweryfikowane / niezweryfikowane
+
+- [T] `node dev/run-tests.mjs`: **test-tokens 11** (mediana pod tokenem, szum, budżet, elevation, przesunięcie = pozycja
+  tła i marsz shadera na płaskowyżu, sztywność, wygładzanie, pivot z obrotem / skalą / lustrem, klucz) + wszystkie stare.
+- [Z] lane 3 jako MG: przesunięcia (dachy 15–45 px sceny, ulica 0), obraz tokenu dokładnie w przesuniętym miejscu,
+  **trafienie myszą**: punkt przy krawędzi narysowanego tokenu poza polem na gruncie trafia token, punkt na gruncie poza
+  narysowanym nie; prawdziwy klik (CDP) zaznacza przesunięty token; cel klawiszem T; halo plus-ultra idzie z tokenem.
+- [Z] lane 3 jako **Test Gracz 1**: live, 7 z 10 przesuniętych, trafienia w narysowane miejsce dla wszystkich.
+- [Z] Klip (ocena w ruchu): `dev/videos/tokens/tokens_yard_rigid.webm` (VP9, 1280×720, 30 kl./s, 64 s; pasek
+  `…_strip.jpg`), industrial-yard (×2, głębia `_depth.webp`): przejazdy kamery, porównanie wył./wł., token MOVE wchodzi
+  z ulicy na żółty kontener i jedzie z nim, klik + cel, przeciąganie z podglądem na kontenery, Piotr (ai-gen) na dachu
+  przy przybliżeniu 2 z krążącym kursorem. Token na kontenerze trzyma się tego samego miejsca kontenera podczas przejazdu;
+  na ulicy stoi.
+- Niezweryfikowane: pomiar przy 165 Hz (zegar filmu 30 kl./s; koszt CPU nie zależy od częstotliwości), GTX 1080, wiele
+  poziomów v14, HUD tokenu na przesuniętym tokenie, moinen-maps carry (unoszenie) razem z przesunięciem okiem (w kodzie oba
+  się sumują), podglądy ruchu plus-ultra tactics (zostają na gruncie jak linijka), przeciąganie myszą jako gracz. Pochylenie
+  ai-gen w klipie widać słabo (Piotr blisko środka ekranu, małe przesunięcie).
+
+### Decyzje tymczasowe (czekają na właściciela)
+
+1. **Sztywno, nie kładzione**: cały token przesuwa się o jedno przesunięcie (powierzchnia pod jego środkiem), nigdy nie
+   wygina się po krawędzi dachu.
+2. **Gdzie stoi** = mediana wysokości w środkowej połowie pola tokenu (alternatywa: maksimum, jak kafle uniesione; wtedy
+   token przy ścianie „wskakiwałby” na dach).
+3. **Wejście na dach** wygładzone (70 ms), nie skokowe.
+4. **Elevation**: liczy się max(mapa, elevation); 2,2 pola = 1 jednostka wysokości; limit 1,5 jednostki (żeby latający
+   token nie odjechał daleko od swojego pola).
+5. **Za tokenem idzie**: wszystko, co Foundry rysuje w tokenie (ramka, paski, nazwa, efekty, cel, obszar klikania) + halo
+   plus-ultra. **Na gruncie zostaje**: linijka / podświetlenie ruchu, wizja, okluzja dachów, efekty innych modułów
+   przypięte do `token.center`, HUD.
+6. **Światło z kursora nie oświetla / nie przyciemnia tokenów** i tokeny nie rzucają cieni na mapę: czytelność tokenów,
+   brak konfliktu z kolorowaniem tokenów przez inne moduły, a filtr na każdym tokenie kosztowałby jak kafle (przełączenia
+   celu renderowania).
+7. Jedno ustawienie świata (wł./wył.), bez przełącznika na token / scenę / klienta (klient wyłącza całą paralaksę swoim
+   „Wyłącz u mnie paralaksę map”).
+
+### Pliki
+
+- `scripts/tokens.mjs` (nowy, czysty): `footHeight`, `elevHeight`, `tokenHeight`, `rigidShift`, `easeHeight`, `pivotFor`,
+  `footKey`, stałe.
+- `scripts/main.mjs`: ustawienie `tokens`, `syncTokens` na `prerender` (obok kafli), halo plus-ultra, `resetTokens`
+  w `stop` / `setAttached(false)`, `api.tokenShift`, `api.status().tokens`.
+- `lang/en.json`, `lang/pl.json`: `MMPX.Settings.Tokens.*`. `dev/test-tokens.mjs`. `dev/videos/tokens/`.
+
+Sprzątanie: sceny testowe usunięte, ZZ-ultra aktywna jak przed testem, moduły parallax + ai-gen wyłączone i ai-image-gen
+z powrotem włączony w `core.moduleConfiguration` lane 3, ustawienia świata obu modułów usunięte (7), kopie modułów, map
+i głębi Piotra usunięte z lane 3, serwer lane 3 zatrzymany, lock usunięty, przeglądarka zamknięta, slot oddany. Przy
+starcie lane 3 `lane-isolate.ps1 -apply` zamienił obcy junction na kopię (`moinens-sound-filters`) i usunął junction
+`tabletop-audio-soundpads` (duży, wyłączony w świecie testowym).
