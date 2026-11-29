@@ -51,6 +51,15 @@ const onResize = () => { boardRect = null; };
 
 const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
 const reducedMotion = () => !!rmq?.matches;
+// PERF (yard-perf 2026-11-29): syncTokens runs before every render; game.settings.get builds a setting document each call (CPU and
+// ~2.5 MB/s of garbage at 165 fps). The tokens switch is kept here once the game is ready; its onChange clears it.
+let tokensCache = null;
+const tokensOn = () => {
+  if (tokensCache !== null) return tokensCache;
+  const on = get(S.tokens, true) !== false;
+  if (globalThis.game?.ready) tokensCache = on;
+  return on;
+};
 /** Has the world saved a value for this setting (not just the default)? */
 function worldStored(k) {
   try {
@@ -87,10 +96,10 @@ function registerSettings() {
     type: new F.NumberField({ min: CAP_RANGE[0], max: CAP_RANGE[1], step: CAP_RANGE[2], initial: CAP_DEFAULT, nullable: false }),
     onChange: () => updateLook()
   });
-  // tokens ride the parallax (tokens.mjs): read every frame, taken live (off = every token back where Foundry put it)
+  // tokens ride the parallax (tokens.mjs): read every frame (cached: tokensOn), taken live (off = every token back where Foundry put it)
   game.settings.register(MODULE_ID, S.tokens, {
     name: "MMPX.Settings.Tokens.Name", hint: "MMPX.Settings.Tokens.Hint", scope: "world", config: true,
-    type: new F.BooleanField({ initial: true })
+    type: new F.BooleanField({ initial: true }), onChange: () => { tokensCache = null; }
   });
   game.settings.register(MODULE_ID, S.clientOff, {
     name: "MMPX.Settings.ClientOff.Name", hint: "MMPX.Settings.ClientOff.Hint", scope: "client", config: true,
@@ -663,7 +672,7 @@ function setPt(pt, x, y) { if (pt.x !== x || pt.y !== y) pt.set(x, y); }
 function syncTokens(v) {
   if (view !== v || v.phase !== "live" || !v.filter || !v.info) return;
   const st = v.tokSt ??= new Map();
-  const on = !v.hold && get(S.tokens, true) !== false;
+  const on = !v.hold && tokensOn();
   const fs = on ? frameState() : null;
   if (!fs || !(fs.kz > 0)) { if (st.size) resetTokens(v); return; }
   const t0 = performance.now(), now = t0;
