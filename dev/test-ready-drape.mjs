@@ -22,7 +22,11 @@ globalThis.PIXI = {
   Program: { from: (vs, fs) => ({ vertexSrc: vs, fragmentSrc: fs }) }
 };
 class Field { constructor(o) { this.o = o; } }
-globalThis.foundry = { data: { fields: { BooleanField: Field, NumberField: Field, StringField: Field } }, utils: { getRoute: (p) => `/${p}` } };
+globalThis.foundry = {
+  data: { fields: { BooleanField: Field, NumberField: Field, StringField: Field } },
+  utils: { getRoute: (p) => `/${p}`, mergeObject: (a, b) => ({ ...a, ...b }) },
+  canvas: { layers: { InteractionLayer: class { static get layerOptions() { return { name: "", zIndex: 0 }; } } } }
+};
 const ticker = { listeners: [], add(fn) { this.listeners.push(fn); }, remove(fn) { this.listeners = this.listeners.filter((x) => x !== fn); }, lastTime: 0, deltaMS: 16 };
 const mesh = { destroyed: false, texture: { valid: true, baseTexture: { resource: { width: 100, height: 100, src: "map.webp" } } }, filters: null };
 const scene = { name: "S", flags: { "moinens-map-parallax": { enabled: true, depth: "d.png" } }, background: { src: "map.webp" } };
@@ -36,16 +40,19 @@ const link = { v: 1, layers: () => null, bounds: () => null, entering: () => fal
 globalThis.game = {
   user: { isGM: false },
   modules: new Map([["moinen-maps", mm], ["moinens-map-parallax", self]]),
-  settings: { get() { throw new Error("unregistered"); }, register() {}, storage: { get: () => null } }
+  settings: { get() { throw new Error("unregistered"); }, register() {}, storage: { get: () => null } },
+  keybindings: { register() {} }
 };
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 globalThis.window = { addEventListener() {}, removeEventListener() {} };
-globalThis.CONFIG = {};
+globalThis.CONFIG = { Canvas: { layers: {} } };
 
 await import("../scripts/main.mjs");
 // (init: settings, scene / tile config hooks, the api; the config registrations only add hooks)
 Hooks.callAll("init");
 const api = self.api;
+// (the Depth layer of the depth preview is registered for the canvas: dev/depth-paint.md phase 1)
+assert.equal(CONFIG.Canvas?.layers?.mmpxDepth?.group, "interface");
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 await t("page load: canvasReady before ready, moinen-maps api arrives in ready -> the view gets its drape", async () => {

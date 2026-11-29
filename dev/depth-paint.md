@@ -435,3 +435,82 @@ zanim powstanie pędzel.
   pędzla), obok wbudowanych prostokąta i wielokąta. [interpretacja orkiestratora: wgrywa MG; czy także gracze — do ustalenia
   przy fazie 3]
 - **Zgoda na budowę MVP (fazy 0–2) padła 2026-11-29** („Tak”), z rekomendacjami z §9 (P1–P9). P10, P11 bez decyzji (dotyczą fazy 3).
+
+## 11. Budowa: faza 0 i faza 1 (podgląd, „MVP-a”), 2026-11-29
+
+### 11.1 Faza 0 — pomiary
+
+Pełne liczby: `dev/depth-paint-phase0.md`. W skrócie [Z]:
+- Stempel (prototyp, 16 bit): 3,2–4,6 ns/teksel + B → q ~1,3 ns; budżet 250 000 teksli = ~1,25 ms, więc start fazy 2 przy
+  **200 000 teksli/klatkę**.
+- Zadanie „spadki” (worker): 1 ms (1 kratka) … 12 ms (5) … 53 ms (10) … 216 ms (20 kratek). 10–15 Hz światła trzyma się do
+  ~10 kratek; większe pędzle potrzebują planu B z §5.1 p. 6.
+- `uploadRect`: ≤ 0,1 ms CPU i ≤ 0,3 ms do końca na GPU do 1 MB; limit 256 kB/klatkę można podnieść do 1 MB.
+- PNG RGBA8 warstwy edycji: **bajty dokładne** po `createImageBitmap` (`premultiplyAlpha: "none"`,
+  `colorSpaceConversion: "none"`), oba kodery; kodowanie 50–110 ms, dekodowanie 50–90 ms (do workera).
+- **Klawisze z §2.4 kolidują z rdzeniem:** `[` `]` (sendToBack / bringToFront) i `F` (rulerWaypoint). Do zmiany w fazie 2.
+
+### 11.2 Faza 1 — co zbudowano
+
+- `scripts/depth-view-core.mjs` (czysta logika, testy Node): tryby, opcje podglądu (`cleanView`), jednostki wysokości
+  (1 jednostka głębi = 2,2 kratki × odległość kratki), krok poziomic, rampy turbo / viridis (GLSL + bliźniaki JS), próbnik
+  (mediana dysku r = 2, `hitSurface` z tym samym szukaniem promienia co shader), wykrywanie kolizji klawiszy.
+- `scripts/depth-view.mjs` (ładowany leniwie): siatka podglądu w grupie głównej (sortLayer 550: nad mapą i kafelkami, pod
+  rysunkami i żetonami), shader trybów szary / rampa / poziomice / pas gruntu, „pochylanie z paralaksą” przez istniejący filtr
+  kafelków (tryb kontenera, program bez światła).
+- `scripts/depth-layer.mjs`: warstwa „Głębia” (InteractionLayer, przycisk sterowania tylko dla MG), klawisz `V`, ustawienie
+  klienta `depthView` (ukryte), widok „tylko głębia” dla scen z wyłączonym efektem.
+- `scripts/depth-bar.mjs` (leniwie): pasek nad planszą (tryb, rampa, krok poziomic, krycie, pochylanie, legenda, stan) i
+  dymek z wysokością pod kursorem.
+- `styles/depth.css`, `module.json` (`styles`), zakładka sceny (`scene-config.mjs`): sekcja „Podgląd głębi i poprawki”
+  (wybór podglądu, przycisk „Edytuj głębię na mapie”), `main.mjs` (podpięcie, `api.depthView`), 33 nowe klucze en + pl.
+- Testy: `dev/test-depth-view.mjs` (11), `dev/test-lang.mjs` (3; m.in. klucz, który jest napisem i rodzicem innych kluczy —
+  Foundry odrzuca wtedy cały plik), rozszerzony `dev/test-ready-drape.mjs`. Sprawdzenia w przeglądarce bez Foundry:
+  `dev/check-preview-shader.mjs` (WebGL2) i `dev/check-preview-pixi.mjs` (prawdziwe PIXI 7.4.3, 11 sprawdzeń).
+
+### 11.3 Decyzje tymczasowe (do potwierdzenia przez właściciela)
+
+1. Pasek to zwykły DOM w `#interface`, nie okno AppV2 (nie zasłania mapy ramką; faza 2 dokłada narzędzia pędzla).
+2. Podgląd leży w grupie głównej (sortLayer 550). **Skutek: oświetlenie i ciemność sceny barwią podgląd** (na lane 8 czerwone
+   światło zabarwiło pas gruntu). Alternatywa: grupa interfejsu (bez światła, ale nad żetonami). Zostawione do decyzji.
+3. Pochylanie podglądu używa programu kafelków bez światła; podgląd nie jest cieniowany.
+4. Scena z efektem wyłączonym przełącznikami (świat / scena / klient / ograniczony ruch / siła 0): MG z podglądem ładuje samą
+   głębię bez filtrów („tylko głębia”); po wyjściu z podglądu widok jest oddawany. Wideo i brak mapy — tylko komunikat.
+5. Wejście na warstwę pokazuje ostatni tryb (domyślnie szary); `V` przełącza mapa ↔ ostatni tryb, tylko gdy kursor jest nad
+   planszą i warstwa jest aktywna. Faza 1 nie bierze żadnego innego klawisza.
+6. Podgląd wybrany w zakładce sceny działa, dopóki okno jest otwarte, i ma pierwszeństwo przed trybem warstwy. Przycisk
+   „Edytuj głębię na mapie” najpierw zapisuje zakładkę (P7), zamyka okno i otwiera warstwę w wybranym trybie; nieaktywny, gdy
+   scena nie jest na płótnie.
+7. Poziomice: krok automatyczny „ładny” (1/2/5 × 10^k) na ~12 linii, poziomy przesunięte o pół kroku 8-bitowego (płaski grunt
+   i płaskie dachy bez linii), co piąta linia pomarańczowa. Pas gruntu: grunt zielony, poniżej niebieski, do +0,10 żółty,
+   wyżej szary.
+8. Program podglądu jest linkowany w tle przed pokazaniem (bez zacięcia przy pierwszym włączeniu).
+9. Opcje podglądu zapisywane 600 ms po zmianie (ustawienie klienta, nie co klatkę).
+10. Tryby „różnica / czyszczenie / cieniowanie” z §4 nie weszły do fazy 1.
+
+### 11.4 Na żywo (lane 8, Foundry 14.363, świat invincible, scena The Warehouse, głębia dp2, 1600×900, RTX 3070 Ti) [Z]
+
+- MG: przycisk warstwy, pasek, wszystkie tryby, rampy, krycie, pochylanie wł./wył., próbnik (kopuła 2,0 m = 100 %, grunt
+  0,0 m), `V` (gray ↔ off), zakładka sceny (podgląd z zakładki, przycisk Edytuj), scena z wyłączonym efektem („tylko
+  głębia”, ładowanie ~2,5 s) — działa. Kolizje `V` w `game.keybindings.bindings` tego świata: brak.
+- Gracz (Test Gracz 1): brak przycisku, brak paska i siatki, `V` nic nie robi, brak błędów modułu w konsoli.
+- **Koszt klatki** (pompowany ticker + `gl.finish`, 3 × 60 klatek na tryb, przeplatane): cała klatka mediana 0,4–0,5 ms,
+  p95 ≤ 0,9 ms, max ≤ 1,9 ms we wszystkich trybach i przy wyłączonym. Sam podgląd na GPU (zapytania czasu wokół siatki):
+  **0,11 ms** z pochylaniem (p95 0,16), **0,018 ms** płasko; wyłączony = siatki nie ma (koszt 0).
+- **Zimne pierwsze włączenie** (po przeładowaniu, klik w przycisk warstwy): podgląd gotowy po 4–6 klatkach, najgorsza
+  klatka 1,8 ms, 0 długich zadań (> 50 ms), 0 klatek ponad 6,06 ms.
+- **Zapis do Foundry** (§5 fazy 0): PNG RGBA8 3840×2160 (~272 kB, kodowanie 83–102 ms) przez
+  `FilePicker.implementation.upload(..., {notify: false})`: wysyłka 4–10 ms, nadpisanie tego samego pliku działa, ponowne
+  pobranie `?v=` + dekodowanie: **0 złych bajtów**. Serwer daje `Cache-Control: no-cache`; `?v=` i tak potrzebne dla
+  pamięci tekstur PIXI.
+- Znaleziony i poprawiony błąd: z niezapisaną zmianą w zakładce przycisk Edytuj zapisywał, ale okno zostawało otwarte
+  (zapis przerysowuje okno, `app.rendered` jest wtedy fałszem); teraz `close()` bez tego warunku — sprawdzone na żywo.
+- Nagrania: `dev/videos/depth-preview/gm-modes.webm` (cykl trybów z ruchem kamery), `gm-*.jpg`, `player.jpg`.
+
+### 11.5 Niesprawdzone / uwagi
+
+- Polskie napisy na żywo (klient testowy miał język en; klucze pl sprawdza `test-lang`).
+- Inne przeglądarki niż Chromium; kompozycja DOM paska w widocznym oknie (pomiar w headless).
+- Dymek próbnika nie odświeża się przy przesuwaniu kamery bez ruchu myszy (pokazuje ostatni odczyt), a raz pojawił się w
+  rogu ekranu po przeładowaniu (zdarzenie wskaźnika z 0,0). Drobne, do fazy 2.
+- Wpływ oświetlenia sceny na kolory podglądu — decyzja 2 wyżej.

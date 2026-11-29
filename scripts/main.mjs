@@ -22,6 +22,7 @@ import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, 
 import { warmProgram } from "./gl-warm.mjs";
 import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
+import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const AIGEN_ID = "moinens-ai-gen";
@@ -39,6 +40,7 @@ const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "
 
 let job = 0;
 let view = null;            // the live state of the current scene (see start())
+let depth = null;           // the Depth layer's controller (depth-layer.mjs): the GM's depth preview
 let worker = null, workerBroken = false, workerSeq = 0;
 const workerJobs = new Map();
 const stats = { loads: 0, aligns: 0, attached: 0, detached: 0, lastError: "" };
@@ -314,6 +316,8 @@ function lightState(v, now, sw, sh, grid, zoom, amount) {
 function updateLook() {
   if (!view) return refresh("look");
   const d = decision();
+  // a view loaded for a GM's depth preview only (no effect on this scene): restart once an effect is switched on
+  if (view.d.depthOnly) { if (d.on) refresh("look"); return; }
   if (needsRestart(view.d, d)) return refresh("look");
   view.d = d;
 }
@@ -352,6 +356,8 @@ function stop() {
   const v = view;
   if (!v) return;
   canvas?.app?.ticker?.remove?.(v.tick);
+  try { v.preview?.destroy(); } catch { /* gone */ }
+  v.preview = null;
   tilesListen(v, false);
   resetTokens(v);
   try { v.drape?.destroy(); } catch { /* gone */ }
@@ -373,7 +379,10 @@ function start(cold) {
   stop();
   const scene = canvas?.scene;
   if (!scene || !canvas.ready && !cold) return;
-  const d = decision(scene);
+  let d = decision(scene);
+  // a GM's depth preview (depth-layer.mjs) on a scene that shows no effect (its switches only): the depth is loaded and
+  // uploaded as usual, but nothing is drawn with it (no filter on the map, tiles, tokens or damage)
+  if (!d.on && PREVIEW_ONLY_WHY.has(d.why) && depth?.wanted()) d = { ...d, on: true, why: "", parallax: false, light: false, depthOnly: true };
   const my = job;
   const v = view = {
     scene, d, my, status: d.on ? "waiting" : `off:${d.why}`, phase: d.on ? "wait" : "off", frames: 0, waitFrames: 0,
@@ -392,6 +401,14 @@ function start(cold) {
     return;
   }
   const live = () => job === my;
+  if (d.depthOnly) {
+    // (no program, tiles or damage: the preview has its own small shader)
+    v.linked = true;
+    v.tick = () => tick(v);
+    canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
+    if (!cold) v.frames = 2;
+    return;
+  }
   // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it)
   const p = program(d.light);
   if (d.light) lightListen(true);
@@ -409,7 +426,7 @@ function start(cold) {
 
 /** The damage drape of view `v` (once), when moinen-maps offers its link now; a view already live takes the shown holes at once. */
 function startDrape(v) {
-  if (!v || v.drapeP || v.chores || !v.d?.on || !mmLink()) return;
+  if (!v || v.drapeP || v.chores || !v.d?.on || v.d.depthOnly || !mmLink()) return;
   const my = v.my;
   v.drapeP = import("./drape.mjs").then((m) => {
     if (job !== my || view !== v) return;
@@ -517,12 +534,15 @@ function tick(v) {
       if (!v.linked && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
       v.depthTex = new PIXI.Texture(v.base);
       v.slopeTex = v.slopeBase ? new PIXI.Texture(v.slopeBase) : null;
-      v.filter = new (filterClass())(v.depthTex, v.info, frameState, v.slopeTex);
-      attach();
+      if (!v.d.depthOnly) {
+        v.filter = new (filterClass())(v.depthTex, v.info, frameState, v.slopeTex);
+        attach();
+      }
       v.phase = "live"; v.status = "live";
       tilesListen(v, true);
       v.drape?.wentLive();
       v.times.live = performance.now() - v.t0;
+      depth?.viewLive(v);
       return;
     case "live":
       // a level change or a redraw may replace the background mesh: follow it (checked every 30 frames)
@@ -549,7 +569,7 @@ function warmTiles(v) {
 function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
-  if (on && !v.onPre) { v.onPre = () => { syncTiles(v); syncTokens(v); v.drape?.sync(); }; v.tiles ??= new Map(); r.on("prerender", v.onPre); }
+  if (on && !v.onPre) { v.onPre = () => { syncTiles(v); syncTokens(v); v.drape?.sync(); v.preview?.sync(); }; v.tiles ??= new Map(); r.on("prerender", v.onPre); }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
 }
 
@@ -796,7 +816,14 @@ function refresh(why = "") {
 
 Hooks.once("init", () => {
   registerSettings();
-  registerSceneConfig(MODULE_ID, { setPreview });
+  // the Depth layer and its preview (dev/depth-paint.md, phase 1): what it needs of the live view
+  try {
+    depth = registerDepthLayer(MODULE_ID, {
+      view: () => view, refresh, background, frameState, tileFilterClass, program, warmProgram,
+      distance: () => canvas?.dimensions?.distance ?? canvas?.scene?.grid?.distance ?? 5
+    });
+  } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
+  registerSceneConfig(MODULE_ID, { setPreview, depth });
   registerTileConfig(MODULE_ID);
   try {
     rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
@@ -816,6 +843,7 @@ Hooks.once("init", () => {
         tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0 } : null,
         drape: v?.drape?.status() ?? null,
         tokens: v?.tokSt ? { tracked: v.tokSt.size, shifted: v.tokMoved ?? 0, cpuMs: v.tokCpuMs ?? 0 } : null,
+        depthView: depth?.status() ?? null,
         error: v?.error ?? "", stats: { ...stats }
       };
     },
@@ -844,6 +872,15 @@ Hooks.once("init", () => {
     },
     /** Read settings and flags again and restart on the current scene. */
     refresh: () => refresh("api"),
+    /**
+     * GM: the depth preview of this client (dev/depth-paint.md §4). `set({mode, ramp, blend, lean, step})` changes its options
+     * (mode: off / gray / ramp / contours / band), `open()` opens the Depth layer, `status()` what it shows now.
+     */
+    depthView: {
+      set: (o) => depth?.setOptions({ ...depth.options(), ...(o ?? {}) }),
+      open: (mode = null) => depth?.openLayer(mode),
+      status: () => depth?.status() ?? null
+    },
     /** GM: forget the stored alignment of the current scene and align again. */
     async realign(scene = canvas?.scene) {
       if (!game.user?.isGM || !scene) return false;

@@ -9,6 +9,7 @@
 // saved values back. The preview writes nothing.
 import { cleanFlag, autoEntryOf, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
 import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
+import { VIEW_MODES } from "./depth-view-core.mjs";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -40,12 +41,16 @@ function addSceneTab(MODULE_ID) {
  * `setPreview(scene, flag | null)` (main.mjs): the tab's unsaved values shown live on this client; null = the saved ones again
  * (the window closed or the tab was drawn again from the saved scene).
  */
-export function registerSceneConfig(MODULE_ID, { setPreview = null } = {}) {
+export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null } = {}) {
   let tabbed = false;
   try { tabbed = addSceneTab(MODULE_ID); } catch (e) { console.warn(`${MODULE_ID} | scene config tab`, e); }
   const unpreview = (scene) => { try { setPreview?.(scene, null); } catch (e) { console.warn(`${MODULE_ID} | preview`, e); } };
-  // closed without saving: the saved values again; after Save they are the same values, so nothing changes
-  Hooks.on("closeSceneConfig", (app) => unpreview(app.document));
+  // closed without saving: the saved values again; after Save they are the same values, so nothing changes. The tab's depth
+  // preview (depth-layer.mjs) lasts as long as the window.
+  Hooks.on("closeSceneConfig", (app) => {
+    unpreview(app.document);
+    try { depth?.setTab(app.document, null); } catch (e) { console.warn(`${MODULE_ID} | depth preview`, e); }
+  });
   Hooks.on("renderSceneConfig", (app, element) => {
     try {
       const root = element instanceof HTMLElement ? element : element?.[0];
@@ -62,6 +67,8 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null } = {}) {
       if (!tab && !tabbed) tab = root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]');
       if (!tab || tab.querySelector(".mmpx-scene")) return;   // a partial re-render that left our part in place
       const f = cleanFlag(scene.flags?.[MODULE_ID]), lt = cleanLight(scene.flags?.[MODULE_ID]);
+      // the depth preview and the Depth layer work on the scene on the board only
+      const onCanvas = !!canvas?.ready && canvas.scene?.id === scene.id;
       const range = (k, [min, max, step], v) => `<range-picker name="${n(k)}" min="${min}" max="${max}" step="${step}" value="${v}"></range-picker>`;
       const raw = scene.flags?.[MODULE_ID] ?? {};
       const L = (k) => esc(game.i18n.localize(`MMPX.Scene.${k}`));
@@ -108,6 +115,19 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null } = {}) {
           <p class="hint">${L("AlignHint")}</p>
         </div>
         </fieldset>
+        ${depth ? `<fieldset class="mmpx-paint">
+        <legend>${L("PaintLegend")}</legend>
+        <div class="form-group">
+          <label>${L("DepthView")}</label>
+          <div class="form-fields"><select class="mmpx-depth-view">${VIEW_MODES.map((m) => `<option value="${m}"${depth.tabMode(scene) === m ? " selected" : ""}>${esc(game.i18n.localize(`MMPX.Depth.Mode.${m}`))}</option>`).join("")}</select></div>
+          <p class="hint">${L(onCanvas ? "DepthViewHint" : "DepthViewOther")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("EditDepth")}</label>
+          <div class="form-fields"><button type="button" class="mmpx-edit-depth" ${onCanvas ? "" : "disabled"}><i class="fa-solid fa-paintbrush" inert></i> ${L("EditDepthButton")}</button></div>
+          <p class="hint">${L("EditDepthHint")}</p>
+        </div>
+        </fieldset>` : ""}
         <fieldset class="mmpx-lean">
         <legend>${L("LeanLegend")}</legend>
         <div class="form-group">
@@ -184,6 +204,24 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null } = {}) {
         catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | realign`, e); return; }
         wrap.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));
+      });
+      // depth preview (this client only, never saved: the select has no name) and the way to the Depth layer
+      const viewSel = wrap.querySelector(".mmpx-depth-view");
+      if (viewSel && !onCanvas) viewSel.disabled = true;
+      viewSel?.addEventListener("change", (ev) => {
+        ev.stopPropagation();
+        try { depth?.setTab(scene, viewSel.value); } catch (e) { console.warn(`${MODULE_ID} | depth preview`, e); }
+      });
+      wrap.querySelector(".mmpx-edit-depth")?.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        const btn = ev.currentTarget, mode = viewSel?.value ?? "off";
+        btn.disabled = true;
+        // the tab's unsaved values are saved first (dev/depth-paint.md P7): the map is edited as the GM sees it now
+        try { await app.submit(); }
+        catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | save before the Depth layer`, e); return; }
+        // (not app.rendered: the save re-renders the window, which is not "rendered" while that runs; close() waits for it)
+        try { await app.close(); } catch { /* closed */ }
+        depth?.openLayer(mode);
       });
       tab.append(wrap);
     } catch (e) { console.warn(`${MODULE_ID} | scene config`, e); }
