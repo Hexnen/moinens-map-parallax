@@ -373,6 +373,9 @@ jakby respektowały wysokość”.
 - Wył. / samo światło / ograniczony ruch / `setAttached(false)` / zmiana sceny: wszystkie pivoty wracają do 0.
 - Nowe ustawienie świata **„Tokeny podążają za paralaksą mapy”** (domyślnie wł., na żywo). API: `api.tokenShift(token|id)`
   → bieżące przesunięcie {x, y} w px sceny (dla innych modułów, które rysują coś „przy tokenie”); `api.status().tokens`.
+- **`api.tokenLean(token|id)`** (2026-11-29, dla grubych tokenów ai-gen): pochylenie kamery w miejscu narysowanego tokenu jako
+  wektor w kole jednostkowym (ekran; 0 w środku ekranu, 1 tam, gdzie pochylenie mapy jest przycięte limitem; rośnie z wejściem
+  efektu), `null`, gdy ten klient nie pokazuje tu paralaksy. Czytać w czasie renderu. Test: test-tokens „lean unit”.
 
 ### Co NIE idzie za tokenem (zostaje na gruncie)
 

@@ -97,3 +97,15 @@ export function pivotFor(d, rotation = 0, scaleX = 1, scaleY = 1) {
 
 /** A cache key of what decides where a token stands (moves, resizes, elevation, level). */
 export const footKey = (cx, cy, sw, sh, elevation, levelBottom) => `${Math.round(cx * 4)},${Math.round(cy * 4)},${sw},${sh},${elevation},${levelBottom}`;
+
+/**
+ * The camera's lean at screen point `s` as a vector in the unit disc (for other modules that draw a token's sides, e.g.
+ * ai-gen's thick tokens: the side shows on the side opposite to it): the lean at s (kz, the frame's cap) over the FULL cap
+ * (`full`, the cap at amount 1), so it grows with the fade-in / parallax ramp and reaches 1 where the lean is capped.
+ */
+export function leanUnit(s, c, kz, cap, full) {
+  if (!(kz > 0) || !(full > 0)) return { x: 0, y: 0 };
+  const L = leanAt(s, c, kz, 1, cap);
+  const x = L.x / full, y = L.y / full, m = Math.hypot(x, y);
+  return m > 1 ? { x: x / m, y: y / m } : { x, y };
+}

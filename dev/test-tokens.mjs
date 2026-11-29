@@ -1,6 +1,6 @@
 // node dev/test-tokens.mjs — tokens riding the map's parallax as rigid pieces (scripts/tokens.mjs).
 import assert from "node:assert/strict";
-import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, ELEV_MAX_UNITS, TOKEN_TAU_MS } from "../scripts/tokens.mjs";
+import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, leanUnit, ELEV_MAX_UNITS, TOKEN_TAU_MS } from "../scripts/tokens.mjs";
 import { leanAt, sourceAt, marchHeight, stepsFor } from "../scripts/core.mjs";
 import { RELIEF_SQUARES } from "../scripts/light.mjs";
 
@@ -117,6 +117,20 @@ t("foot key: changes with the move, size, elevation and level; sub-pixel jitter 
   assert.notEqual(footKey(100, 200, 200, 100, 0, 0), k);
   assert.notEqual(footKey(100, 200, 100, 100, 10, 0), k);
   assert.notEqual(footKey(100, 200, 100, 100, 0, 20), k);
+});
+
+t("lean unit (thick tokens): 0 at the centre and without parallax, outward, the full cap = 1, ramps with the frame's cap", () => {
+  const c = { x: 800, y: 450 };
+  assert.deepEqual(leanUnit(c, c, 0.09, 54, 54), { x: 0, y: 0 });
+  assert.deepEqual(leanUnit({ x: 1000, y: 450 }, c, 0, 0, 54), { x: 0, y: 0 });
+  assert.deepEqual(leanUnit({ x: 1000, y: 450 }, c, 0.09, 54, 0), { x: 0, y: 0 });
+  const a = leanUnit({ x: 1000, y: 450 }, c, 0.09, 54, 54);
+  near(a.x, (0.09 * 200) / 54); near(a.y, 0);
+  const far = leanUnit({ x: 0, y: 0 }, c, 0.09, 54, 54);
+  near(Math.hypot(far.x, far.y), 1, 1e-9);
+  assert.ok(far.x < 0 && far.y < 0);
+  const half = leanUnit({ x: 0, y: 0 }, c, 0.045, 27, 54);
+  near(Math.hypot(half.x, half.y), 0.5, 1e-9);
 });
 
 console.log(`test-tokens: ${n} ok`);
