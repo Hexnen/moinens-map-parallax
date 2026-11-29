@@ -1,0 +1,427 @@
+# Moinen's Map Parallax: podgląd i ręczne malowanie mapy głębi (projekt, 2026-11-29)
+
+Prośba właściciela: „Dodajmy też podgląd mapy głębi razem z rysowaniem mapy głębi ręcznie. To skomplikowany temat.”
+Decyzja właściciela (2026-11-29): **„Bezpośrednio na mapie”**. Podgląd i pędzel działają na mapie sceny na planszy, a nie
+w osobnym oknie czy edytorze. Panele narzędzi mogą być małymi nakładkami albo dokiem, ale pędzel maluje po samej mapie.
+
+To tylko projekt, bez kodu. Oznaczenia jak w `proposal.md`: **[K]** to fakt odczytany z kodu (podaję plik), **[W]** to
+moja interpretacja albo szacunek, **[Z]** to wartość zmierzona wcześniej (podaję dokument). Nic tu nie jest jeszcze zmierzone
+dla samego malowania.
+
+## 0. W skrócie
+
+- **Po co:** mapy z MoGe-3 / Depth Anything / Depth Pro są miejscami złe, np. wysoki budynek na ulicy wychodzi nisko,
+  kontenery wychodzą wyżej niż dachy hal, ściany leżą na poziomie podłogi (`proposal.md` §5.4 [Z]). MG ma szybko poprawić takie
+  miejsce i od razu widzieć, jak reagują paralaksa, światło, kafle i tokeny.
+- **Gdzie:** własna warstwa planszy „Głębia” w kontrolkach sceny (tylko MG). Pędzel, kształty i podgląd działają na mapie.
+  Opcje są w małym pasku-nakładce nad planszą. Do warstwy prowadzi też przycisk „Edytuj głębię na mapie” w zakładce
+  „Paralaksa”.
+- **Dane:** poprawki to **osobna warstwa edycji** w 16 bitach, nałożona na wygenerowaną głębię po czyszczeniu i przed
+  spłaszczaniem kraterów moinen-maps. Leży w pliku PNG w folderze świata, a flaga sceny trzyma tylko ścieżkę i rewizję.
+  Wygenerowany plik zostaje nietknięty. „Wypal do pliku” to osobna akcja na później.
+- **Na żywo:** pociągnięcie zmienia tylko prostokąt pod pędzlem. Na wątku głównym liczy wysokości w budżecie tekseli na
+  klatkę i wysyła je `texSubImage2D` (to istniejące `uploadRect` [K `filter.mjs`]). Mapę spadków dla światła liczy worker,
+  najwyżej ~10–15 razy na sekundę i raz na końcu pociągnięcia (wzorzec łat zniszczeń [K `drape.mjs`]). Cel: **≤ 1,5 ms
+  dodatkowo na klatkę z 6,06 ms** (165 Hz) podczas malowania i 0 ms, gdy narzędzie jest zamknięte.
+- **Gracze:** domyślnie widzą poprawki po zapisie. Zapis jest automatyczny (kilka sekund po ostatnim pociągnięciu i przy
+  zamknięciu narzędzia) albo ręczny. U graczy działa wtedy „gorąca podmiana”, czyli łata tylko zmienionych prostokątów, bez
+  wygaszania efektu. Malowanie widoczne dla graczy na żywo to opcja z fazy 4.
+- **MVP:** podgląd (szarość, rampa barw, warstwice, pas gruntu, różnica od wygenerowanej, suwak przenikania) plus pędzel
+  (podnieś/opuść, ustaw wysokość z pipetą, wyrównaj, wygładź, gumka „do wygenerowanej”), rozmiar/siła/miękkość, cofnij/ponów,
+  zapis warstwy i jej podmiana u graczy. Kształty (prostokąt/wielokąt na wysokości, czyli dachy), gradient (rampy), blokada
+  wielu MG, wersje i wypalanie przychodzą w fazie 3.
+
+## 1. Co już jest (czytane z kodu)
+
+- Głębia na GPU to **R8**, czyli 8 bitów, liniowa, bez mipmap. Wysyłana jest paskami (`stripResource`, `uploadStep`), a
+  zmiana prostokąta to `uploadRect` (WebGL2: `UNPACK_ROW_LENGTH` + `SKIP_PIXELS`, jedno `texSubImage2D`) [K `filter.mjs`].
+- Światło ma drugą teksturę **RG8 spadków** (`slopeMap`: rozmycie `blur3` σ = `slopeSigma`, różnice centralne, kompresja
+  sqrt) [K `light.mjs`]. Zasięg zmiany wysokości w spadkach to `slopeReach(σ) = 3·r + 2` teksele [K `drape-core.mjs`].
+- Worker (`depth-worker.mjs`) wykonuje zadania `load` (dekodowanie, wyrównanie, `prepareHeights`, czyli czyszczenie, spadki,
+  `blockMax`), `align` i `patch` [K]. Dekodowanie idzie przez canvas 2D (`getImageData`), więc **czyta tylko 8 bitów kanału
+  R**. PNG16 i png-rg16 z ai-gen tracą przy tym młodszy bajt, a skalowanie z wygładzaniem miesza bajty [K `depth-io.mjs`,
+  `depth-prep.mjs`].
+- `prepareHeights`: grunt (dominanta albo flaga), `flattenFloor` (dopasowana lokalna podłoga, nic poniżej gruntu),
+  `snapFloor` (pas 0,03–0,10 nad gruntem ściągany na grunt), zamknięcie szare, mediana 3×3, kwantyzacja do 8 bitów, `hMin` /
+  `hMax` [K]. Shader marszuje tylko po `[hMin, hMax]`, więc **podniesienie czegoś ponad `hMax` wymaga nowego uniformu**,
+  inaczej szczyt zostanie ucięty [K `filter.mjs` `lean()`].
+- Zniszczenia: `drape.mjs` trzyma kopię **nietkniętych** bajtów (`pristine`) i z niej liczy łaty kraterów
+  (`h = min(h, grunt)`, spadki liniowo: `slope(blur(S + D)) = slope(blur S) + slope(blur D)`). Kopia nietkniętych bajtów to
+  ta sama rola, którą musi dostać „wygenerowana + poprawki”, inaczej cofnięcie krateru przywróci stan sprzed malowania
+  [K `drape.mjs`, `drape-core.mjs`].
+- Kafle podniesione trzymają `tileH` z `raisedHeight(q, …)` w pamięci podręcznej pod kluczem prostokąta. Drape po łacie
+  czyści `e.key` [K `main.mjs`, `drape.mjs`]. Tokeny trzymają `mapH` z `footHeight(q, …)` pod kluczem `footKey`, czyli
+  pozycji, i **nie wiedzą o zmianie głębi** [K `main.mjs` `syncTokens`]. `blockMax` (pomijanie kafli na płaskim) ma
+  `updateBlocks(rect)` [K `drape-core.mjs`].
+- Zakładka „Paralaksa” ma podgląd na żywo: niezapisane wartości działają tylko u tego klienta (`setPreview`), a grunt, plik i
+  czyszczenie przeładowują głębię 350 ms po ostatniej zmianie [K `main.mjs`, `light.md`].
+- Jednostka wysokości: 1 jednostka głębi = `RELIEF_SQUARES` = 2,2 kratki. Elewacja tokenu przechodzi na wysokość przez
+  `elevHeight` [K `light.mjs`, `tokens.mjs`]. Pozwala to pokazać MG wysokość w metrach/stopach sceny, spójnie z elewacją
+  tokenów.
+- moinen-maps: edytor zniszczeń to dobry wzór pędzla. Ma kursor-pierścień (`PIXI.Graphics`, grubość linii / zoom),
+  półprzezroczystą nakładkę maski podczas pracy, `[` `]` do rozmiaru, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y tylko przy aktywnym
+  narzędziu (nasłuch `keydown` w fazie capture), Escape anuluje pociągnięcie, a zapis idzie chwilę po ostatnim pociągnięciu
+  [K `moinen-maps/scripts/destruction/editor.mjs`]. Jego dok i pasek (`workspace/registry.mjs` `registerSection`) **nie są
+  publicznym API** (brak w `api`), więc nie możemy się tam wpiąć bez zmiany w moinen-maps [K].
+- ai-gen zapisuje głębię jako `png16` / `png-rg16` / `gray8` z plikiem `_depth.json` obok i rewizją w nazwie. Ma też własny
+  minimalny zapis PNG, 16-bitowy szary i RG16 [K `moinens-ai-gen/scripts/depth/post.mjs`, `depth-index.mjs`].
+
+## 2. Co MG widzi i robi
+
+### 2.1 Wejście
+
+- **Kontrolki sceny → „Głębia (paralaksa)”** (ikona `fa-mountain-sun`, tylko MG): nowa warstwa planszy `mmpxDepth`
+  (`InteractionLayer` zarejestrowana w `CONFIG.Canvas.layers`, grupa interfejsu) z własnymi narzędziami w
+  `getSceneControlButtons`. Gdy warstwa jest aktywna, kliknięcia na mapie trafiają do niej, a tokeny i ściany się nie
+  zaznaczają. Tak samo działa każda warstwa Foundry. [W]
+- **Zakładka „Paralaksa”** dostaje sekcję „Podgląd i poprawki” z przyciskiem „Edytuj głębię na mapie”. Przycisk zamyka okno
+  (bez zapisu niezapisanych pól? patrz pytanie P7) i aktywuje warstwę. Do tego wybór „Podgląd głębi” (wył. / szarość / …) z
+  podglądem na żywo, jak reszta zakładki.
+- Jeśli scena nie ma jeszcze głębi, warstwa pokazuje komunikat „Brak mapy głębi: wygeneruj w AI Gen albo zacznij od płaskiej”.
+  „Zacznij od płaskiej” tworzy warstwę edycji nad płaską mapą (grunt = 0,1), więc MG może zbudować relief od zera ręcznie,
+  kształtami. [W, pytanie P5]
+
+### 2.2 Pasek-nakładka (zamiast osobnego okna)
+
+Cienki pasek u góry planszy (jedna bezramkowa `ApplicationV2` w `#interface`, styl jak pasek moinen-maps), widoczny tylko przy
+aktywnej warstwie:
+
+`[narzędzia] | rozmiar ◯ siła ◯ miękkość ◯ wysokość [__ m] 💧 | podgląd [tryb ▾] przenikanie ◯ | ↶ ↷ | 💾 stan`
+
+- **Narzędzia** (MVP pogrubione):
+  - **Podnieś / Opuść** (jedno narzędzie, Shift odwraca): dodaje lub odejmuje wysokość z siłą × miękki profil pędzla,
+    narastająco w czasie trzymania (jak aerograf, z krokiem co ~16 ms, niezależnie od FPS).
+  - **Ustaw wysokość**: ciągnie teksele do wysokości docelowej (siła = jak szybko). Docelową wysokość wpisuje się w polu
+    (jednostki sceny, np. „12 m”, albo „% zakresu”) albo bierze **pipetą**.
+  - **Pipeta**: klik bierze wysokość spod kursora (medianę z małego koła, a nie jeden teksel). To też przytrzymany modyfikator
+    w innych narzędziach (§2.4).
+  - **Wyrównaj**: przy pierwszym kliknięciu pociągnięcia zapamiętuje wysokość (mediana pod pędzlem) i ciągnie do niej resztę
+    pociągnięcia. To szybkie „zrób z tego płaski dach”.
+  - **Wygładź**: rozmycie Gaussa o promieniu ~¼ pędzla, mieszane z siłą. Usuwa schodki i szum modeli.
+  - **Gumka „do wygenerowanej”**: przywraca wygenerowaną głębię (po czyszczeniu) z siłą i miękkością, czyli zdejmuje poprawki.
+  - Faza 3: **Prostokąt / Wielokąt na wysokości** (dach płaski; opcje: dwuspadowy i kopertowy z kalenicą wzdłuż dłuższego
+    boku, wysokość okapu i kalenicy, miękkość krawędzi w px), **Gradient / Rampa** (dwa punkty z wysokościami, pas o
+    szerokości pędzla, liniowo albo z wygładzeniem; schody, rampy, skarpy), **Zaznacz po kolorze mapy** (różdżka po
+    obrazie mapy, ograniczona do pędzla: obrys dachu z kolorów, a potem „ustaw wysokość” w zaznaczeniu).
+- **Rozmiar** w kratkach (0,1–20, `[` `]`), **siła** 0–1 (Shift+`[` `]`), **miękkość** 0–1 (twardy dysk do Gaussa).
+  Wartości są per klient, jak `destrBrush` w moinen-maps.
+- **Wysokość** pokazywana podwójnie: w jednostkach sceny (`(h − grunt) × 2,2 kratki × distance`, ta sama skala co elewacja
+  tokenów) i jako % zakresu głębi. Pod kursorem stale widać tooltip „tu: 7,4 m (wygenerowane 2,1 m)”.
+- **Podgląd** (§4): tryb i suwak przenikania. Skrót przełącza „mapa ↔ ostatni tryb”.
+- **↶ ↷** cofnij / ponów (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y tylko przy aktywnej warstwie). **💾** zapisz teraz. **Stan**:
+  „zapisane”, „niezapisane (gracze widzą starą wersję)”, „zapisywanie…”.
+- Menu „⋯”: „Wyczyść wszystkie poprawki tej mapy” (z potwierdzeniem; w historii wersji da się cofnąć), „Wersje…” (faza 3),
+  „Wypal do pliku głębi…” (faza 3), „Pokaż graczom na żywo” (faza 4).
+
+### 2.3 Kursor i pędzel na mapie odchylonej przez paralaksę
+
+To najtrudniejsza część UX. Przy włączonej paralaksie wysoki dach jest narysowany przesunięty względem miejsca, w którym
+leży na płaskiej mapie, a pędzel musi trafić w dach, który MG widzi.
+
+- **Trafienie:** przy wciśnięciu pędzla liczę na CPU, jaką powierzchnię pokazuje piksel pod kursorem. Robi to ten sam
+  ray-march co shader (`marchHeight` w `core.mjs` jest czysty [K]), po bajtach `q` i z uniformami tej klatki. Wynik to
+  przesunięcie `d` do płaskiej pozycji. [W]
+- **Kotwica pociągnięcia:** `d` z chwili wciśnięcia zostaje stałe przez całe pociągnięcie. Bez tego podnoszony dach
+  „uciekałby” spod pędzla (wyższy = mocniej odchylony), a pędzel goniłby go w pętli. Po puszczeniu następne pociągnięcie
+  bierze świeże `d`. [W]
+- **Kursor:** pierścień rysowany tam, gdzie MG patrzy (ekran), oraz cienki „odcisk” w miejscu, które naprawdę jest malowane
+  (płaska mapa), gdy oba się różnią o więcej niż 2 px.
+- **„Płaska mapa na czas pracy”** (przełącznik + przytrzymany klawisz): odchylenie płynnie idzie do 0 (istniejąca rampa
+  `rampParallax` [K], bez przeładowania), światło zostaje. Wtedy pędzel trafia dokładnie i wynik widać światłem i
+  podglądem. Puszczenie przywraca odchylenie, więc MG od razu widzi efekt w paralaksie. Domyślnie **wyłączone** (właściciel
+  chce widzieć reakcję na żywo); pytanie P2.
+- Kamera nie rusza się sama, więc gdy MG nie przesuwa widoku, obraz przy malowaniu jest stabilny poza tym, co właśnie
+  zmienia.
+
+### 2.4 Klawisze (propozycja; wszystkie jako `game.keybindings`, do zmiany przez użytkownika)
+
+Zasada właściciela: żadnych konfliktów z rdzeniem Foundry ani między modułami (przeszłe kłopoty: Spacja / pauza). Dlatego:
+bez cyfr (pasek makr 1–0), bez WASD i strzałek (przesuwanie), bez Spacji, Tab, Delete, Escape poza anulowaniem własnego
+pociągnięcia, bez Alt (podświetlanie obiektów). Klawisze działają **tylko przy aktywnej warstwie i kursorze nad planszą**,
+poza polami tekstowymi.
+
+| klawisz | działanie |
+|---|---|
+| `[` / `]` | rozmiar pędzla (jak w moinen-maps) |
+| Shift + `[` / `]` | siła |
+| Shift (trzymany) | odwrotność narzędzia: opuść zamiast podnieś |
+| `I` (trzymany) + klik | pipeta w dowolnym narzędziu |
+| `F` (trzymany) | płaska mapa na czas trzymania |
+| `V` | podgląd: mapa ↔ ostatni tryb |
+| Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y | cofnij / ponów (capture, tylko na warstwie; poza nią działa cofanie Foundry) |
+| Escape | przerwij bieżące pociągnięcie (zostaje cofnięte) |
+
+Przy budowie test sprawdzi `game.keybindings.actions` pod kątem tych samych klawiszy w rdzeniu i w aktywnych modułach świata
+(lekcja Tactics/Spacja). [W]
+
+## 3. Model danych
+
+### 3.1 Kolejność składania (jedna „wieża” głębi)
+
+```
+plik wygenerowany ──dekod, wyrównanie──► prepareHeights (grunt, czyszczenie)   = G  (wygenerowana, po czyszczeniu)
+                                          + warstwa edycji E                     = B  (baza: to, co MG namalował)
+                                          + kratery moinen-maps (min z gruntem)  = Q  (to, co idzie na GPU)
+                                          → spadki (światło) z B∘kratery
+```
+
+- Edycje są **po czyszczeniu**. MG poprawia to, co widzi. Czyszczenie nie zjada namalowanych niskich rzeczy (`snapFloor`
+  ściągnąłby krawężnik 0,03–0,10 nad gruntem, a `flattenFloor` dno dołu). [K/W]
+- Kratery są **po edycjach**. Zawalony budynek, który MG wcześniej podniósł, i tak spada do gruntu, a cofnięcie krateru
+  przywraca wysokość z edycją. Wymaga to małej zmiany w `drape.mjs`: zamiast własnej kopii `pristine` drape czyta bazę B z
+  „wieży” (nowy `depth-stack.mjs`). Po edycji w prostokącie, w którym są dziury, wieża przelicza w nim łatę dziur. Kontrakt
+  `depthLink v1` z moinen-maps **nie zmienia się** (czytamy tylko maskę). [W]
+- Spłaszczenie gruntu (grunt z flagi lub dominanty) nadal ustala `uGround`. Edycje nie zmieniają gruntu. Zmiana gruntu w
+  zakładce przelicza G, a edycje jadą razem z nim (§3.2).
+
+### 3.2 Warstwa edycji E
+
+- **Siatka:** w przestrzeni mapy (po wyrównaniu), w **rozmiarze kanonicznym** = `depthSize(mapW, mapH, "full")`, czyli 1/2
+  boku, max 4096 [K `core.mjs`]. Klient z jakością „lekka” zmniejsza E w workerze (pudełkowo) do swojego rozmiaru. Edycje
+  nie zależą więc od jakości klienta ani od pliku wygenerowanego: nowy przebieg modelu albo nowe wyrównanie nie przesuwają
+  ich po mapie. [W]
+- **Na teksel jedna z dwóch postaci** (jedna wartość 16-bitowa + waga 8-bitowa):
+  - **przesunięcie** (`W = 0`): `B = G + D`, gdzie D to liczba ze znakiem w jednostkach głębi z krokiem 1/16384. Robią je
+    podnieś/opuść i wygładź na nietkniętym terenie.
+  - **wysokość docelowa** (`W > 0`): `B = lerp(G, T, W/255)`, gdzie T to wysokość **nad gruntem**, więc po zmianie gruntu dach
+    zostaje dachem. Robią je ustaw wysokość, wyrównaj, kształty i gradient. Miękka krawędź to ułamkowe W.
+  - Podnieś/opuść na tekselu „docelowym” zmienia T. Gumka zmniejsza W (albo |D|) do 0.
+  - Dlaczego nie samo przesunięcie: po ponownym wygenerowaniu mapy „dach na 12 m” zapisany jako różnica dałby śmieci. Dach
+    zapisany jako cel zostaje poprawny. Dlaczego nie sam cel: „podnieś trochę tę skarpę” musi iść za kształtem z modelu.
+- **Rzadko:** E żyje w kafelkach 64×64 tworzonych przy pierwszym dotknięciu. Zwykle poprawia się kilka procent mapy, więc
+  pamięć, cofanie i zapis rosną z namalowanym obszarem, a nie z mapą.
+- **Precyzja:** E i B w 16 bitach (Uint16 / Int16), bo wielokrotne wygładzanie i małe kroki pędzla w 8 bitach dawałyby tarasy.
+  Na GPU **zostaje R8**: krok 1/255 wysokości to przy limicie 6 % ekranu ~0,25 px odchylenia w 1080p, czyli niewidoczny [W].
+  Spadki dla światła liczymy z 16-bitowego B, więc ani światło, ani rampy nie pokazują schodków (8-bitowe spadki z tarasów
+  byłyby widoczne w świetle). [W]
+- Opcjonalnie (faza 4): czytać `png16` / `png-rg16` z ai-gen w pełnych 16 bitach (własne dekodowanie zamiast canvas 2D), żeby
+  także G nie miało tarasów na długich rampach z modelu.
+
+### 3.3 Plik, flaga, wersje
+
+- **Plik warstwy:** `worlds/<świat>/moinens-map-parallax/edits/<sceneId>-<mapKey>.<rev>.png`, PNG RGBA8 w rozmiarze
+  kanonicznym: R = starszy, G = młodszy bajt wartości (D z przesunięciem 32768 albo T), B = W, A = 255 zawsze (żadnego
+  premnożenia; dekodowanie 1:1 przez `createImageBitmap` z `premultiplyAlpha: "none"` bez skalowania, więc bajty są
+  dokładne). Pusta mapa kompresuje się do kilku–kilkudziesięciu kB. Zapis koduje worker (PNG writer jak w ai-gen `post.mjs`),
+  a wysyła `FilePicker.implementation.upload(…, { notify: false })`. PNG jest na liście dozwolonych rozszerzeń; własny `.bin`
+  mógłby nie być. [W, do sprawdzenia przy budowie]
+- **Flaga sceny** (per mapa, jak wpisy `auto` [K `core.mjs` `mapKey`], bo poziomy i podmienione tła mają osobne mapy):
+  `flags.moinens-map-parallax.edits.<mapKey> = { path, rev, w, h, v: 1, gen: { path, rev }, by, at, history: [ {path, rev, at, by} ×≤5 ] }`.
+  `gen` zapamiętuje, nad którą wygenerowaną głębią malowano. Gdy jest inna, MG dostaje pasek „Mapa głębi została
+  wygenerowana na nowo; poprawki docelowe pasują, przesunięcia mogą nie pasować” z opcjami „Zostaw” / „Usuń przesunięcia” /
+  „Usuń wszystko”.
+- **Wersje:** każdy zapis to nowy plik z nową rewizją, więc gracze nigdy nie czytają pliku w połowie zapisu, a pamięć
+  podręczna przeglądarki nie podaje starego. Flaga trzyma 5 ostatnich, starsze pliki MG usuwa przy zapisie (tylko nasz
+  folder). „Wersje…” pozwala wrócić do jednej z nich. [W]
+- **Wypalenie (faza 3):** B zapisany jako 16-bitowy PNG obok mapy (`<mapa>.mmpx-<rev>_depth.png` + mały sidecar), wpisany
+  jako `depth` sceny. Ponieważ B jest już po czyszczeniu, wypalenie ustawia `clean = false` i dokładny `ground`; inaczej
+  czyszczenie przeszłoby po nim drugi raz i zjadło niskie poprawki. Warstwa edycji zaczyna się wtedy od zera. [W]
+
+### 3.4 Cofanie / ponawianie
+
+- Na pociągnięcie: kopie kafelków E (64×64) sprzed zmiany, kopiowane przy pierwszym dotknięciu w tym pociągnięciu
+  (copy-on-write). Cofnięcie przywraca kafelki i przelicza ich prostokąt jak zwykłe pociągnięcie.
+- Limit 100 kroków albo 64 MB (wcześniejszy z nich). Historia żyje w pamięci, per klient MG, i znika po przeładowaniu
+  strony; wersje plików z §3.3 są „cofaniem” między sesjami. Escape w trakcie = cofnij bieżące.
+- Ctrl+Z działa tylko przy aktywnej warstwie (jak w moinen-maps), więc nie koliduje z cofaniem Foundry.
+
+### 3.5 Kto widzi co i kiedy
+
+| kto | podgląd głębi | malowanie | poprawki |
+|---|---|---|---|
+| MG malujący | tak (per klient) | tak | od razu, każda klatka |
+| inny MG | tak, własny | nie, gdy ktoś trzyma blokadę (faza 3; MVP: ostrzeżenie) | po zapisie |
+| gracze | nie | nie | po zapisie (gorąca podmiana); faza 4: na żywo |
+
+- **Zapis:** automatyczny 5 s po ostatnim pociągnięciu, przy zamknięciu warstwy, przy zmianie sceny i ręcznie (💾).
+  Przełącznik „Zapisuj automatycznie” wyłączony = MG maluje „po cichu” i publikuje ręcznie (pytanie P3).
+- **Gorąca podmiana u graczy** (i u innych MG): `updateScene` z nową rewizją `edits` **nie** robi dziś `refresh()` (to
+  zgasiłoby efekt i włączyło go z wygaszeniem). Zamiast tego worker dostaje zadanie `reedit`: wczytuje nowy plik E, składa B,
+  porównuje z obecnym `q` / `g` i zwraca listę zmienionych prostokątów (scalanych do ≤ 16). Wątek główny wysyła je przez
+  `uploadRect` w paskach ≤ 256 kB na klatkę z zapasem. Gracz potrzebuje do tego G w workerze; worker trzyma G (Uint16) po
+  wczytaniu sceny, tylko gdy scena ma flagę `edits` (pamięć: 2160×3840 → 16,6 MB). [W]
+- **Wielu MG (faza 3):** miękka blokada w fladze `editLock = { user, at }`, odświeżana co 30 s. Drugi MG widzi „Maluje:
+  <nazwa>” i może tylko oglądać, chyba że kliknie „Przejmij” (z potwierdzeniem; tamten dostaje komunikat i zapisuje swoje).
+  W MVP jest tylko ostrzeżenie przy wejściu, gdy flaga `edits` zmieniła się w ostatnich 60 s od innego użytkownika.
+- **Na żywo dla graczy (faza 4):** gniazdo modułu (`"socket": true`) rozsyła pociągnięcia jako operacje (narzędzie,
+  parametry, punkty w współrzędnych sceny, ~100 B na 50 ms). Klienci odtwarzają je deterministycznie na swoim G, a zapis
+  pliku i tak je potem zatwierdza. Koszt u gracza jest taki sam jak u MG (§5).
+
+## 4. Podgląd głębi (bezpośrednio na mapie)
+
+### 4.1 Tryby
+
+| tryb | co pokazuje | po co |
+|---|---|---|
+| **Szarość** | grunt czarny, `hMax` biały (rozciągnięte do zakresu mapy) | ogólny obraz |
+| **Rampa barw** | perceptualna (np. „turbo” albo „viridis”, do wyboru), grunt w kolorze tła rampy | małe różnice wysokości, kolejność dachów |
+| **Warstwice** | linie co N m (jednostki sceny), co piąta grubsza; nad mapą lub nad szarością | czy dachy są płaskie, czy rampa jest równa |
+| **Pas gruntu** | teksele równe gruntowi na zielono, poniżej na niebiesko, w pasie `snapFloor` (0,03–0,10) na żółto | skutek poziomu gruntu i czyszczenia; suwak gruntu w zakładce zmienia to na żywo |
+| **Różnica** | czerwony = MG podniósł, niebieski = opuścił, intensywność = ile; obrys kafelków E | gdzie są poprawki, co zdejmie gumka |
+| **Czyszczenie** | różnica „przed czyszczeniem − po” (faza 3; worker oddaje surowe wysokości tylko na żądanie) | czy czyszczenie czegoś nie zjada |
+| **Cieniowanie** | szary relief z mapy spadków (światło z ustalonego kierunku, bez kursora) | widać kształt dachów bez koloru mapy |
+
+- **Przenikanie** 0–100 %: mieszanie z mapą. 100 % = sama głębia zamiast mapy, 30–50 % = głębia nad mapą (domyślnie 60 %).
+- **Kursor-sonda:** pod kursorem wysokość tekstem (§2.2), a w trybach barwnych mały pasek legendy w rogu (grunt … `hMax` w m).
+
+### 4.2 Jak to jest rysowane
+
+- **Osobny przebieg**, a nie nowy wariant głównego programu. Kolejny wariant `fragmentSource` to nowe linkowanie i nowe
+  ryzyko w gorącej ścieżce; podgląd jest rzadki i tylko u MG. [W]
+- Mesh nakładki = prostokąt mapy (`mapRect` [K]) z małym własnym shaderem: czyta `uDepth` (ta sama tekstura R8, bez kopii),
+  przy cieniowaniu `uSlope`, a dla trybu różnicy małą teksturę E w R8. Tę ostatnią tworzymy tylko przy tym trybie: rzadkie
+  kafelki, upload prostokątami. Warstwice: `fract(h / krok)` z `fwidth`, więc linie mają stałą grubość w px przy każdym
+  zoomie.
+- **Gdzie wisi:** nad tłem i kaflami podłogi, pod tokenami. Domyślnie płasko (w przestrzeni mapy, bez odchylenia), bo
+  podgląd ma pokazać dokładnie teksele, w które trafia pędzel. Gdy paralaksa jest włączona, nakładka **dostaje filtr kafla
+  w trybie pojemnika** (jak warstwa zniszczeń w `drape.mjs` [K]) i odchyla się razem z mapą, więc kolory leżą na dachach.
+  Przełącznik „Podgląd płasko / z paralaksą”; domyślnie z paralaksą, gdy paralaksa jest włączona. [W]
+- Koszt: jeden odczyt tekstury i kilka działań na piksel mapy na ekranie, plus (z paralaksą) jeden przebieg filtra kafla,
+  który zmierzył się jako ~0,15 ms przy 1600×900 dla warstwy zniszczeń [Z `destruction.md`]. Szacunek ≤ 0,3 ms przy 1440p.
+  Podgląd wyłączony = mesh usunięty, 0 ms. [W]
+- Podgląd jest **per klient i niezapisywany**, jak reszta zakładki. W zakładce działa także bez warstwy (na przykład podczas
+  przesuwania suwaka gruntu).
+
+## 5. Jak malowanie aktualizuje GPU tanio
+
+### 5.1 Przepływ jednej klatki podczas pociągnięcia
+
+1. **pointermove** (wątek główny): punkty pociągnięcia → teksele (scena → `mapRect` → kanoniczna siatka × skala klienta),
+   kotwica z §2.3. Punkty są gęstsze co ~¼ promienia (jak w moinen-maps). Nic tu nie jest liczone.
+2. **prerender** (ten sam hak co kafle i tokeny [K `main.mjs` `onPre`]): stempluje zaległe „dabsy” do E i B **w budżecie
+   tekseli na klatkę** (start 250 000 tekseli ≈ promień ~280 tekseli; [W] ~0,6–1 ms JS, do zmierzenia w fazie 0). Co nie
+   zmieści się, przechodzi na następną klatkę. Brudny prostokąt rośnie.
+3. Z B (16 bit) → `q` (8 bit) tylko w brudnym prostokącie, kratery (min z gruntem) w nim, `uploadRect(q)` jednym
+   `texSubImage2D`. Pędzel 1 kratki przy głębi 1/2 i kratce 100 px to ~50×50 tekseli = 2,5 kB, czyli pomijalne.
+4. `hMin` / `hMax`: histogram 256 przedziałów `q` utrzymywany przyrostowo (odejmij stare bajty prostokąta, dodaj nowe).
+   Zmiana zakresu = 2 uniformy w filtrze tła i we wszystkich filtrach kafli i drape. **Bez tego podniesienie ponad
+   dotychczasowy szczyt byłoby ucięte w shaderze.** Zakres rośnie od razu, a kurczy się dopiero na końcu pociągnięcia (bez
+   migotania liczby kroków).
+5. `updateBlocks(rect)` [K]. Kafle przecinające prostokąt: `e.key = ""` (podniesione przeliczą `tileH`). Tokeny przecinające
+   prostokąt: wyzerować klucz `footKey`, czyli nowa zmienna `depthRev` w kluczu. To potrzebna drobna zmiana w `syncTokens`,
+   bo dziś token stojący w miejscu nie zauważy zmiany pod sobą [K]. Token zmienia wysokość z wygładzeniem `easeHeight`
+   (70 ms [K]), więc nie skacze.
+6. **Spadki (tylko gdy światło jest włączone):** brudny prostokąt + `slopeReach` jedzie do workera jako zadanie `slope` z
+   wyciętym B (Uint16 → float w workerze, `blur3`, różnice centralne, `encodeSlope`). Najwyżej **1 zadanie w locie**;
+   następne zbiera się do sumy prostokątów, więc wychodzi ~10–15 Hz przy ciągłym malowaniu, a ostatnie na koniec
+   pociągnięcia. Wynik → `writeRect` + `uploadRect(g)`. Światło spóźnia się więc o 1–3 klatki za wysokością; przy 165 Hz to
+   oka nie razi [W]. Jeśli jednak razi, w trakcie pociągnięcia można liczyć przybliżone spadki od razu na wątku głównym
+   (różnice centralne bez rozmycia, tylko pod pędzlem), a dokładne z workera je nadpiszą.
+7. Duże operacje (wielokąt 1000×1000 tekseli, wygładzenie dużym pędzlem, „wyczyść wszystko”, cofnięcie dużego kroku) idą w
+   całości do workera. Wynik wraca prostokątem, a upload idzie paskami ≤ 256 kB na klatkę (wzorzec `uploadStep` [K]).
+
+### 5.2 Kto trzyma dane (u MG podczas malowania)
+
+- Wątek główny: E (rzadkie kafelki), B (Uint16, pełne), `q` (już jest, `base.resource.data`), `g` (już jest). G trzyma
+  worker; wątek główny potrzebuje go tylko w prostokącie pędzla i dostaje go w kafelkach na żądanie przy pierwszym dotknięciu
+  obszaru. Inaczej trzeba by trzymać dwie pełne kopie po 16–33 MB. [W]
+- Wejście w warstwę: worker oddaje B (Uint16) raz, w tle (~16,6 MB przy 2160×3840, transfer bez kopii). Do tego czasu pasek
+  pokazuje „przygotowuję…” i pędzel czeka (dziesiątki do kilkuset ms [W]).
+- `SharedArrayBuffer` nie wchodzi w grę: Foundry nie jest cross-origin isolated. Stąd transfery prostokątów, jak przy łatach
+  zniszczeń. [W]
+
+### 5.3 Budżet 6,06 ms na klatkę (165 Hz)
+
+Dziś cała klatka na ZZ-ultra i The Warehouse to ~2,4 ms med / ~4 ms p95 z paralaksą, światłem i drape [Z `destruction.md`];
+paralaksa + światło ≤ 0,45 ms p95 [Z `light.md`]. Malowanie dokłada:
+
+| pozycja | cel | uwagi |
+|---|---|---|
+| stemplowanie dabsów (JS) | ≤ 1,0 ms | budżet tekseli na klatkę, reszta w następnej |
+| B → q, kratery, histogram, bloki | ≤ 0,2 ms | tylko brudny prostokąt |
+| `texSubImage2D` q (+ g) | ≤ 0,2 ms | ≤ 256 kB na klatkę |
+| kafle, tokeny (klucze) | ≤ 0,05 ms | tylko przecinające |
+| kursor + pasek | ≤ 0,05 ms | `Graphics`, przerysowany tylko przy ruchu |
+| podgląd (GPU) | ≤ 0,3 ms | tylko gdy włączony |
+| **razem** | **≤ 1,5–1,8 ms** | ~25–30 % budżetu, poza tym, co już jest |
+
+- Spadki, kodowanie PNG, gorąca podmiana i duże operacje są w workerze, więc 0 ms na wątku głównym poza wpisem i
+  uploadem.
+- Strażnik: jeśli poprzednia klatka przekroczyła 6 ms, budżet tekseli spada o połowę (min 30 000) i odbija o 25 % na klatkę
+  z zapasem (jak `ROOM_MS` przy uploadzie [K]). Malowanie zwalnia, ale nie zacina.
+- Narzędzie zamknięte: 0 ms. Moduł nie ładuje kodu malowania (`import()` dopiero przy aktywacji warstwy, jak `drape.mjs`).
+  Gracze bez flagi `edits` nie płacą nic. Gracze z flagą płacą jednorazowo przy wczytaniu sceny: złożenie E w workerze,
+  przed uploadem, zero kosztu na klatkę.
+
+## 6. Współpraca z resztą
+
+- **Paralaksa tła:** czyta tę samą teksturę, więc zmienia się od pierwszej klatki po `uploadRect`. Jedyny nowy obowiązek to
+  `uHMin` / `uHMax` (§5.1 p. 4).
+- **Światło:** po zadaniu `slope` (§5.1 p. 6). Bez światła worker nie dostaje zadań spadków.
+- **Kafle:** zwykłe (przyklejone do mapy) od razu, bo czytają `uDepth`. Podniesione: nowy `tileH` po wyzerowaniu klucza.
+  Pomijanie „na płaskim” (`flatUnder`): `updateBlocks`. Kafel nad świeżo podniesionym terenem dostaje filtr w następnym
+  `syncTiles`.
+- **Tokeny:** nowa wysokość pod stopą przez `depthRev` w kluczu (§5.1 p. 5), wygładzona `easeHeight`. Token, który stoi na
+  budynku podniesionym przez MG, „wjeżdża” na dach w ~70 ms.
+- **Zniszczenia moinen-maps:** wieża z §3.1. Krater na budynku, który MG podniósł, spłaszcza się do gruntu; jego cofnięcie
+  przywraca wysokość MG. Malowanie w miejscu z kraterem zmienia B, ale `q` dalej pokazuje dziurę; podgląd „Różnica” pokazuje
+  wtedy edycję przyciemnioną z napisem „pod kraterem”. `drape.mjs` traci własną kopię `pristine` na rzecz wieży.
+  `depthLink v1` bez zmian.
+- **Podgląd zakładki** (`setPreview`): zmiana gruntu, czyszczenia lub pliku przelicza G w workerze, a E nakłada się na nowo
+  (bez utraty edycji i historii cofania). Gdy MG maluje, a w zakładce zmienia się plik głębi, pojawia się ostrzeżenie z §3.3.
+- **Poziomy (v14 levels) / podmienione tło:** E jest per mapa (`mapKey`); zmiana poziomu = inna warstwa, a historia cofania
+  jest osobna per mapa.
+- **ai-gen:** bez zmian w MVP. Faza 4: przycisk „Wygeneruj ten obszar ponownie” (wycinek mapy → model → wstawiony do G w
+  zaznaczeniu, wyrównany na krawędziach) przez publiczne API ai-gen, jeśli je wystawi. To osobna zmiana w ai-gen, za zgodą.
+- **moinen-maps dok:** opcjonalnie w fazie 4, sekcja „Głębia” w jego pasku, jeśli moinen-maps wystawi `registerSection` w
+  `api` (zmiana w moinen-maps, za zgodą; pytanie P6). Do tego czasu mamy własny pasek w tym samym stylu.
+
+## 7. Fazy
+
+Szacunki pracy agenta [W], z testami Node dla czystych części (jak `dev/test-*.mjs`) i weryfikacją na żywo na lane (zasada
+właściciela: najwyżej 2 instancje Foundry naraz).
+
+| faza | zakres | wysiłek |
+|---|---|---|
+| **0. Pomiary** | koszt JS stempla (promienie 0,5–20 kratek), `uploadRect` 1 kB–1 MB, zadanie `slope` dla prostokątów, zapis/odczyt PNG RGBA w Foundry (`upload`, `notify:false`, cache przeglądarki), dokładność bajtów po `createImageBitmap` | 0,5 dnia |
+| **1. Podgląd (MVP-a)** | warstwa „Głębia” z samym podglądem: szarość, rampa, warstwice, pas gruntu, przenikanie, sonda pod kursorem, płasko / z paralaksą; wybór w zakładce z podglądem na żywo | 1,5–2 dni |
+| **2. Malowanie (MVP-b)** | `depth-stack.mjs` (G/E/B/Q, rzadkie kafelki, 16 bit), pędzel: podnieś/opuść, ustaw wysokość + pipeta, wyrównaj, wygładź, gumka; rozmiar/siła/miękkość; kotwica pociągnięcia + „płaska mapa”; cofnij/ponów; zapis E (plik + flaga + autozapis); gorąca podmiana u graczy; `hMin`/`hMax`, spadki w workerze, kafle/tokeny/drape (wieża zamiast `pristine`); tryb podglądu „Różnica”; klawisze z testem konfliktów | 5–7 dni |
+| **3. Kształty i porządek** | prostokąt / wielokąt na wysokości (płaski, dwuspadowy, kopertowy), gradient/rampa, blokada wielu MG, wersje (lista, powrót), „Wyczyść wszystko”, ostrzeżenie o nowej generacji, wypalenie do pliku, tryby „Czyszczenie” i „Cieniowanie” | 3–4 dni |
+| **4. Dodatki** | malowanie na żywo dla graczy (socket), różdżka po kolorze mapy, 16-bitowy odczyt G z ai-gen, „wygeneruj obszar ponownie” (ai-gen), sekcja w doku moinen-maps | 4–6 dni, każda pozycja osobno |
+
+MVP = fazy 0–2 (~7–10 dni pracy agenta). Już po fazie 1 MG widzi, gdzie mapa jest zła, i może to ocenić z właścicielem,
+zanim powstanie pędzel.
+
+## 8. Ryzyka
+
+1. **Pędzel na odchylonej mapie** (§2.3): kotwica może dawać zaskoczenia przy długich pociągnięciach przez krawędzie
+   budynków (początek na dachu, koniec na ulicy). Plan awaryjny: przy dużej różnicy wysokości pod kursorem kotwica się
+   odświeża, albo domyślna „płaska mapa” (P2).
+2. **Pamięć na dużych mapach:** B (Uint16) 16,6 MB + G w workerze 16,6 MB + kafelki cofania ≤ 64 MB, tylko u MG malującego.
+   Gracze z edycjami trzymają G w workerze (16,6 MB). Słabsze PC: tryb „lekka” dzieli wszystko na 4.
+3. **Opóźnienie światła** (spadki z workera) może być widoczne przy bardzo szybkim pędzlu (§5.1 p. 6 ma plan B).
+4. **Rosnące `hMax`** = więcej kroków ray-marchu w całym kadrze; mapa z jedną namalowaną wieżą płaci za cały zakres. Koszt
+   filtra był 0,14–0,51 ms [Z `phase1.md`], więc zapas jest, ale trzeba to zmierzyć z wysokim `hMax`.
+5. **Pliki w świecie:** autozapis tworzy pliki; limit 5 wersji ich nie mnoży. Uprawnienia: zapis tylko MG (ma `FILES_UPLOAD`).
+   Zablokowane lub zdalne źródła plików (S3) mogą zachowywać się inaczej, co trzeba sprawdzić.
+6. **Gorąca podmiana a jednoczesne kratery:** zmiana E i dziury w tym samym prostokącie w tej samej chwili. Wieża musi być
+   jedynym miejscem, które pisze `q` / `g`; drape i edytor wołają wieżę, nigdy wprost `writeRect` (dziś drape pisze sam [K]).
+7. **Dekodowanie PNG E bez zniekształceń:** alfa 255 i brak skalowania są konieczne; inne przeglądarki lub zarządzanie barwą
+   mogą ruszać bajty. Faza 0 to sprawdza; awaryjnie własny inflate w workerze, jak `decodePng` w ai-gen.
+8. **Klawisze:** `I`, `F`, `V` mogą być zajęte przez inne moduły świata. Test konfliktów przy starcie warstwy i zmiana w
+   ustawieniach skrótów.
+9. **Czyszczenie przed edycją:** jeśli właściciel woli edycje przed czyszczeniem (P4), niskie poprawki będą zjadane, a zmiana
+   gruntu przesunie je inaczej.
+
+## 9. Pytania do właściciela
+
+- **P1. Gracze widzą poprawki:** po zapisie (autozapis 5 s po pociągnięciu; **rekomenduję**) czy na żywo od pierwszego dnia
+  (faza 4 przesunięta wcześniej, więcej pracy)?
+- **P2. Pędzel na odchylonej mapie:** paralaksa zostaje podczas malowania z kotwicą pociągnięcia i klawiszem `F` do chwilowego
+  spłaszczenia (**rekomenduję**) czy mapa automatycznie płaska, dopóki warstwa jest aktywna?
+- **P3. Malowanie „po cichu”:** potrzebny przełącznik „Zapisuj automatycznie” (wyłączony = gracze widzą dopiero po 💾)?
+  **Rekomenduję tak**, domyślnie włączony.
+- **P4. Kolejność:** poprawki po czyszczeniu (**rekomenduję**: MG poprawia to, co widzi) czy przed?
+- **P5. Głębia od zera:** czy warstwa ma działać na scenie bez wygenerowanej głębi (płaski start + kształty)? **Rekomenduję
+  tak**, to mały koszt.
+- **P6. Dom narzędzia:** własna warstwa w kontrolkach sceny z własnym paskiem (**rekomenduję na MVP**), a później opcjonalnie
+  sekcja w doku moinen-maps (wymaga publicznego `registerSection` w moinen-maps)?
+- **P7. Zakładka → warstwa:** przycisk „Edytuj głębię na mapie” ma zapisać niezapisane pola zakładki, czy je porzucić?
+  **Rekomenduję zapisać** (jak „Zapisz zmiany”), żeby malowanie szło na tym, co MG widzi.
+- **P8. Jednostki wysokości:** pokazywać w jednostkach sceny (m/ft, ta sama skala co elewacja tokenów: 1 jednostka głębi =
+  2,2 kratki) i w %? Czy ta skala pasuje do Twoich map (budynek 4 piętra ≈ ile kratek)?
+- **P9. Doły:** czy pędzel może schodzić **poniżej gruntu** (kanały, piwnice, kratery)? Shader to obsługuje, ale czyszczenie
+  dziś nie robi dołów („no pits in phase 1” [K `depth-prep.mjs`]). **Rekomenduję tak**, z ograniczeniem do −0,3.
+- **P10. Wersje:** 5 ostatnich zapisów na mapę wystarczy?
+- **P11. Wypalanie:** potrzebne w ogóle, czy warstwa edycji na zawsze wystarczy? (Wypalenie przydaje się, gdy ta sama mapa
+  idzie na wiele scen.)
