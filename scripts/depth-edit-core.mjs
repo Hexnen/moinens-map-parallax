@@ -48,7 +48,17 @@ export const AUTOSAVE_MS = 5000;
 export const DIFF_SPAN = 0.25;
 /** Brush tools of the Depth layer ("pick" = the eyedropper; "inspect" = preview only). */
 export const BRUSHES = Object.freeze(["raise", "set", "level", "smooth", "erase"]);
-export const TOOLS = Object.freeze(["inspect", ...BRUSHES, "pick"]);
+/** Phase 3 shape tools (depth-shape-core.mjs): footprints at a height, a ramp between two points, a stamp. */
+export const SHAPES = Object.freeze(["rect", "poly", "ramp", "stamp"]);
+export const TOOLS = Object.freeze(["inspect", ...BRUSHES, ...SHAPES, "pick"]);
+export const ROOFS = Object.freeze(["flat", "gable", "hip"]);
+export const CURVES = Object.freeze(["linear", "smooth", "steps"]);
+/** Roof rise above the eave and a stamp's white above its base (depth units). */
+export const RISE_RANGE = Object.freeze([0, 1]);
+/** Soft edge of a footprint, grid squares. */
+export const EDGE_RANGE = Object.freeze([0, 5]);
+export const BUILTIN_STAMPS = Object.freeze(["dome", "cone", "pyramid"]);
+export const BUILTIN = "builtin:";
 export const SIZE_RANGE = Object.freeze([0.1, 20]);
 export const TARGET_RANGE = Object.freeze([-PIT_MAX, 1]);
 
@@ -493,7 +503,15 @@ export function cleanBrush(raw) {
     soft: Math.round(num(o.soft, 0, 1, 0.5) * 100) / 100,
     target: num(o.target, TARGET_RANGE[0], TARGET_RANGE[1], 0.2),
     autosave: o.autosave !== false,
-    flat: o.flat === true
+    flat: o.flat === true,
+    // phase 3: the shapes' roof, the ridge / stamp rise (depth units), the footprint's soft edge (squares), the ramp's profile,
+    // the stamp (a data path or builtin:<name>) and its turn (degrees)
+    roof: ROOFS.includes(o.roof) ? o.roof : "flat",
+    rise: Math.round(num(o.rise, RISE_RANGE[0], RISE_RANGE[1], 0.1) * 10000) / 10000,
+    edge: Math.round(num(o.edge, EDGE_RANGE[0], EDGE_RANGE[1], 0) * 100) / 100,
+    curve: CURVES.includes(o.curve) ? o.curve : "linear",
+    stamp: typeof o.stamp === "string" && o.stamp.trim() ? o.stamp.trim() : `${BUILTIN}dome`,
+    angle: Math.round(num(o.angle, -360, 360, 0))
   };
 }
 /** Brush size one step smaller / larger (x 1.25, two decimals). */
@@ -504,14 +522,19 @@ export const strengthStep = (s, dir) => Math.round(clamp(s + 0.1 * Math.sign(dir
 export const editPath = (worldId, sceneId, key, slot) => `worlds/${worldId}/moinens-map-parallax/edits/${sceneId}-${key}.${slot}.png`;
 export const editDir = (worldId) => [`worlds/${worldId}/moinens-map-parallax`, `worlds/${worldId}/moinens-map-parallax/edits`];
 
-/** A stored flag entry (flags.<module>.edits.<mapKey>, any shape) -> clean, or null. */
+/**
+ * A stored flag entry (flags.<module>.edits.<mapKey>, any shape) -> clean, or null. Phase 3: an entry may be `empty` (every edit
+ * cleared: no file, path ""), so clearing keeps the version history; its slot is the last file's (the rotation goes on).
+ */
 export function cleanEntry(raw) {
-  if (!raw || typeof raw !== "object" || typeof raw.path !== "string" || !raw.path) return null;
+  if (!raw || typeof raw !== "object" || typeof raw.path !== "string") return null;
+  if (!raw.path && raw.empty !== true) return null;
+  const empty = !raw.path;
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const w = Math.round(n(raw.w)), h = Math.round(n(raw.h));
   if (!(w > 0 && h > 0)) return null;
   return {
-    path: raw.path, rev: n(raw.rev), slot: clamp(Math.round(n(raw.slot)), 0, SLOTS - 1), w, h, v: n(raw.v) || EDIT_V,
+    path: raw.path, empty, rev: n(raw.rev), slot: clamp(Math.round(n(raw.slot)), 0, SLOTS - 1), w, h, v: n(raw.v) || EDIT_V,
     gen: raw.gen && typeof raw.gen === "object" ? { path: String(raw.gen.path ?? ""), rev: raw.gen.rev ?? null } : null,
     by: String(raw.by ?? ""), at: n(raw.at),
     history: Array.isArray(raw.history) ? raw.history.filter((x) => x && typeof x.path === "string").slice(0, KEEP)
@@ -522,6 +545,8 @@ export function cleanEntry(raw) {
 export function nextEntry(prev, cur) {
   const p = cleanEntry(prev);
   const history = p ? [{ path: p.path, rev: p.rev, at: p.at, by: p.by }, ...p.history].slice(0, KEEP) : [];
-  return { ...cur, v: EDIT_V, history };
+  return { ...cur, empty: !cur.path, v: EDIT_V, history };
 }
 export const nextSlot = (prev) => { const p = cleanEntry(prev); return p ? (p.slot + 1) % SLOTS : 0; };
+/** The slot an empty entry keeps: the last written file's (no file is written; the next save goes on from it). */
+export const emptySlot = (prev) => { const p = cleanEntry(prev); return p ? p.slot : SLOTS - 1; };

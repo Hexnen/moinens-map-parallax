@@ -15,13 +15,23 @@
 //
 // Cost: registered at init (a class, two settings, the keys); the layer itself is an empty container. Nothing else is loaded or
 // runs until a GM opens the layer or picks a preview in the tab. Layer closed = no listener, no per-frame work.
+//
+// Phase 3 (design §13): the shape tools (rect, polygon, ramp, stamp; drafted in the session, outlined on the ring), the multi-GM
+// soft lock (flags.<module>.editLock = {user, at}: taken by the first edit, written again every 30 s, let go when the layer
+// closes; another GM sees who paints and may take over), the versions dialog, "clear all", the "depth generated again" warning,
+// the bake / undo bake, the uploaded stamps (a world list of image paths) and "hide the destruction while painting" (this
+// client only: main.mjs / drape.mjs).
 import { cleanView, toggleView, withMode, keyClashes, DEPTH_LAYER_Z } from "./depth-view-core.mjs";
-import { cleanBrush, sizeStep, strengthStep, BRUSHES } from "./depth-edit-core.mjs";
+import { cleanBrush, sizeStep, strengthStep, BRUSHES, SHAPES } from "./depth-edit-core.mjs";
+import { lockState, LOCK_REFRESH_MS, versionList, genChanged, cleanStamps, addStamp, stampDir, bakedOf } from "./depth-shape-core.mjs";
 
 export const LAYER = "mmpxDepth";
 const KEY = "depthPreview";
 const SETTING = "depthView";
 const BRUSH_SETTING = "depthBrush";
+/** World list of uploaded stamp pictures (data paths; GMs add them through the bar's file picker). */
+export const STAMPS_SETTING = "depthStamps";
+const drawable = (t) => BRUSHES.includes(t) || SHAPES.includes(t) || t === "pick";
 /** Reasons a scene shows no effect that a GM's preview may still load the depth for (switches only; not video / no map). */
 export const PREVIEW_ONLY_WHY = new Set(["world", "scene", "client", "reducedMotion", "worldLight", "lightClient", "strength"]);
 /** The layer's keys (action -> default binding). */
@@ -37,7 +47,8 @@ export const PAINT_KEYS = Object.freeze({
 });
 const TOOL_ICONS = {
   inspect: "fa-solid fa-eye", raise: "fa-solid fa-arrows-up-down", set: "fa-solid fa-ruler-vertical", level: "fa-solid fa-grip-lines",
-  smooth: "fa-solid fa-droplet", erase: "fa-solid fa-eraser", pick: "fa-solid fa-eye-dropper"
+  smooth: "fa-solid fa-droplet", erase: "fa-solid fa-eraser", pick: "fa-solid fa-eye-dropper",
+  rect: "fa-solid fa-vector-square", poly: "fa-solid fa-draw-polygon", ramp: "fa-solid fa-stairs", stamp: "fa-solid fa-stamp"
 };
 
 /**
@@ -56,6 +67,7 @@ export function registerDepthLayer(MODULE_ID, host) {
 
   game.settings.register(MODULE_ID, SETTING, { scope: "client", config: false, type: Object, default: {} });
   game.settings.register(MODULE_ID, BRUSH_SETTING, { scope: "client", config: false, type: Object, default: {} });
+  game.settings.register(MODULE_ID, STAMPS_SETTING, { scope: "world", config: false, type: Array, default: [] });
   const onBoard = () => onLayer && ptr.over;
   const keys = {
     depthPreview: () => { ctl.setOptions(toggleView(options())); return true; },
@@ -109,6 +121,7 @@ export function registerDepthLayer(MODULE_ID, host) {
   /** Bring the view's preview (and the paint session) in line with wanted() and the tool. */
   function apply() {
     const v = host.view(), want = wanted();
+    host.hideDamage?.(onLayer && isGM() && options().hideDamage);
     ensureSession();
     v?.paint?.wantDiff(want?.mode === "diff");
     if (!want) {
@@ -134,11 +147,11 @@ export function registerDepthLayer(MODULE_ID, host) {
   }
 
   /** A paint session on the live view while the layer has a brush, the eyedropper or the difference preview. */
-  function ensureSession() {
+  function ensureSession(force = false) {
     const v = host.view();
     if (!onLayer || !v || v.phase !== "live" || v.paint || paintP || v.d?.depthOnly || !v.cacheKey || v.swapQ?.length) return;
     const t = tool();
-    if (!(BRUSHES.includes(t) || t === "pick" || options().mode === "diff")) return;
+    if (!(force || drawable(t) || options().mode === "diff")) return;
     paintP = import("./depth-paint.mjs").then((m) => {
       if (host.view() !== v || v.paint || !onLayer) return;
       v.paint = m.createSession(host, v, sessionCtl);
@@ -166,38 +179,44 @@ export function registerDepthLayer(MODULE_ID, host) {
   const onPointer = (ev) => {
     ptr.x = ev.clientX; ptr.y = ev.clientY; ptr.over = ev.target === canvas?.app?.view;
     bar?.pointer(ptr);
-    if (stroking) session()?.move(ev);
+    const s = session();
+    if (s && (stroking || s.draft)) s.move(ev);
     drawRing();
   };
   /** Left button on the board with a brush: the stroke is ours (Foundry never sees the press: no selection box, no ping). */
   const onDown = (ev) => {
     if (ev.button !== 0 || ev.target !== canvas?.app?.view) return;
     const t = paintTool();
-    if (!(BRUSHES.includes(t) || t === "pick")) return;
+    if (!drawable(t)) return;
     ev.stopImmediatePropagation(); ev.preventDefault();
     ensureSession();
     const s = session();
     if (!s) return;
-    if (s.down(ev, t) && t !== "pick" && s.stroking) {
-      stroking = true;
-      window.addEventListener("keydown", onEsc, true);
+    // (another GM paints this scene: look only, the bar offers "take over")
+    if (t !== "pick" && !mayPaint()) return;
+    if (s.down(ev, t) && t !== "pick") {
+      if (s.stroking) stroking = true;
+      if (s.stroking || s.draft) window.addEventListener("keydown", onEsc, true);
     }
-    bar?.refresh();
+    bar?.refresh(); drawRing();
   };
   const onUp = (ev) => {
     if (!stroking || ev.button !== 0) return;
     stroking = false;
-    window.removeEventListener("keydown", onEsc, true);
-    session()?.up();
-    bar?.refresh();
+    const s = session();
+    s?.up();
+    if (!s?.draft) window.removeEventListener("keydown", onEsc, true);
+    bar?.refresh(); drawRing();
   };
-  /** Escape while a stroke is painted: the stroke is taken back (only then: Escape is Foundry's otherwise). */
+  /** Escape while a stroke is painted or a shape drafted: taken back (only then: Escape is Foundry's otherwise). */
   const onEsc = (ev) => {
-    if (ev.key !== "Escape" || !stroking) return;
+    const s = session();
+    if (ev.key !== "Escape" || !(stroking || s?.draft)) return;
     ev.stopImmediatePropagation(); ev.preventDefault();
     stroking = false;
     window.removeEventListener("keydown", onEsc, true);
-    session()?.cancel();
+    s?.cancel();
+    drawRing();
   };
 
   /** The brush ring where the GM looks, and a thin one where the stroke really paints when the map leans (design §2.3). */
@@ -206,7 +225,8 @@ export function registerDepthLayer(MODULE_ID, host) {
     ringRq = requestAnimationFrame(() => { ringRq = 0; ringNow(); });
   }
   function ringNow() {
-    const L = canvas?.[LAYER], t = paintTool(), show = onLayer && ptr.over && (BRUSHES.includes(t) || t === "pick") && !!L;
+    const L = canvas?.[LAYER], t = paintTool(), ps = session(), dr = ps?.draft ?? null;
+    const show = onLayer && !!L && ((ptr.over && drawable(t)) || !!dr);
     if (!show) { if (ring) ring.visible = false; return; }
     if (!ring || ring.destroyed) { ring = new PIXI.Graphics(); ring.eventMode = "none"; L.addChild(ring); }
     const view = canvas.app.view.getBoundingClientRect(), s = { x: ptr.x - view.left, y: ptr.y - view.top };
@@ -214,6 +234,43 @@ export function registerDepthLayer(MODULE_ID, host) {
     const zoom = canvas.stage.scale.x || 1, grid = canvas.dimensions?.size ?? 100, o = brushOpts();
     const r = t === "pick" ? 6 / zoom : o.size * grid, lw = 1.5 / zoom;
     ring.clear();
+    // shapes (phase 3): the draft's outline where the GM sees it (texels -> screen, minus the anchor -> scene), a cross otherwise
+    if (SHAPES.includes(t) || dr) {
+      const sc = (q) => { const a = ps?.screenOfTexel(q, dr?.anchor); return a ? inv.applyInverse(new PIXI.Point(a.x, a.y)) : null; };
+      const line = (pts, close) => {
+        const P = pts.map(sc).filter(Boolean);
+        if (P.length < 2) return;
+        for (const [wd, col, al] of [[lw * 2.5, 0x000000, 0.45], [lw, 0xffd27a, 0.95]]) {
+          ring.lineStyle(wd, col, al).moveTo(P[0].x, P[0].y);
+          for (const q of P.slice(1)) ring.lineTo(q.x, q.y);
+          if (close) ring.lineTo(P[0].x, P[0].y);
+        }
+      };
+      if (dr?.tool === "rect") { const a = dr.pts[0], b = dr.cur; line([a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }], true); }
+      else if (dr?.tool === "poly") {
+        line([...dr.pts, dr.cur], false);
+        const f = sc(dr.pts[0]);
+        if (f) ring.lineStyle(lw, 0xffd27a, 0.95).drawCircle(f.x, f.y, 8 / zoom);
+      } else if (dr?.tool === "ramp") {
+        line([dr.pts[0], dr.cur], false);
+        const a = sc(dr.pts[0]), b = sc(dr.cur);
+        if (a && b) {
+          const dx = b.x - a.x, dy = b.y - a.y, L2 = Math.hypot(dx, dy) || 1, nx = (-dy / L2) * r, ny = (dx / L2) * r;
+          ring.lineStyle(lw, 0xffffff, 0.6).moveTo(a.x + nx, a.y + ny).lineTo(b.x + nx, b.y + ny).moveTo(a.x - nx, a.y - ny).lineTo(b.x - nx, b.y - ny);
+        }
+      }
+      if (t === "stamp") {
+        // the stamp's square (the picture's aspect is shown once placed), turned
+        const an = (o.angle * Math.PI) / 180, c = Math.cos(an), sn = Math.sin(an);
+        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ x: p.x + (x * c - y * sn) * r, y: p.y + (x * sn + y * c) * r }));
+        ring.lineStyle(lw * 2.5, 0x000000, 0.45).drawPolygon(corners.flatMap((q) => [q.x, q.y]));
+        ring.lineStyle(lw, 0xffffff, 0.95).drawPolygon(corners.flatMap((q) => [q.x, q.y]));
+      } else if (t === "ramp" && !dr) ring.lineStyle(lw, 0xffffff, 0.8).drawCircle(p.x, p.y, r);
+      const k = 7 / zoom;
+      ring.lineStyle(lw, 0xffffff, 0.95).moveTo(p.x - k, p.y).lineTo(p.x + k, p.y).moveTo(p.x, p.y - k).lineTo(p.x, p.y + k);
+      ring.visible = true;
+      return;
+    }
     ring.lineStyle(lw * 2.5, 0x000000, 0.45).drawCircle(p.x, p.y, r);
     ring.lineStyle(lw, t === "pick" ? 0x7fd0ff : holdFlat || o.flat ? 0x9be564 : 0xffffff, 0.95).drawCircle(p.x, p.y, r);
     if (o.soft > 0 && t !== "pick") ring.lineStyle(lw, 0xffffff, 0.35).drawCircle(p.x, p.y, r * (1 - o.soft));
@@ -242,13 +299,203 @@ export function registerDepthLayer(MODULE_ID, host) {
       warnClashes();
     } else {
       ptr.over = false; holdPick = holdFlat = false;
-      if (stroking) { stroking = false; window.removeEventListener("keydown", onEsc, true); session()?.up(); }
-      // leaving the layer saves (design §3.5); the session stays with the view (undo history) until the scene goes
-      session()?.save("layer");
+      window.removeEventListener("keydown", onEsc, true);
+      if (stroking) { stroking = false; session()?.up(); }
+      if (session()?.draft) session().cancel();
+      // leaving the layer saves (design §3.5) and lets the lock go; the session stays with the view (undo history) until the scene goes
+      const sv = session()?.save("layer");
+      Promise.resolve(sv).finally(() => release());
       bar?.destroy(); bar = null;
       if (ring) ring.visible = false;
     }
     apply();
+  }
+
+  // ---------------------------------------------------------------- phase 3: the painters' lock (design §3.5)
+
+  let lockTimer = 0, lockAt = 0, hadLock = false;
+  const sceneFlag = () => canvas?.scene?.flags?.[MODULE_ID] ?? {};
+  /** Who may paint this scene now ({state: free / mine / other, user, name}). */
+  function lockInfo() {
+    const l = lockState(sceneFlag().editLock, game.user?.id, Date.now(), (id) => !!game.users?.get(id)?.active);
+    return { ...l, name: l.user ? game.users?.get(l.user)?.name ?? "?" : "" };
+  }
+  function writeLock(on) {
+    const sc = canvas?.scene;
+    if (!sc || !isGM()) return Promise.resolve();
+    lockAt = on ? Date.now() : 0;
+    const p = on ? sc.update({ [`flags.${MODULE_ID}.editLock`]: { user: game.user.id, at: lockAt } })
+      : sc.update({ flags: { [MODULE_ID]: { editLock: _del } } });
+    return p.catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
+  }
+  /** Take the lock with the first edit (and keep it fresh every LOCK_REFRESH_MS while the layer is open). */
+  function claim() {
+    hadLock = true;
+    if (lockInfo().state !== "mine" || Date.now() - lockAt > LOCK_REFRESH_MS) writeLock(true);
+    if (!lockTimer) lockTimer = setInterval(() => {
+      if (!onLayer || lockInfo().state !== "mine") { clearInterval(lockTimer); lockTimer = 0; return; }
+      writeLock(true);
+    }, LOCK_REFRESH_MS);
+  }
+  function release() {
+    clearInterval(lockTimer); lockTimer = 0;
+    if (hadLock && lockInfo().state === "mine") writeLock(false);
+    hadLock = false;
+  }
+  /** Before an edit: free or mine = take it; another GM's = a warning, nothing painted. */
+  function mayPaint() {
+    const l = lockInfo();
+    if (l.state === "other") {
+      ui.notifications?.warn(game.i18n.format("MMPX.Depth.LockedBy", { name: l.name }));
+      bar?.refresh();
+      return false;
+    }
+    claim();
+    return true;
+  }
+  /** "Take over" (asks first): the other GM's client saves what it has and stops painting (lockChanged there). */
+  async function takeOver(confirm = true) {
+    const l = lockInfo();
+    if (l.state !== "other") return false;
+    if (confirm && !(await ask("TakeTitle", "TakeText", { name: l.name }))) return false;
+    await writeLock(true);
+    claim();
+    bar?.refresh();
+    return true;
+  }
+  /** main.mjs: the scene's lock changed. Someone else took it from this GM: save, stop the stroke, say so. */
+  function lockChanged() {
+    const l = lockInfo();
+    if (hadLock && l.state === "other") {
+      hadLock = false;
+      clearInterval(lockTimer); lockTimer = 0;
+      const s = session();
+      if (stroking) { stroking = false; s?.up(); }
+      if (s?.draft) s.cancel();
+      s?.save("takeover");
+      ui.notifications?.info(game.i18n.format("MMPX.Depth.TookOver", { name: l.name }));
+    }
+    bar?.refresh();
+  }
+
+  // ---------------------------------------------------------------- phase 3: versions, clear all, generated again, bake
+
+  async function ask(title, text, data = null) {
+    const D = foundry.applications?.api?.DialogV2;
+    if (!D) return globalThis.confirm?.(game.i18n.format(`MMPX.Depth.${text}`, data ?? {})) ?? false;
+    return D.confirm({
+      window: { title: game.i18n.localize(`MMPX.Depth.${title}`) },
+      content: `<p>${game.i18n.format(`MMPX.Depth.${text}`, data ?? {})}</p>`, rejectClose: false, modal: true
+    }).catch(() => false);
+  }
+  /** A paint session that is ready (opened for the action if the tool had none), or null. */
+  async function readySession() {
+    ensureSession(true);
+    for (let k = 0; k < 200; k++) {
+      const s = session();
+      if (s?.phase === "ready") return s;
+      if (s?.phase === "error" || !onLayer) return null;
+      if (!s && !paintP) ensureSession(true);
+      await new Promise((res) => setTimeout(res, 50));
+    }
+    return null;
+  }
+  const entryNow = () => { const v = host.view(); return v?.mapKey ? sceneFlag().edits?.[v.mapKey] ?? null : null; };
+  /** This map's saved versions, newest first. */
+  const versions = () => versionList(entryNow());
+  async function clearAll(confirm = true) {
+    const s = await readySession();
+    if (!s || !mayPaint()) return false;
+    if (confirm && !(await ask("ClearTitle", "ClearText"))) return false;
+    return s.clearAll();
+  }
+  /** Restore version i of versions() (-1: the generated depth = every edit cleared). */
+  async function restore(i) {
+    const s = await readySession();
+    if (!s || !mayPaint()) return false;
+    if (Number(i) === -1) return s.clearAll();
+    const ver = versions()[Number(i)];
+    if (!ver || ver.current) return false;
+    try { return await s.restore(ver); } catch (e) {
+      ui.notifications?.error(game.i18n.format("MMPX.Depth.RestoreFailed", { error: String(e?.message ?? e) }));
+      return false;
+    }
+  }
+  async function versionsDialog() {
+    const list = versions(), D = foundry.applications?.api?.DialogV2;
+    if (!D) return;
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const L = (k) => game.i18n.localize(`MMPX.Depth.${k}`);
+    const row = (x, i) => {
+      const what = `${new Date(x.at || x.rev).toLocaleString()} · ${esc(game.users?.get(x.by)?.name ?? "?")}${x.empty ? ` · ${esc(L("VersionEmpty"))}` : ""}`;
+      return `<label class="mmpx-ver"><input type="radio" name="ver" value="${i}"${x.current ? " disabled" : i === 1 ? " checked" : ""}> ${x.current ? `<b>${esc(L("VersionCurrent"))}</b> ` : ""}${what}</label>`;
+    };
+    const content = `<p>${esc(L("VersionsHint"))}</p><div class="mmpx-vers">${list.map(row).join("")}
+      <label class="mmpx-ver"><input type="radio" name="ver" value="-1"${list.length < 2 ? " checked" : ""}> ${esc(L("VersionGenerated"))}</label></div>`;
+    const pick = await D.wait({
+      window: { title: L("Versions") }, content, rejectClose: false, modal: true,
+      buttons: [
+        { action: "restore", label: L("Restore"), icon: "fa-solid fa-clock-rotate-left", default: true, callback: (ev, b) => b.form?.elements?.ver?.value ?? "" },
+        { action: "cancel", label: L("Cancel") }
+      ]
+    }).catch(() => null);
+    if (pick === null || pick === undefined || pick === "" || pick === "cancel") return;
+    await restore(Number(pick));
+  }
+  /** Was this map's depth generated again since its edits were painted? (the bar's warning) */
+  function genWarning() {
+    const v = host.view();
+    return !!v?.depth && v.phase === "live" && genChanged(entryNow(), v.depth);
+  }
+  /** The warning's answers: keep (the edits now belong to this depth), drop the offsets, drop everything. */
+  async function genAnswer(kind) {
+    const v = host.view(), sc = canvas?.scene;
+    if (!v?.mapKey || !sc) return false;
+    if (kind === "keep") {
+      if (!mayPaint()) return false;
+      await sc.update({ [`flags.${MODULE_ID}.edits.${v.mapKey}.gen`]: { path: v.depth?.path ?? "", rev: v.depth?.rev ?? null } });
+      return true;
+    }
+    const s = await readySession();
+    if (!s || !mayPaint()) return false;
+    if (kind === "all") return clearAll(true);
+    return s.removeOffsets();
+  }
+  async function bake(confirm = true) {
+    const s = await readySession();
+    if (!s || !mayPaint()) return false;
+    if (confirm && !(await ask("BakeTitle", "BakeText"))) return false;
+    return s.bake();
+  }
+  /** Give this map the depth it had before its bake (and the edits it had then). */
+  async function unbake(confirm = true) {
+    const v = host.view(), sc = canvas?.scene, bk = v ? bakedOf(sceneFlag(), v.src) : null;
+    if (!bk || !sc || !mayPaint()) return false;
+    if (confirm && !(await ask("UnbakeTitle", "UnbakeText"))) return false;
+    await session()?.save("unbake");
+    const f = { auto: { [v.mapKey]: { baked: bk.prev.baked ?? _del } }, edits: { [v.mapKey]: bk.prev.edits ?? _del } };
+    if (!bk.prev.edits && !sceneFlag().edits?.[v.mapKey]) delete f.edits;
+    await sc.update({ flags: { [MODULE_ID]: f } });
+    return true;
+  }
+
+  // ---------------------------------------------------------------- phase 3: stamps (owner: "uploadable own shapes")
+
+  const stampList = () => cleanStamps(read(STAMPS_SETTING));
+  /** The file picker in the world's stamp folder (upload there or pick any image); the pick joins the world's list. */
+  async function addStampDialog() {
+    const FP = foundry.applications?.apps?.FilePicker?.implementation ?? globalThis.FilePicker;
+    if (!FP || !isGM()) return;
+    const dirs = stampDir(game.world.id);
+    for (const d of dirs) { try { await FP.createDirectory("data", d); } catch { /* exists */ } }
+    new FP({
+      type: "image", current: dirs[dirs.length - 1],
+      callback: async (path) => {
+        if (!path) return;
+        await game.settings.set(MODULE_ID, STAMPS_SETTING, addStamp(stampList(), path));
+        ctl.setBrush({ stamp: path });
+      }
+    }).render(true);
   }
 
   let warned = false;
@@ -291,15 +538,20 @@ export function registerDepthLayer(MODULE_ID, host) {
     },
     /** main.mjs: the view went live (its depth is on the GPU). */
     viewLive() { apply(); bar?.refresh(); },
-    toolChanged() { apply(); drawRing(); bar?.refresh(); },
+    toolChanged() { if (session()?.draft) session().cancel(); apply(); drawRing(); bar?.refresh(); },
     undo: () => session()?.undo() ?? false,
     redo: () => session()?.redo() ?? false,
     saveNow: () => session()?.save("manual"),
+    lockInfo, takeOver, lockChanged, mayPaint, versions, versionsDialog, restore, clearAll, genWarning, genAnswer, bake, unbake,
+    stampList, addStampDialog,
+    isBaked: () => host.view()?.depth?.source === "baked",
+    hasDamage: () => !!host.hasDamage?.(),
     status() {
       const v = host.view();
       return {
         onLayer, tab, tool: tool(), options: options(), brush: brushOpts(), wanted: wanted(), preview: v?.preview?.status() ?? null,
-        depthOnly: !!v?.d?.depthOnly, bar: !!bar, flat: ctl.flatNow(), paint: v?.paint?.status() ?? null
+        depthOnly: !!v?.d?.depthOnly, bar: !!bar, flat: ctl.flatNow(), paint: v?.paint?.status() ?? null,
+        lock: lockInfo(), regenerated: genWarning(), baked: v?.depth?.source === "baked", damageHidden: !!(onLayer && options().hideDamage && host.hasDamage?.())
       };
     },
     layerChanged: setLayer
@@ -311,7 +563,7 @@ export function registerDepthLayer(MODULE_ID, host) {
     static prepareSceneControls() {
       if (!game.user?.isGM) return null;
       const tools = {};
-      ["inspect", ...BRUSHES, "pick"].forEach((name, i) => {
+      ["inspect", ...BRUSHES, ...SHAPES, "pick"].forEach((name, i) => {
         tools[name] = {
           name, order: i + 1, title: `MMPX.Depth.Tool.${name}`, icon: TOOL_ICONS[name],
           onChange: (ev, active) => { if (active) queueMicrotask(() => ctl.toolChanged()); }

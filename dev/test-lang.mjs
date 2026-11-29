@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PAINT_KEYS } from "../scripts/depth-layer.mjs";
-import { TOOLS } from "../scripts/depth-edit-core.mjs";
+import { TOOLS, ROOFS, CURVES, BUILTIN_STAMPS } from "../scripts/depth-edit-core.mjs";
+import { VIEW_MODES } from "../scripts/depth-view-core.mjs";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -33,7 +34,14 @@ t("every MMPX key the scripts use exists", () => {
   // the bar's short keys (L("X") = MMPX.Depth.X), the scene tab's (L("X") = MMPX.Scene.X) and the mode / ramp / status lists
   const bar = readFileSync(new URL("../scripts/depth-bar.mjs", import.meta.url), "utf8");
   for (const m of bar.matchAll(/L\("([A-Za-z]+)"/g)) assert.ok(`MMPX.Depth.${m[1]}` in en, m[1]);
-  for (const k of ["off", "gray", "ramp", "contours", "band", "diff"]) assert.ok(`MMPX.Depth.Mode.${k}` in en, k);
+  for (const k of VIEW_MODES) assert.ok(`MMPX.Depth.Mode.${k}` in en, k);
+  // phase 3: the shapes' lists, the dialogs' keys (L(`X.${k}`) built at run time)
+  for (const k of ROOFS) assert.ok(`MMPX.Depth.RoofKind.${k}` in en, k);
+  for (const k of CURVES) assert.ok(`MMPX.Depth.CurveKind.${k}` in en, k);
+  for (const k of BUILTIN_STAMPS) assert.ok(`MMPX.Depth.StampKind.${k}` in en, k);
+  const layer = readFileSync(new URL("../scripts/depth-layer.mjs", import.meta.url), "utf8");
+  for (const m of layer.matchAll(/ask\("([A-Za-z]+)", "([A-Za-z]+)"/g)) for (const k of [m[1], m[2]]) assert.ok(`MMPX.Depth.${k}` in en, k);
+  for (const m of layer.matchAll(/L\("([A-Za-z]+)"\)/g)) assert.ok(`MMPX.Depth.${m[1]}` in en, m[1]);
   // phase 2: the tools, the save states, every key of the layer
   for (const k of [...TOOLS, "flat"]) assert.ok(`MMPX.Depth.Tool.${k}` in en, k);
   for (const k of ["Prep", "PaintError", "Saving", "Unsaved", "Saved"]) assert.ok(`MMPX.Depth.State.${k}` in en, k);

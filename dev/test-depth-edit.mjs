@@ -4,7 +4,7 @@ import {
   TILE, TILE_N, BIAS, DSCALE, H16, PIT_MAX, KEEP, SLOTS, LUT, EditLayer, editedHeight, encodeRGBA, decodeRGBA, canonMap, toGrid,
   applyEdits, composeRect, changedTiles, clipRect, growRect, unionRect, intersects, mergeRects, histOf, rangeOf, falloff, dabRect,
   dabAmount, dabsAlong, discMedian16, blurRect16, texelEdit, stampRows, restoreTile, trimUndo, cleanBrush, sizeStep, strengthStep,
-  editPath, cleanEntry, nextEntry, nextSlot, to16, lowOf, RAISE_RATE, TICK_MS, UNDO_STEPS
+  editPath, cleanEntry, nextEntry, nextSlot, emptySlot, to16, lowOf, RAISE_RATE, TICK_MS, UNDO_STEPS
 } from "../scripts/depth-edit-core.mjs";
 import { quantize } from "../scripts/core.mjs";
 
@@ -217,7 +217,12 @@ t("undo history trimmed by steps and bytes", () => {
 });
 
 t("brush options and steps", () => {
-  assert.deepEqual(cleanBrush(null), { size: 2, strength: 0.5, soft: 0.5, target: 0.2, autosave: true, flat: false });
+  assert.deepEqual(cleanBrush(null), {
+    size: 2, strength: 0.5, soft: 0.5, target: 0.2, autosave: true, flat: false, roof: "flat", rise: 0.1, edge: 0, curve: "linear", stamp: "builtin:dome", angle: 0
+  });
+  const s = cleanBrush({ roof: "hip", rise: 5, edge: -1, curve: "steps", stamp: "  a/b.png ", angle: 999 });
+  assert.deepEqual([s.roof, s.rise, s.edge, s.curve, s.stamp, s.angle], ["hip", 1, 0, "steps", "a/b.png", 360]);
+  assert.equal(cleanBrush({ roof: "dome", curve: "x", stamp: "" }).roof, "flat");
   const b = cleanBrush({ size: 99, strength: -1, soft: "0.25", target: -5, autosave: false, flat: true });
   assert.equal(b.size, 20); assert.equal(b.strength, 0); assert.equal(b.soft, 0.25); assert.equal(b.target, -PIT_MAX);
   assert.equal(b.autosave, false); assert.equal(b.flat, true);
@@ -240,6 +245,25 @@ t("files and the scene flag entry: rotating slots, history of KEEP", () => {
   const next = nextSlot(e), named = [c.path, ...c.history.map((x) => x.path)];
   assert.ok(!named.includes(`p${next}`));
   assert.equal(new Set(named).size, named.length);
+});
+
+t("phase 3: an empty entry (all cleared) keeps the history and the slot rotation", () => {
+  assert.equal(cleanEntry({ path: "", w: 10, h: 5 }), null);                  // (no file and not marked empty: nothing)
+  let e = null;
+  const written = [];
+  for (let k = 0; k < 14; k++) {
+    const clear = k % 3 === 2;
+    const slot = clear ? emptySlot(e) : nextSlot(e);
+    e = nextEntry(e, { path: clear ? "" : `p${slot}`, rev: k + 1, slot, w: 10, h: 5, by: "u", at: k });
+    if (!clear) written.push(slot);
+    const c = cleanEntry(e);
+    assert.ok(c, String(k)); assert.equal(c.empty, clear); assert.equal(c.path, clear ? "" : `p${slot}`);
+    // the files the flag names are never the next one written
+    const named = [c.path, ...c.history.map((x) => x.path)].filter(Boolean);
+    assert.ok(!named.includes(`p${nextSlot(e)}`), String(k));
+  }
+  for (let i = 1; i < written.length; i++) assert.equal(written[i], (written[i - 1] + 1) % SLOTS);   // (consecutive slots)
+  assert.equal(cleanEntry(e).history.length, KEEP);
 });
 
 t("wide smoothing blur (coarse grid): a flat field stays flat, a ramp stays a ramp, a step comes out soft", () => {

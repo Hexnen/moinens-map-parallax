@@ -9,22 +9,50 @@
 // slopes of the changed rects are made in the worker (one job in flight). Undo / redo: copies of the tiles a stroke touched.
 // Saving: the edit layer as a PNG in the world folder, its path in the scene flag (players patch it in: main.mjs hot swap).
 //
-// Phase 3 hooks (not built): shapes / gradient / uploaded stamps are more dab kinds in `run()` (ops of their own, stamped
-// within the same budget); versions / bake / multi-GM lock sit next to save().
+// Phase 3 ("shapes and order", design §13): the shape tools (rect / poly footprints with roofs, a ramp, a stamp) are drafted
+// here from the pointer (texels of the canonical grid, the anchor of the first point), then stamped as one "field" op within
+// the same texel budget as the brush and undone like a stroke. Whole-layer changes (clear all, remove offsets, restore a
+// version) are "tiles" ops with an undo step of their own, saved at once when they are in. The bake writes B as a 16-bit PNG.
 import {
-  EditLayer, BRUSHES, BUDGET, BUDGET_START, BUDGET_MIN, WORK_HIGH_MS, WORK_LOW_MS, TICK_MS, AUTOSAVE_MS, DIFF_SPAN, H16, TILE,
+  EditLayer, BRUSHES, SHAPES, BUDGET, BUDGET_START, BUDGET_MIN, WORK_HIGH_MS, WORK_LOW_MS, TICK_MS, AUTOSAVE_MS, DIFF_SPAN, H16, TILE,
   dabRect, dabAmount, dabsAlong, discMedian16, blurRect16, stampRows, restoreTile, trimUndo, rangeOf, unionRect, growRect,
-  editPath, editDir, nextEntry, nextSlot, isBlank
+  editPath, editDir, nextEntry, nextSlot, emptySlot, isBlank, BUILTIN
 } from "./depth-edit-core.mjs";
+import {
+  rectField, polyField, rampField, stampField, stampFieldRows, withoutOffsets, bakePath, bakeDir, editFileKey, builtinStamp, stampFromRgba,
+  stampSize
+} from "./depth-shape-core.mjs";
 import { hitSurface, sampleLinear } from "./depth-view-core.mjs";
 import { screenToUv, applyMat } from "./tiles.mjs";
 import { slopeSigma } from "./light.mjs";
 import { slopeReach } from "./drape-core.mjs";
 import { stripResource, depthBaseTexture, uploadStep, uploadRect } from "./filter.mjs";
 
+/** Stamp pictures read once per page (id -> Promise<{w, h, lum, alpha}>). */
+const stamps = new Map();
+export function stampImage(id, urlOf) {
+  if (stamps.has(id)) return stamps.get(id);
+  const p = (async () => {
+    if (String(id).startsWith(BUILTIN)) return builtinStamp(id.slice(BUILTIN.length));
+    const res = await fetch(urlOf(id));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: "none" });
+    try {
+      const s = stampSize(bmp.width, bmp.height), c = new OffscreenCanvas(s.w, s.h), ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(bmp, 0, 0, s.w, s.h);
+      return stampFromRgba(ctx.getImageData(0, 0, s.w, s.h).data, s.w, s.h);
+    } finally { bmp.close?.(); }
+  })();
+  p.catch(() => stamps.delete(id));
+  stamps.set(id, p);
+  return p;
+}
+
 /**
  * host (main.mjs via depth-layer.mjs) = { MODULE_ID, view(), runJob, writeBase(v, rect), writeSlope(v, rect, g), baseQ(v),
- * background(), frameState(), requestFull(), refresh(why) }; ctl = the layer (brush() options, changed() after a state change).
+ * background(), frameState(), requestFull(), refresh(why), urlOf(path, rev) }; ctl = the layer (brush() options, changed() after a
+ * state change).
  */
 export function createSession(host, v, ctl) {
   const MODULE_ID = host.MODULE_ID;
@@ -33,9 +61,11 @@ export function createSession(host, v, ctl) {
   const ops = [];
   let stroke = null;
   const undo = [], redo = [];
-  let editSeq = 0, savedSeq = 0, saving = null, saveAgain = false, saveTimer = 0, lastSave = null, dirsMade = false;
+  let editSeq = 0, savedSeq = 0, saving = null, saveAgain = false, saveTimer = 0, lastSave = null;
   let budget = BUDGET_START, slopeDirty = null, slopeBusy = false, shrink = false;
-  const stats = { frames: 0, workMs: 0, maxMs: 0, texels: 0, dabs: 0, strokes: 0, slopeJobs: 0, lastMs: 0 };
+  let draft = null, saveAfter = null, lastBulk = null, baking = false;
+  const made = new Set();
+  const stats = { frames: 0, workMs: 0, maxMs: 0, texels: 0, dabs: 0, strokes: 0, slopeJobs: 0, lastMs: 0, shapes: 0 };
   const diff = { on: false, data: null, base: null, tex: null, row: 0, ready: false };
   const t0 = performance.now();
 
@@ -84,6 +114,21 @@ export function createSession(host, v, ctl) {
     const zoom = canvas.stage?.scale?.x ?? 1, grid = canvas.dimensions?.size ?? 100;
     return Math.max(0.75, size * grid * zoom * mp.texPerPx);
   }
+  /** Texels per grid square (the canonical grid over the scene's map rect). */
+  function texPerSquare() {
+    const m = host.background(), o = m?._texture?.orig, wt = m?.worldTransform, zoom = canvas.stage?.scale?.x || 1;
+    if (!o?.width || !wt) return 1;
+    const sceneW = (Math.hypot(wt.a, wt.b) * o.width) / zoom;
+    return sceneW > 0 ? ((canvas.dimensions?.size ?? 100) * w) / sceneW : 1;
+  }
+  /** Screen px of texel p (the flat map), shifted back by `anchor`: where the GM sees what lands at p (drafts' outlines). */
+  function screenOfTexel(p, anchor = null) {
+    const m = host.background(), o = m?._texture?.orig;
+    if (!m || m.destroyed || !o?.width || !w) return null;
+    const ax = m.anchor?.x ?? 0, ay = m.anchor?.y ?? 0, wt = m.worldTransform;
+    const lx = (p.x / w - ax) * o.width, ly = (p.y / h - ay) * o.height;
+    return { x: wt.a * lx + wt.c * ly + wt.tx - (anchor?.x ?? 0), y: wt.b * lx + wt.d * ly + wt.ty - (anchor?.y ?? 0) };
+  }
 
   // ---------------------------------------------------------------- strokes
 
@@ -92,6 +137,8 @@ export function createSession(host, v, ctl) {
     if (phase !== "ready" || stroke) return phase === "prep";
     const mp = mapping();
     if (!mp) return false;
+    if (SHAPES.includes(tool)) return shapeDown(screenOf(ev), tool, mp);
+    draft = null;
     const s = screenOf(ev), anchor = anchorAt(s, mp), p = texelAt(s, anchor, mp), o = ctl.brush();
     if (tool === "pick") { pick(p); return true; }
     if (!BRUSHES.includes(tool)) return false;
@@ -107,6 +154,11 @@ export function createSession(host, v, ctl) {
     return true;
   }
   function move(ev) {
+    if (draft) {
+      const mp = mapping();
+      if (mp) { draft.s = screenOf(ev); draft.cur = texelAt(draft.s, draft.anchor, mp); }
+      return;
+    }
     if (!stroke?.held) return;
     const mp = mapping();
     if (!mp) return;
@@ -114,9 +166,160 @@ export function createSession(host, v, ctl) {
     stroke.p = texelAt(stroke.s, stroke.anchor, mp);
     addDabs(stroke.p);
   }
-  function up() { if (stroke) { stroke.held = false; stroke.ending = true; } }
-  /** Escape: the stroke stops and is taken back. */
-  function cancel() { if (stroke) { stroke.held = false; stroke.ending = true; stroke.cancel = true; ops.length = 0; } }
+  function up() {
+    if (draft?.drag) {
+      const d = draft;
+      draft = null;
+      if (Math.hypot(d.cur.x - d.pts[0].x, d.cur.y - d.pts[0].y) >= 2) commitShape({ tool: d.tool, pts: [d.pts[0], d.cur], ha: d.ha });
+      ctl.changed();
+      return;
+    }
+    if (stroke) { stroke.held = false; stroke.ending = true; }
+  }
+  /** Escape: the stroke stops and is taken back (a shape being drafted is dropped). */
+  function cancel() {
+    if (draft) { draft = null; ctl.changed(); return; }
+    if (stroke) { stroke.held = false; stroke.ending = true; stroke.cancel = true; ops.length = 0; }
+  }
+
+  // ---------------------------------------------------------------- shapes (phase 3)
+
+  /**
+   * A shape tool's press: rect / ramp start a drag (the release ends it); poly adds a corner per click and closes on a click at
+   * its first corner or a double click (at least 3 corners); stamp is placed at once. The anchor of the first point holds for
+   * the whole shape (like a stroke's).
+   */
+  function shapeDown(s, tool, mp) {
+    if (draft?.tool === "poly" && tool === "poly") {
+      const p = texelAt(s, draft.anchor, mp), first = screenOfTexel(draft.pts[0], draft.anchor);
+      const dbl = performance.now() - draft.t < 400 && Math.hypot(s.x - draft.lastS.x, s.y - draft.lastS.y) < 6;
+      const onFirst = first && Math.hypot(s.x - first.x, s.y - first.y) < 10;
+      if (draft.pts.length >= 3 && (dbl || onFirst)) {
+        const pts = draft.pts;
+        draft = null;
+        commitShape({ tool: "poly", pts });
+        ctl.changed();
+        return true;
+      }
+      if (!dbl) draft.pts.push(p);
+      draft.t = performance.now(); draft.lastS = s; draft.cur = p;
+      ctl.changed();
+      return true;
+    }
+    draft = null;
+    const anchor = anchorAt(s, mp), p = texelAt(s, anchor, mp);
+    if (tool === "stamp") { commitShape({ tool, pts: [p] }); return true; }
+    draft = { tool, anchor, pts: [p], cur: p, s, drag: tool !== "poly", t: performance.now(), lastS: s };
+    if (tool === "ramp") draft.ha = discMedian16(B16, w, h, p.x, p.y, Math.max(1, radiusTex(ctl.brush().size, mp) * 0.25)) ?? ground;
+    ctl.changed();
+    return true;
+  }
+
+  /**
+   * Build a shape's field from the brush options and queue it (one undo step). spec = {tool, pts (texels), ha?, hb?}: rect = two
+   * corners, poly = the corners, ramp = its two ends (heights from the map there unless given), stamp = its centre.
+   */
+  async function commitShape(spec) {
+    if (phase !== "ready" || stroke || !Array.isArray(spec?.pts) || !spec.pts.length) return false;
+    const o = ctl.brush(), sq = texPerSquare(), eave = Math.min(1, ground + o.target), pts = spec.pts;
+    let F = null;
+    if (spec.tool === "rect" && pts.length >= 2) F = rectField(pts[0], pts[1], { roof: o.roof, eave, rise: o.rise, feather: o.edge * sq, w, h });
+    else if (spec.tool === "poly") F = polyField({ pts, roof: o.roof, eave, rise: o.rise, feather: o.edge * sq, w, h });
+    else if (spec.tool === "ramp" && pts.length >= 2) {
+      const r = Math.max(1, o.size * sq), at = (p) => discMedian16(B16, w, h, p.x, p.y, Math.max(1, r * 0.25)) ?? ground;
+      const len = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      F = rampField({ a: pts[0], b: pts[1], ha: spec.ha ?? at(pts[0]), hb: spec.hb ?? at(pts[1]), r, soft: o.soft, curve: o.curve, steps: Math.max(2, Math.round(len / sq)), w, h });
+    } else if (spec.tool === "stamp") {
+      let img = null;
+      try { img = await stampImage(o.stamp, host.urlOf); } catch (e) {
+        ui.notifications?.warn(game.i18n.format("MMPX.Depth.StampFailed", { error: String(e?.message ?? e) }));
+        return false;
+      }
+      F = stampField({ img, c: pts[0], R: Math.max(1, o.size * sq), angle: o.angle, base: eave, rise: o.rise, w, h });
+    }
+    if (!F || dead || phase !== "ready" || stroke) return false;
+    stroke = { tool: spec.tool, r: 0, before: new Map(), held: false, ending: true, cancel: false, lastDab: 0, anchor: { x: 0, y: 0 } };
+    ops.push({ kind: "field", F, y: F.rect.y });
+    stats.shapes++;
+    ctl.changed();
+    return true;
+  }
+
+  /**
+   * A change of whole tiles as one undo step (clear all, remove offsets, restore a version): targets = Map(tile -> {v, w} | null),
+   * saved as soon as it is in (why = the save's reason). @returns false when nothing would change.
+   */
+  function bulk(targets, why) {
+    if (phase !== "ready" || stroke || ops.length) return false;
+    const before = new Map(), after = new Map();
+    for (const [i, st] of targets) {
+      const t = E.tiles.get(i), b = t && !isBlank(t) ? { v: t.v.slice(), w: t.w.slice() } : null;
+      if (!b && !st) continue;
+      before.set(i, b); after.set(i, st);
+    }
+    lastBulk = { why, tiles: before.size };
+    if (!before.size) return false;
+    ops.push({ kind: "tiles", list: [...after], k: 0 });
+    undo.push({ before, after });
+    trimUndo(undo);
+    redo.length = 0;
+    editSeq++;
+    clearTimeout(saveTimer);
+    saveAfter = why;
+    shrink = true;
+    ctl.changed();
+    return true;
+  }
+  /** Every edit of this map goes (undo and the versions bring it back). */
+  const clearAll = () => bulk(new Map([...E.tiles.keys()].map((i) => [i, null])), "clear");
+  /** The offsets go, the target heights stay (after the depth was generated again: design §3.3). */
+  const removeOffsets = () => bulk(new Map([...E.tiles].map(([i, t]) => [i, withoutOffsets(t)])), "offsets");
+  /** Restore a saved version ({path, rev, empty}): its layer becomes the current one (one undo step, saved as a new version). */
+  async function restore(ver) {
+    if (phase !== "ready" || stroke || ops.length) return false;
+    let list = [];
+    if (ver?.path && !ver.empty) {
+      const r = await host.runJob("readEdits", { url: host.urlOf(ver.path, ver.rev), w, h });
+      if (r.w !== w || r.h !== h) throw new Error(`version ${r.w}x${r.h}, map ${w}x${h}`);
+      list = r.tiles;
+    }
+    if (dead) return false;
+    const targets = new Map([...E.tiles.keys()].map((i) => [i, null]));
+    for (const t of list) targets.set(t.i, { v: t.v, w: t.w });
+    return bulk(targets, "restore");
+  }
+
+  /**
+   * Bake (design §3.3, P11 left open: a separate, explicit action): B (the generated depth with every edit, 16 bit) becomes a
+   * 16-bit PNG of this map in the world folder; the map loads it from then on (no clean-up, the same ground, no alignment) and
+   * its edit layer starts empty. The edits entry and any earlier bake are kept in the bake's `prev` ("undo bake").
+   */
+  async function bake() {
+    if (phase !== "ready" || stroke || ops.length || baking) return false;
+    baking = true;
+    ctl.changed();
+    try {
+      if (unsaved()) await save("bake");
+      const scene = v.scene, key = v.mapKey, at = Date.now(), tag = at.toString(36), ts = performance.now();
+      const { png } = await host.runJob("encodePng16", { b: B16.slice(), w, h });
+      const path = bakePath(game.world.id, scene.id, key, tag);
+      await upload(path, png, bakeDir(game.world.id));
+      const raw = scene.flags?.[MODULE_ID] ?? {}, prevEdits = raw.edits?.[key] ?? null, prevBaked = raw.auto?.[key]?.baked ?? null;
+      const baked = {
+        path, ground, w, h, at, by: game.user.id, tag,
+        prev: { edits: prevEdits ? foundry.utils.deepClone(prevEdits) : null, baked: prevBaked ? { ...foundry.utils.deepClone(prevBaked), prev: null } : null }
+      };
+      const f = { auto: { [key]: { map: String(v.src ?? "").split(/[?#]/)[0], baked } } };
+      if (prevEdits) f.edits = { [key]: _del };
+      lastSave = { why: "bake", bytes: png.byteLength, ms: performance.now() - ts, path, rev: at };
+      await scene.update({ flags: { [MODULE_ID]: f } });
+      return true;
+    } catch (e) {
+      console.warn(`${MODULE_ID} | depth bake`, e);
+      ui.notifications?.error(game.i18n.format("MMPX.Depth.BakeFailed", { error: String(e?.message ?? e) }));
+      return false;
+    } finally { baking = false; if (!dead) ctl.changed(); }
+  }
   function addDabs(p) {
     const st = stroke, { points, last } = dabsAlong(st.last, p, Math.max(1, st.r / 4));
     st.last = last;
@@ -190,7 +393,7 @@ export function createSession(host, v, ctl) {
     if (host.view() !== v || v.phase !== "live") return;
     const now = performance.now();
     if (stroke?.held && !ops.length && now - stroke.lastDab >= TICK_MS) push(stroke.p);
-    if (!ops.length && !slopeDirty && !(diff.on && !diff.ready) && !shrink && !stroke) return;
+    if (!ops.length && !slopeDirty && !(diff.on && !diff.ready) && !shrink && !stroke && !saveAfter) return;
     const ta = performance.now();
     let left = budget, dirty = null, spent = 0;
     const ctx = { E, G16, B16, q: host.baseQ(v), w, h, ground, hist, touch, rect: null, blur: null };
@@ -210,18 +413,33 @@ export function createSession(host, v, ctl) {
         if (res.rect) dirty = unionRect(dirty, res.rect);
         op.y = y1;
         if (op.y >= R.y + R.h) ops.shift();
+      } else if (op.kind === "field") {
+        // a shape (phase 3): its rows within the budget, each texel charged by the field's own cost; in eighths with a clock check
+        // (the budget is a texel count grown on cheap work, e.g. tile copies: a costly roof must not take all of it in one frame)
+        const F = op.F, R = F.rect, rows = Math.max(1, Math.floor(left / (R.w * F.cost))), y1 = Math.min(R.y + R.h, op.y + rows);
+        const part = Math.max(1, Math.ceil(rows / 8));
+        while (op.y < y1) {
+          const yb = Math.min(y1, op.y + part), res = stampFieldRows(ctx, F, op.y, yb);
+          left -= res.n * F.cost; spent += res.n;
+          if (res.rect) dirty = unionRect(dirty, res.rect);
+          op.y = yb;
+          if (performance.now() - ta > WORK_LOW_MS) { left = 0; break; }
+        }
+        if (op.y >= R.y + R.h) ops.shift();
       } else if (op.kind === "tiles") {
         while (op.k < op.list.length && left > 0) {
           const [i, state] = op.list[op.k++];
           const r = restoreTile(ctx, i, state);
           if (r) dirty = unionRect(dirty, r);
           left -= TILE * TILE; spent += TILE * TILE;
+          if (performance.now() - ta > WORK_LOW_MS) { left = 0; break; }
         }
         if (op.k >= op.list.length) ops.shift();
       } else ops.shift();
     }
     if (dirty) commit(dirty);
     if (stroke?.ending && !ops.length) endStroke();
+    if (saveAfter && !ops.length && !stroke) { const why = saveAfter; saveAfter = null; save(why); }
     if (shrink && !stroke && !ops.length) {
       shrink = false;
       const rg = rangeOf(hist, ground);
@@ -298,11 +516,12 @@ export function createSession(host, v, ctl) {
   // ---------------------------------------------------------------- saving (design §3.3, §3.5)
 
   const FP = () => foundry.applications?.apps?.FilePicker?.implementation ?? globalThis.FilePicker?.implementation ?? globalThis.FilePicker;
-  async function upload(path, png) {
+  async function upload(path, png, dirs = editDir(game.world.id)) {
     const fp = FP();
-    if (!dirsMade) {
-      for (const d of editDir(game.world.id)) { try { await fp.createDirectory("data", d); } catch { /* exists */ } }
-      dirsMade = true;
+    for (const d of dirs) {
+      if (made.has(d)) continue;
+      try { await fp.createDirectory("data", d); } catch { /* exists */ }
+      made.add(d);
     }
     const cut = path.lastIndexOf("/");
     const res = await fp.upload("data", path.slice(0, cut), new File([png], path.slice(cut + 1), { type: "image/png" }), {}, { notify: false });
@@ -320,15 +539,21 @@ export function createSession(host, v, ctl) {
     ctl.changed();
     saving = (async () => {
       const prev = scene.flags?.[MODULE_ID]?.edits?.[key] ?? null;
+      const gen = { path: v.depth?.path ?? "", rev: v.depth?.rev ?? null };
       if (!list.length) {
-        v.editsRev = 0;
-        if (prev) await scene.update({ flags: { [MODULE_ID]: { edits: { [key]: _del } } } });
+        // (phase 3: an empty version, no file: the history stays, so "clear all" can be restored from the versions)
+        if (prev) {
+          const rev = Date.now(), entry = nextEntry(prev, { path: "", rev, slot: emptySlot(prev), w, h, gen, by: game.user.id, at: rev });
+          v.editsRev = rev;
+          await scene.update({ [`flags.${MODULE_ID}.edits.${key}`]: entry });
+          lastSave = { why, bytes: 0, tiles: 0, ms: performance.now() - ts, path: "", rev };
+        } else v.editsRev = 0;
         await host.runJob("encodeEdits", { w, h, tiles: [], key: v.cacheKey }).catch(() => null);   // (the worker's kept layer)
       } else {
         const { png } = await host.runJob("encodeEdits", { w, h, tiles: list, key: v.cacheKey });
-        const slot = nextSlot(prev), path = editPath(game.world.id, scene.id, key, slot), rev = Date.now();
+        const slot = nextSlot(prev), path = editPath(game.world.id, scene.id, editFileKey(key, v.depth), slot), rev = Date.now();
         await upload(path, png);
-        const entry = nextEntry(prev, { path, rev, slot, w, h, gen: { path: v.depth?.path ?? "", rev: v.depth?.rev ?? null }, by: game.user.id, at: rev });
+        const entry = nextEntry(prev, { path, rev, slot, w, h, gen, by: game.user.id, at: rev });
         v.editsRev = rev;   // (our own update below is not another client's save)
         await scene.update({ [`flags.${MODULE_ID}.edits.${key}`]: entry });
         lastSave = { why, bytes: png.byteLength, tiles: list.length, ms: performance.now() - ts, path, rev };
@@ -365,13 +590,18 @@ export function createSession(host, v, ctl) {
       phase, error, w, h, tiles: E?.tiles.size ?? 0, editBytes: E?.bytes ?? 0, undo: undo.length, redo: redo.length, ops: ops.length,
       stroke: stroke ? { tool: stroke.tool, r: stroke.r, anchor: stroke.anchor, before: stroke.before.size } : null,
       unsaved: unsaved(), saving: !!saving, lastSave, budget, diff: { on: diff.on, ready: diff.ready }, range: v.info ? { hMin: v.info.hMin, hMax: v.info.hMax } : null,
+      draft: draft ? { tool: draft.tool, pts: draft.pts.length } : null, saveAfter, lastBulk, baking,
       stats: { ...stats, avgMs: stats.frames ? stats.workMs / stats.frames : 0 }
     };
   }
 
   return {
     down, move, up, cancel, sync, undo: undoStep, redo: redoStep, save, flush, destroy, status, wantDiff, diffTexture, pick,
-    get phase() { return phase; }, get stroking() { return !!stroke; }, get unsaved() { return unsaved(); }, get saving() { return !!saving; },
+    clearAll, removeOffsets, restore, bake, shapeOf: commitShape, screenOfTexel, texPerSquare,
+    get phase() { return phase; }, get stroking() { return !!stroke || !!draft?.drag; }, get unsaved() { return unsaved(); }, get saving() { return !!saving; },
+    get busy() { return !!stroke || ops.length > 0 || !!saveAfter || baking; },
+    /** The shape being drafted ({tool, pts, cur, anchor, ha}) or null. */
+    get draft() { return draft; },
     get canUndo() { return !stroke && undo.length > 0; }, get canRedo() { return !stroke && redo.length > 0; },
     /** The stroke's anchor in screen px (the cursor draws where it paints) or null. */
     get anchor() { return stroke?.anchor ?? null; },

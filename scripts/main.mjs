@@ -25,6 +25,7 @@ import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 import { writeRect, updateBlocks, slopeReach, growRect } from "./drape-core.mjs";
 import { cleanEntry } from "./depth-edit-core.mjs";
+import { bakedOf } from "./depth-shape-core.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const AIGEN_ID = "moinens-ai-gen";
@@ -42,6 +43,7 @@ const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "
 
 let job = 0;
 let view = null;            // the live state of the current scene (see start())
+let damageHidden = false;   // a GM painting hides the destruction on this client (Depth layer toggle; depth-paint.md §13)
 let paintFull = false;      // a GM painted on this page: depth at the canonical size whatever the quality (depth-paint.md §3.2)
 let depth = null;           // the Depth layer's controller (depth-layer.mjs): the GM's depth preview
 let worker = null, workerBroken = false, workerSeq = 0;
@@ -187,6 +189,10 @@ const forgetAuto = () => ({ flags: { [MODULE_ID]: { align: _del, auto: _del } } 
  * @returns {Promise<{path: string, rev: number|null, source: string}|null>}
  */
 async function findDepth(scene, flag, src) {
+  // a baked depth of this map (depth-paint.md §13: the GM's edits written into a 16-bit file) comes first: it is per map and
+  // newer than anything the scene names; "undo bake" gives the map its previous depth back
+  const bk = bakedOf(scene?.flags?.[MODULE_ID], src);
+  if (bk) return { path: bk.path, rev: null, source: "baked", ground: bk.ground, tag: bk.tag };
   const stale = !!flag.depth && foreignSidecar(flag.depth, src);
   if (flag.depth && !stale) return { path: flag.depth, rev: null, source: "scene" };
   const known = autoEntryOf(scene?.flags?.[MODULE_ID], src).depth;
@@ -437,7 +443,7 @@ function startDrape(v) {
   const my = v.my;
   v.drapeP = import("./drape.mjs").then((m) => {
     if (job !== my || view !== v) return;
-    v.drape = m.createDrape({ v, frameState, tileFilterClass, runJob, uploadRect, warmTiles, mapRect });
+    v.drape = m.createDrape({ v, frameState, tileFilterClass, runJob, uploadRect, warmTiles, mapRect, hidden: () => damageHidden });
     if (v.drape && !v.tileLinkP) warmTiles(v);
     if (v.drape && v.phase === "live") v.drape.wentLive();
   }).catch((e) => console.warn(`${MODULE_ID} | destruction drape`, e));
@@ -457,7 +463,9 @@ async function load(v) {
   v.depth = found;
   v.src = src;
   // the alignment measured for this map and depth file (per map: levels / a swapped background; bughunt r4)
-  let { align, needsAlign } = pickAlign(scene.flags?.[MODULE_ID], src, found.path);
+  // (a baked depth lies on the map's own grid: no alignment; its clean-up is already in it, its ground is the one it was baked on)
+  const baked = found.source === "baked";
+  let { align, needsAlign } = baked ? { align: null, needsAlign: false } : pickAlign(scene.flags?.[MODULE_ID], src, found.path);
   // GM, first time for this map + depth: auto-align (generator maps drift by up to ~20 px) and store it for everyone
   if (needsAlign && game.user?.isGM) {
     v.status = "aligning";
@@ -491,10 +499,12 @@ async function load(v) {
   if (v.drapeP) await v.drapeP;
   if (!live()) return;
   const holes = v.drape?.holesForLoad(size.w, size.h) ?? null;
-  const r = await runJob("load", {
-    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean, light: v.d.light, holes,
-    canon: v.canon, edits: editsJob(entry, v.canon)
-  });
+  // (what the depth was made from: the clean-up preview decodes it again, depth-view.mjs)
+  v.loadArgs = {
+    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: baked ? found.ground : flag.ground, clean: baked ? false : flag.clean,
+    png16: baked
+  };
+  const r = await runJob("load", { ...v.loadArgs, light: v.d.light, holes, canon: v.canon, edits: editsJob(entry, v.canon) });
   if (!live()) return;
   v.cacheKey = r.cacheKey ?? "";
   if (r.editsError) { v.editsError = r.editsError; console.warn(`${MODULE_ID} | depth edits not applied: ${r.editsError}`); }
@@ -578,7 +588,7 @@ function tick(v) {
 const editsEntry = (scene, key) => cleanEntry(scene?.flags?.[MODULE_ID]?.edits?.[key]);
 /** What the worker reads: the entry's file at the canonical size, else nothing (a resized map: the edits no longer fit). */
 function editsJob(entry, canon) {
-  if (!entry) return null;
+  if (!entry || entry.empty) return null;   // (phase 3: every edit cleared, the history kept)
   if (entry.w !== canon.w || entry.h !== canon.h) {
     console.warn(`${MODULE_ID} | depth edits of ${entry.w}x${entry.h} do not fit this map's ${canon.w}x${canon.h}: not shown`);
     return null;
@@ -934,6 +944,10 @@ Hooks.once("init", () => {
     depth = registerDepthLayer(MODULE_ID, {
       MODULE_ID, view: () => view, refresh, background, frameState, tileFilterClass, program, warmProgram, runJob, writeBase, writeSlope, baseQ,
       requestFull: () => { if (!paintFull) { paintFull = true; refresh("paint"); } },
+      urlOf,
+      /** this client only: moinen-maps' damage (drawing, craters and pits in the depth) hidden while painting */
+      hideDamage: (on) => { if (damageHidden === !!on) return; damageHidden = !!on; view?.drape?.changed(); },
+      hasDamage: () => !!view?.drape,
       distance: () => canvas?.dimensions?.distance ?? canvas?.scene?.grid?.distance ?? 5
     });
   } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
@@ -1005,6 +1019,20 @@ Hooks.once("init", () => {
       undo: () => view?.paint?.undo() ?? false,
       redo: () => view?.paint?.redo() ?? false,
       status: () => view?.paint?.status() ?? null,
+      /** phase 3: clear every edit of this map (asks first unless `confirm` is false; undo / the versions bring them back) */
+      clearAll: (confirm = true) => depth?.clearAll(confirm) ?? false,
+      /** the saved versions of this map, newest first ({path, rev, at, by, empty, current}) */
+      versions: () => depth?.versions() ?? [],
+      /** restore version `i` of versions() (-1 = the generated depth, no edits) */
+      restore: (i) => depth?.restore(i) ?? false,
+      /** write the edited depth into a 16-bit file for this map (asks first unless `confirm` is false) / give the map its previous depth back */
+      bake: (confirm = true) => depth?.bake(confirm) ?? false,
+      unbake: (confirm = true) => depth?.unbake(confirm) ?? false,
+      /** who may paint this scene ({state: free / mine / other, user}); take(): take over (asks first unless `confirm` is false) */
+      lock: () => depth?.lockInfo() ?? null,
+      take: (confirm = true) => depth?.takeOver(confirm) ?? false,
+      /** a shape without the mouse (tests, macros): {tool: rect / poly / ramp / stamp, pts: [{x, y}] in texels of the map's depth} */
+      shape: (spec) => (view?.paint && depth?.mayPaint?.() !== false ? view.paint.shapeOf(spec) : false),
       /** this client's view: the saved edits it shows ({rev, tiles changed by the last hot swap, error}) */
       shown: () => (view ? { rev: view.editsRev ?? 0, swaps: view.swaps ?? 0, lastSwap: view.lastSwap ?? null, error: view.editsError ?? "", cacheKey: !!view.cacheKey } : null)
     },
@@ -1048,6 +1076,8 @@ function autoUnchanged(scene, v) {
   const raw = scene.flags?.[MODULE_ID];
   const known = autoEntryOf(raw, v.src).depth;
   if (v.depth.source === "file" && known && known !== v.depth.path) return false;
+  // a bake / undo bake of this map (depth-paint.md §13)
+  if ((bakedOf(raw, v.src)?.path ?? "") !== (v.depth.source === "baked" ? v.depth.path : "")) return false;
   if (v.alignUsed === undefined) return true;   // a GM still aligning (its own found path came back): the load reads the rest
   return JSON.stringify(pickAlign(raw, v.src, v.depth.path).align) === JSON.stringify(v.alignUsed ?? null);
 }
@@ -1062,8 +1092,14 @@ Hooks.on("updateScene", (scene, change) => {
   if (f === undefined) return;
   // our own writes that change nothing we use now (the found path, the per-map values we just computed and used)
   if (f && !isOp(f) && view) {
-    // the hand-painted depth (depth-paint.md §3.5): a new save is patched into the running view (no reload, no fade)
-    const keys = Object.keys(f).filter((k) => k !== "edits");
+    // the hand-painted depth (depth-paint.md §3.5): a new save is patched into the running view (no reload, no fade); the
+    // painters' lock (phase 3) changes nothing on the map
+    const keys = Object.keys(f).filter((k) => k !== "edits" && k !== "editLock");
+    if ("editLock" in f) depth?.lockChanged(scene);
+    // a bake / undo bake (auto.<map>.baked with its edits entry in one update): the depth is loaded again, no hot swap first
+    const bakeMoved = "auto" in f && !isOp(f.auto) && !autoUnchanged(scene, view) && view.depth
+      && (bakedOf(scene.flags?.[MODULE_ID], view.src)?.path ?? "") !== (view.depth.source === "baked" ? view.depth.path : "");
+    if (bakeMoved) { view.editsRev = editsEntry(scene, view.mapKey)?.rev ?? 0; refresh("bake"); return; }
     if ("edits" in f) editsChanged(scene);
     if (!keys.length) return;
     const own = keys.every((k) => (k === "depth" && f.depth === view.depth?.path) || (k === "auto" && !isOp(f.auto) && autoUnchanged(scene, view)));

@@ -19,6 +19,10 @@
 //   edits), not the generated file. main.mjs writeBase writes painted / hot-swapped bytes into that copy (pristine()) and asks
 //   for a re-patch of the rect when craters lie in it (holesIn / repatch): a ruin on a raised roof stays flat, an undone crater
 //   gives back the painted height. moinen-maps' depthLink v1 contract is unchanged (only its mask is read).
+// - Hide while painting (owner 2026-11-29, depth-paint.md §13): a GM on the Depth layer may hide the destruction on THIS client
+//   (host.hidden()): the depth shows no craters / pits (patched back to the base, as an undone crater; a load skips them) and the
+//   two containers depthLink v1 layers() hands out are set invisible (moinen-maps itself never touches their `visible`). Leaving
+//   the layer or the toggle shows everything again. Nothing is written; other clients and the saved data never change.
 import {
   linkUsable, holeCells, holeDiff, holesBoth, patchJob, writeRect, updateBlocks, screenArea, viewScene, rimTexels
 } from "./drape-core.mjs";
@@ -53,6 +57,8 @@ export function createDrape(host) {
   // flatten state: the hole cells the depth holds now, their geometry, the untouched bytes
   let applied = null, geo = null, pristine = null, busy = false, again = false, timer = 0, patches = 0, patchMs = 0, lastPatch = null;
   let pending = null;   // a texel rect whose base changed under craters (main.mjs writeBase), patched after the current job
+  let hid = null;       // the containers this client made invisible ({objs, fx}) while the destruction is hidden
+  const hidden = () => !!host.hidden?.();
   const live = () => current === api && v.phase === "live" && !!v.filter;
   const rimOf = (tw) => rimTexels(canvas?.dimensions?.size ?? canvas?.scene?.grid?.size, host.mapRect().w, tw);
 
@@ -85,8 +91,27 @@ export function createDrape(host) {
   }
   const detachAll = () => { detach(objs); detach(fx); };
 
+  /** The damage drawing invisible on this client (on) or back as it was (off). */
+  function hideDrawing(on) {
+    if (on) {
+      const L = link.layers();
+      if (hid && hid.objs === L?.objs && hid.fx === L?.fx) return;
+      showDrawing();
+      if (!L?.objs || L.objs.destroyed) return;
+      hid = { objs: L.objs, fx: L.fx ?? null };
+      for (const c of [hid.objs, hid.fx]) if (c && !c.destroyed) c.visible = false;
+    } else showDrawing();
+  }
+  function showDrawing() {
+    if (!hid) return;
+    for (const c of [hid.objs, hid.fx]) if (c && !c.destroyed) c.visible = true;
+    hid = null;
+  }
+
   /** Before each render (main.mjs prerender, after the tiles). */
   function sync() {
+    if (hidden()) { detachAll(); hideDrawing(true); return; }
+    if (hid) showDrawing();
     if (!live() || v.hold || globalThis.CONFIG?.moinensMapParallax?.noDrape) { detachAll(); return; }
     if (!v.tileLinked) { host.warmTiles(v); return; }
     const t0 = performance.now();
@@ -118,6 +143,7 @@ export function createDrape(host) {
 
   /** The hole set to send with the load job (null: none / no link). Remembered as applied once the load comes back. */
   function holesForLoad(w, h) {
+    if (hidden()) return null;
     const H = link.holes?.();
     if (!H?.mask?.length) return null;
     const cells = holeCells(H.mask);
@@ -143,7 +169,7 @@ export function createDrape(host) {
     if (busy) { again = true; return; }
     clearTimeout(timer); timer = 0;
     const H = link.holes?.();
-    const target = H?.mask?.length ? holeCells(H.mask) : null;
+    const target = H?.mask?.length && !hidden() ? holeCells(H.mask) : null;
     const g2 = H ? { mw: H.mw, mh: H.mh, mpx: H.mpx, ox: H.ox, oy: H.oy } : geo;
     const sameGeo = !geo || !g2 || (geo.mw === g2.mw && geo.mh === g2.mh && geo.mpx === g2.mpx && geo.ox === g2.ox && geo.oy === g2.oy);
     let from = applied;
@@ -237,6 +263,7 @@ export function createDrape(host) {
   function destroy() {
     clearTimeout(timer);
     detachAll();
+    showDrawing();
     for (const s of [objs, fx]) { try { s.filter?.destroy(); } catch { /* gone */ } s.filter = null; }
     if (current === api) current = null;
   }
@@ -246,7 +273,8 @@ export function createDrape(host) {
     if (applied) for (let i = 0; i < applied.length; i++) n += applied[i];
     return {
       objs: !!objs.on, fx: !!fx.on, area: objs.on ? { x: objs.area.x, y: objs.area.y, w: objs.area.width, h: objs.area.height } : null,
-      bounds, flat, holes: n, patches, patchMs, lastPatch, pristine: !!pristine, cpuMs, applies: (objs.filter?.applies ?? 0) + (fx.filter?.applies ?? 0)
+      bounds, flat, holes: n, patches, patchMs, lastPatch, pristine: !!pristine, cpuMs, applies: (objs.filter?.applies ?? 0) + (fx.filter?.applies ?? 0),
+      hidden: hidden(), drawingHidden: !!hid
     };
   }
 

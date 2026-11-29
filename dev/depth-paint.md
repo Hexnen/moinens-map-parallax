@@ -568,3 +568,173 @@ Pełne liczby: `dev/depth-paint-phase0.md`. W skrócie [Z]:
 - Prawdziwa gorąca podmiana z dwoma klientami naraz (limit instancji; sprawdzona symulacja w karcie gracza).
 - Zimne pierwsze wygładzanie (6,1 ms) i pierwsza zimna podmiana u gracza (6,3 ms) są tuż ponad 6,06 ms.
 - Polskie napisy na żywo (klient en; klucze sprawdza `test-lang`).
+
+- **Widoczność zniszczeń przy malowaniu (2026-11-29):** właściciel: „Przełącznik widoczności zniszczeń przy malowaniu”. Przełącznik per klient w pasku warstwy; robi go agent fazy 3.
+
+## 13. Budowa: faza 3 (kształty i porządek), 2026-11-29
+
+P10 i P11 bez odpowiedzi właściciela: rotacja wersji z fazy 2 zostaje (KEEP 5, SLOTS 7), wypalanie jest zrobione jako
+osobna, jawna akcja (da się je cofnąć). Resztę zdecydowałem sam [decyzje tymczasowe, do potwierdzenia].
+
+### 13.1 Co zbudowano
+
+- **Nowe narzędzia warstwy** (pasek + przyciski sceny, ikony: prostokąt, wielokąt, schody, stempel):
+  - **Prostokąt / wielokąt na wysokości.** Pole „Wysokość” to okap (nad gruntem). Dach: płaski, dwuspadowy (kalenica wzdłuż
+    głównej osi, dla prostokąta wzdłuż dłuższego boku) albo kopertowy (rośnie z odległością od obrysu do najgłębszego
+    punktu; dla prostokąta to połowa krótszego boku). „Wzniesienie” = kalenica nad okapem. „Krawędź” = miękka krawędź
+    wewnątrz obrysu w kratkach (0–5); obrys zawsze jest granicą zewnętrzną.
+  - Prostokąt: przeciągnij. Wielokąt: klikaj narożniki; zamyka klik w pierwszy (10 px) albo dwuklik; Esc anuluje. Szkic jest
+    rysowany w trakcie.
+  - **Rampa:** przeciągnij od A do B. Pas o promieniu pędzla (miękkość = miękkość pędzla). Końce biorą wysokość mapy pod A i B
+    (mediana w małym kole, 16 bit), więc rampa łączy np. grunt z dachem. Profil: liniowy, gładki albo schody (jeden stopień
+    na kratkę długości).
+  - **Stempel:** klik. Obraz w skali szarości: biel = wysokość + wzniesienie, czerń = wysokość, przezroczystość = bez zmian.
+    Rozmiar = połowa dłuższego boku w kratkach, obrót co stopień. Wbudowane: kopuła, stożek, piramida.
+    **Własne stemple wgrywa MG** przyciskiem w pasku (FilePicker otwarty w `worlds/<świat>/moinens-map-parallax/stamps`).
+    Lista ścieżek jest ustawieniem świata `depthStamps` (najnowsze pierwsze, max 24). Obraz jest zmniejszany do 256 px dłuższego
+    boku i trzymany w pamięci.
+  - Każdy kształt to jedno pole (pokrycie f + cel t na teksel) wpisywane jak „ustaw wysokość” (`texelEdit` set, a = f).
+    Liczy się po wierszach w budżecie klatki, jest jednym krokiem cofania i trafia do autozapisu.
+- **Blokada wielu MG:** flaga sceny `editLock = {user, at}`.
+  - Pierwsza zmiana bierze blokadę; odświeżana co 30 s, póki warstwa jest otwarta. Wyjście z warstwy zapisuje i zwalnia.
+  - Nieaktualna po 90 s albo gdy właściciel jest wylogowany.
+  - Inny MG może tylko oglądać (ostrzeżenie przy próbie malowania). W pasku widzi „Maluje: X” i przycisk „Przejmij” (z pytaniem).
+  - Przejęty klient zapisuje swoje zmiany, przerywa pociągnięcie i dostaje komunikat.
+  - `api.depthPaint.shape()` też respektuje blokadę.
+- **Wersje:** okno „Wersje…” (bieżąca, 5 starszych z datą i autorem, „bez poprawek”, „Wygenerowana głębia”).
+  Przywrócenie robi z wersji nową bieżącą (zapis) i da się je cofnąć Ctrl+Z (zmiana całych kafelków jako jeden krok).
+- **Wyczyść wszystko:** z pytaniem. Zapisuje **pusty wpis** (`path: ""`, `empty: true`), więc historia zostaje i „Wersje”
+  albo Ctrl+Z przywracają poprawki. Pusty wpis nie zajmuje nowego slotu pliku.
+- **Ostrzeżenie „mapa głębi została wygenerowana na nowo”:** gdy `gen` zapisanego wpisu ≠ obecny plik głębi.
+  Pasek oferuje trzy wyjścia: „Zostaw” (zapis z nowym `gen`), „Usuń przesunięcia” (zostają tylko wysokości docelowe, waga 255)
+  i „Usuń wszystko”.
+- **Wypalenie do pliku:** osobny przycisk, z pytaniem.
+  - Zapisuje głębię tej mapy ze wszystkimi poprawkami jako 16-bitowy PNG w skali szarości (własny koder, `png16.mjs`) do
+    `worlds/<świat>/moinens-map-parallax/baked/<scena>-<mapa>-<tag>.png`.
+  - Wpis jest **per mapa**: `flags.<moduł>.auto.<klucz mapy>.baked = {path, ground, w, h, at, by, tag, prev}`.
+  - Warstwa poprawek tej mapy zaczyna od zera. Wygenerowany plik zostaje nietknięty.
+  - `findDepth` bierze wypalony plik pierwszy. Ładuje go dokładnie: dekoder 16 bit, bez dopasowania i bez czyszczenia; grunt to
+    ten z chwili wypalenia.
+  - „Cofnij wypalenie” przywraca `prev` (poprzedni wpis poprawek i ewentualne wcześniejsze wypalenie).
+  - Poprawki na wypalonej głębi mają własne pliki (`<mapa>-b<tag>`), więc nie nadpisują plików sprzed wypalenia.
+- **Podgląd „Czyszczenie”:** co zmieniło czyszczenie z fazy 1. Czerwony = odjęło wysokość, niebieski = dosypało.
+  - Pełny kolor przy ±0,1; te same barwy co „Różnica”.
+  - Tekstura R8 z zadania workera `cleanDiff`: plik dekodowany jeszcze raz, przed minus po czyszczeniu. Wysyłana paskami 512 kB na klatkę.
+- **Podgląd „Cieniowanie”:** szara płaskorzeźba z własnych spadków głębi (różnice centralne), światło z północnego zachodu.
+  Doły lekko podbarwione.
+- **Przełącznik „Ukryj zniszczenia”** (prośba właściciela 2026-11-29). Ustawienie w pasku, per klient, zapamiętane jak inne
+  opcje paska; działa tylko na warstwie Głębia i tylko u tego MG.
+  - Ukrywa kontenery `objs` i `fx` z `depthLink.layers()` (rysunek zniszczeń i efekty wejścia) przez `visible = false`.
+    moinen-maps nigdy nie dotyka ich `visible`.
+  - Drape przestaje wycinać kratery i doły: cel łatki = null, łata wraca do bazy, `holesForLoad` = null. MG maluje więc
+    poprawioną bazę bez dziur.
+  - Wyjście z warstwy, odznaczenie albo zniszczenie drape przywraca oba.
+  - Koszt przy wyłączonym = 0 (jedno porównanie w `sync()` drape'a, który i tak działa).
+  - Nie zmienia sceny, zapisu ani tego, co widzą inni.
+  - Ogień, dym i pogoda moinen-maps to inne systemy i zostają widoczne.
+- Pliki: nowe `scripts/depth-shape-core.mjs` (czyste: pola kształtów, stemple, blokada, wersje, wpis wypalenia), `scripts/png16.mjs`,
+  `dev/test-depth-shape.mjs`; zmienione `depth-edit-core`, `depth-io` (zadania `cleanDiff`, `readEdits`, `encodePng16`, ładowanie
+  16 bit), `depth-paint`, `depth-layer`, `depth-bar`, `depth-view(-core)`, `drape`, `main`, `styles/depth.css`, `lang/en|pl.json`
+  (59 kluczy), testy `test-depth-edit`, `test-depth-view`, `test-lang`.
+
+### 13.2 Decyzje tymczasowe (do potwierdzenia)
+
+1. Wersje: KEEP 5 / SLOTS 7 bez zmian (P10 bez odpowiedzi).
+2. Wypalanie jest, ale tylko jako jawna akcja z pytaniem i z „Cofnij wypalenie” (P11 bez odpowiedzi). Jest per mapa, nie per
+   scena: inne sceny z tą samą mapą też dostają wypaloną głębię. Ustawienia zakładki Paralaksa „grunt” i „czyszczenie” nie
+   dotyczą wypalonej mapy (ma własny grunt, czyszczenia nie robi się drugi raz).
+3. Wysokość prostokąta/wielokąta = okap nad gruntem; wzniesienie dachu osobno (0–1 jednostki, w pasku w m/ft).
+4. Końce rampy z mapy (nie z pola wysokości); schody = 1 stopień na kratkę.
+5. Stemple wgrywa tylko MG (interpretacja orkiestratora z §10 utrzymana), lista wspólna dla świata.
+6. Blokada miękka (flaga sceny), 30 s / 90 s; przejęcie zawsze z pytaniem.
+7. „Wyczyść wszystko” i przywrócenie wersji zapisują od razu (gracze widzą wynik po zapisie, jak w fazie 2).
+8. Kształty i operacje na całych kafelkach mają w `sync()` dodatkowy zegar: przerwa po 2 ms pracy (pole w ósemkach wierszy).
+   Powód: budżet teksli rośnie na tanim kopiowaniu kafelków, a potem duży dach kopertowy zrobił 10 ms w jednej klatce
+   (zmierzone, poprawione).
+9. „Ukryj zniszczenia” ukrywa też kratery w głębi (nie tylko rysunek), bo inaczej MG malowałby dno dołów zamiast bazy.
+
+### 13.3 Prośba do moinen-maps (nie zmieniałem moinen-maps)
+
+Teraz przełącznik używa publicznego `depthLink.layers()` (v1) i ustawia `visible` na jego kontenerach. To działa, bo
+moinen-maps nie steruje `visible` tych kontenerów. Kruche miejsca: jeśli moinen-maps zacznie przełączać `visible` (np.
+tryb kinowy) albo odtworzy kontenery, nasze ukrycie przepadnie albo się pokłóci. Proponowane API (v2):
+`depthLink.setLocalHidden(on: boolean, owner: string)`. Tylko ten klient: moinen-maps sam ukrywa rysunek i efekty
+zniszczeń, ignoruje ukrycie przy własnych zmianach widoczności i przywraca je przy odtworzeniu kontenerów. Do tego hook
+`moinenMapsDepthLink` z powodem `"localHidden"`.
+
+### 13.4 Testy
+
+- `node dev/run-tests.mjs`: wszystko zielone. Nowy `test-depth-shape` ma 15 testów:
+  - dachy (płaski, dwuspadowy, kopertowy), wielokąt even-odd, rampa (liniowa, gładka, schody, miękkie boki);
+  - stemple (wbudowane, RGBA, obrót); pole w wieży (cel dokładny do kroku 1/16384, miękka krawędź, histogram, doły do −0,3);
+  - blokada, wersje z pustym wpisem, „wygenerowana na nowo”, usuwanie przesunięć, wpis wypalenia i klucz pliku, lista stempli;
+  - PNG16 w obie strony (inflate Node'a, CRC, wszystkie 5 filtrów, odrzucenie 8 bit), `resample16`;
+  - zadania workera `encodePng16` i `cleanBytes`.
+- `test-depth-edit` (17, w tym rotacja z pustym wpisem), `test-depth-view` (11), `test-lang` (3, nowe klucze trybów, dachów,
+  profili, stempli oraz `ask()` / `L()` warstwy).
+
+### 13.5 Na żywo (lane 8, Foundry 14.363, świat invincible, scena The Warehouse, głębia dp2 2551×3325, 1600×900, chrome-headless-shell, RTX 3070 Ti, czas klatki z `gl.finish`) [Z]
+
+moinen-maps na lane: eksport HEAD głównego repo (0.7.12, z `depthLink`), bo drzewo bazowe lane'ów go nie ma.
+
+- **Ukryj zniszczenia:**
+  - Hash bajtów głębi przed włączeniem `d1f2beb4`, z ukryciem `e2460c33` (0 dziur, łata przywróciła bazę), po wyłączeniu znów
+    `d1f2beb4`.
+  - Na zrzucie gruz zniknął, a mapa pod nim jest widoczna; dym i ogień moinen-maps zostały.
+  - Wyjście z warstwy: drape `hidden` false, 19 878 dziur z powrotem.
+- **Kształty myszą** (zimne pierwsze użycie po przeładowaniu, maks. klatka):
+  - prostokąt dwuspadowy 4,4 ms; wielokąt L kopertowy (klikanie) 2,9 ms; rampa schodkowa 2,5–2,8 ms;
+  - kopuła 4,8 ms; wgrany stempel (gwiazda) 2,5 ms;
+  - 0 klatek ponad 6,06 ms.
+  - Profile sprawdzone odczytem bajtów: kalenica wzdłuż dłuższego boku, okap → kalenica 61 → 92, rampa grunt → dach w 3
+    stopniach (siatka 350 px), kopuła symetryczna.
+- **Duże kształty przez API po przywróceniu 222 kafelków** (najgorszy przypadek budżetu):
+  - przed poprawką dach kopertowy 800×700 teksli dał 10,4 ms;
+  - po poprawce (§13.2 p. 8): przywróć 3,9 / cofnij 3,9 / wyczyść 4,7 / prostokąt kopertowy 4,3 / wielokąt dwuspadowy 4,4 /
+    długa rampa 3,8 / kopuła rozmiar 6 4,5 / gwiazda rozmiar 6 4,0 ms;
+  - praca na klatkę ≤ 3,4 ms, 0 klatek ponad.
+- **Wersje:**
+  - przywrócenie starszej wersji 5,6 ms maks.; cofnięcie daje dokładnie poprzedni hash;
+  - „Wygenerowana głębia” daje dokładnie hash bez poprawek (`e2460c33`);
+  - sloty plików bez kolizji, wszystkie pliki historii istnieją; okno „Wersje…” na zrzucie.
+- **Wyczyść wszystko** (z oknem pytania): hash = wygenerowana, w historii pusty wpis; Ctrl+Z przywraca dokładnie, autozapis
+  robi nowy plik.
+- **Wypalenie** (z oknem): 0,75 s.
+  - Hash po przeładowaniu głębi z pliku 16 bit = hash przed wypaleniem.
+  - Po przeładowaniu strony dalej identyczny (`a500330d` z kraterami); ładowanie szybsze (bez dopasowania).
+  - Malowanie na wypalonej głębi zapisuje do `…-b<tag>.0.png`.
+  - „Cofnij wypalenie”: hash = stan sprzed wypalenia.
+- **Ostrzeżenie o nowej generacji:**
+  - podmiana pliku głębi na moge3 → pasek z ostrzeżeniem;
+  - „Usuń przesunięcia”: dab „podnieś” znika, kształty zostają, ostrzeżenie znika;
+  - powrót do dp2 → „Zostaw” → hash dokładnie jak przed dabem.
+- **Blokada** (symulowana w jednej karcie, bo dwie przeglądarki naraz łamią zasadę jednej karty: drugi użytkownik
+  „aktywny” na niby, jego blokada wpisana do flagi):
+  - komunikat „przejął… zapisano”, pasek „Maluje: Test Gracz 1”;
+  - mysz i `shape()` nic nie malują (ostrzeżenie);
+  - „Przejmij” z oknem → blokada moja; wyjście z warstwy zwalnia flagę.
+- **Podglądy:** „Cieniowanie” czytelne (zrzut). „Czyszczenie” gotowe w 2,1 s; przełączenie przed poprawką paska wysyłki
+  6,1 ms (1 klatka), po zmianie na 512 kB 2,2 ms. Podłoga jest jasnoniebieska, bo czyszczenie dociąga ją do gruntu.
+- **Gracz (Test Gracz 1)** po zapisie i przeładowaniu, osobno dla trzech stanów:
+  - poprawki: `a500330d` = MG;
+  - pusty wpis po „Wyczyść wszystko”: `d1f2beb4` = MG;
+  - wypalona mapa: `5c45e699` = MG.
+  - Brak paska i przycisku, 0 błędów w konsoli; bezczynna klatka maks. 3,3 ms.
+- MG z zamkniętą warstwą: bezczynna klatka maks. 2,0 ms.
+- Film: `dev/videos/depth-paint/shapes-stamps-hide.webm` (dach dwuspadowy, wielokąt kopertowy, rampa, kopuła, wgrany stempel,
+  przełącznik zniszczeń, mapa z paralaksą).
+- Sprzątanie lane 8:
+  - flagi sceny i ustawienia modułu usunięte (`depthStamps`, `worldLight`), moduł wyłączony;
+  - pliki testowe świata usunięte; junction modułu usunięty, junction moinen-maps z powrotem na bazie;
+  - serwer zatrzymany, lock usunięty, sloty oddane.
+  - Folder `C:\mmwt-p3depth` (eksport moinen-maps dla lane'a) został: blokada bezpieczeństwa nie pozwoliła mi go usunąć.
+
+### 13.6 Niesprawdzone
+
+- Dwóch MG naprawdę naraz (blokada sprawdzona symulacją w jednej karcie) i gorąca podmiana u gracza po kształtach / wypaleniu
+  (sprawdzone ładowanie po przeładowaniu; mechanizm podmiany ten sam co w fazie 2).
+- Wybór pliku w samym oknie FilePicker (okno otwiera się w folderze stempli; wybór zasymulowany wywołaniem jego callbacku po
+  wgraniu pliku).
+- Koszt klatki w chwili przełączenia „Ukryj zniszczenia” (łata 35–82 ms w workerze; klatki wtedy niemierzone).
+- GTX 1080, DPR 2, polskie napisy na żywo (klient en; klucze sprawdza `test-lang`).
+- Wypalanie bardzo dużych map (zmierzone tylko 2551×3325: 0,75 s).

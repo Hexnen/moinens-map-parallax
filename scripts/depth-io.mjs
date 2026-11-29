@@ -6,6 +6,8 @@
 // on top of the generated depth, and the worker KEEPS the generated heights G (16 bit) and the edit layer of the last load (one
 // slot, `cache`): a GM's paint session starts from them ("paintPrep"), a save encodes the layer here ("encodeEdits"), and a
 // new save seen by another client is patched in place ("reedit": only the changed tiles, no reload, no fade).
+// Phase 3: a saved version read back for "restore" ("readEdits"), the bake (B as a 16-bit PNG, "encodePng16"; a baked depth is
+// read in its 16 bits, png16.mjs) and the "clean-up" preview (what the clean-up changed, "cleanDiff").
 import { drawTransform } from "./core.mjs";
 import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
@@ -15,6 +17,7 @@ import { holeDiff, patchJob, patchRegion, writeRect, slopeReach } from "./drape-
 import {
   EditLayer, to16, LUT, H16, applyEdits, composeRect, decodeRGBA, encodeRGBA, changedTiles, toGrid, growRect, mergeRects, histOf, rangeOf
 } from "./depth-edit-core.mjs";
+import { encodePng16, decodePng16, resample16 } from "./png16.mjs";
 
 const makeCanvas = (w, h) => (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h)
   : Object.assign(document.createElement("canvas"), { width: w, height: h }));
@@ -41,21 +44,48 @@ function pixelsOf(bmp, w, h, transform = null) {
  */
 export async function loadDepth(job) {
   const t0 = performance.now();
+  const { D, srcW, srcH } = await heightsOf(job);
+  const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: true });
+  Object.assign(r, await withEdits(S, r, job));
+  if (job.light) { const ts = performance.now(); r.g = slopeMap(S, job.w, job.h); r.slopeMs = performance.now() - ts; }
+  // moinen-maps craters already on screen (drape-core.mjs): flattened before anything is uploaded; the untouched bytes come back
+  // too (a hole that goes away later is restored from them)
+  if (job.holes) Object.assign(r, flattenAll(r, job));
+  // tiles: the coarse max grid for the flat-floor test (tiles.mjs flatUnder; 1/64 of the depth, one pass)
+  r.blocks = blockMax(r.q, job.w, job.h);
+  return { ...r, w: job.w, h: job.h, srcW, srcH, ms: performance.now() - t0 };
+}
+
+/**
+ * The heights (0..1, job.w x job.h, aligned to the map) of a load job's depth file. A baked depth (`png16`, a 16-bit greyscale
+ * PNG made by the bake on the canonical grid, no alignment) keeps its 16 bits; anything else goes through the canvas (8 bits).
+ */
+async function heightsOf(job) {
+  if (job.png16) {
+    const res = await fetch(job.url);
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    const p = await decodePng16(await res.arrayBuffer());
+    if (p) return { D: resample16(p.v, p.w, p.h, job.w, job.h), srcW: p.w, srcH: p.h };
+  }
   const bmp = await bitmapOf(job.url);
   try {
     const tr = drawTransform(job.mapW, job.mapH, bmp.width, bmp.height, job.w, job.h, job.align);
-    const rgba = pixelsOf(bmp, job.w, job.h, tr);
-    const D = heightsFromRgba(rgba, job.w, job.h);
-    const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: true });
-    Object.assign(r, await withEdits(S, r, job));
-    if (job.light) { const ts = performance.now(); r.g = slopeMap(S, job.w, job.h); r.slopeMs = performance.now() - ts; }
-    // moinen-maps craters already on screen (drape-core.mjs): flattened before anything is uploaded; the untouched bytes come back
-    // too (a hole that goes away later is restored from them)
-    if (job.holes) Object.assign(r, flattenAll(r, job));
-    // tiles: the coarse max grid for the flat-floor test (tiles.mjs flatUnder; 1/64 of the depth, one pass)
-    r.blocks = blockMax(r.q, job.w, job.h);
-    return { ...r, w: job.w, h: job.h, srcW: bmp.width, srcH: bmp.height, ms: performance.now() - t0 };
+    return { D: heightsFromRgba(pixelsOf(bmp, job.w, job.h, tr), job.w, job.h), srcW: bmp.width, srcH: bmp.height };
   } finally { bmp.close?.(); }
+}
+
+/** The clean-up preview: 128 + what the clean-up took away (red, > 128) or filled in (blue, < 128), +-CLEAN_SPAN = full. */
+export const CLEAN_SPAN = 0.1;
+export function cleanBytes(D, S) {
+  const d = new Uint8Array(D.length);
+  for (let i = 0; i < D.length; i++) d[i] = 128 + Math.max(-127, Math.min(127, Math.round(((D[i] - S[i]) / CLEAN_SPAN) * 127)));
+  return d;
+}
+async function cleanDiff(job) {
+  const { D } = await heightsOf(job);
+  if (job.clean === false) return { d: new Uint8Array(D.length).fill(128), w: job.w, h: job.h, none: true };
+  const { S } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: true, keep: true });
+  return { d: cleanBytes(D, S), w: job.w, h: job.h };
 }
 
 /** The worker's one kept depth: {key, w, h, ground, G16, E (canonical), hist (of the bytes before craters), light, sigma}. */
@@ -166,6 +196,18 @@ async function reedit(job) {
   return { rects, ...rangeOf(c.hist, c.ground), tiles: tiles.length };
 }
 
+/** A saved version of the edit layer (restore): its tiles (or an error: the file is gone). */
+async function readEditsJob(job) {
+  const E = await readEdits(job);
+  return { tiles: E.toList(), w: E.w, h: E.h };
+}
+
+/** The bake: 16-bit heights -> PNG bytes. */
+async function bakePng(job) {
+  const png = await encodePng16(job.b, job.w, job.h);
+  return { png: png.buffer.byteLength === png.length ? png.buffer : png.slice().buffer };
+}
+
 /** Node tests only (dev/test-depth-io.mjs): the kept depth. */
 export const testHooks = { set: (c) => { cache = c; }, get: () => cache };
 
@@ -179,11 +221,14 @@ export async function handle(kind, job) {
     case "slope": return slopeRect(job);
     case "encodeEdits": return encodeEdits(job);
     case "reedit": return reedit(job);
+    case "readEdits": return readEditsJob(job);
+    case "encodePng16": return bakePng(job);
+    case "cleanDiff": return cleanDiff(job);
     default: throw new Error(`unknown job ${kind}`);
   }
 }
 /** Kinds that need no canvas (they also run in a worker that has no OffscreenCanvas). */
-export const NO_CANVAS = new Set(["patch", "paintPrep", "slope"]);
+export const NO_CANVAS = new Set(["patch", "paintPrep", "slope", "encodePng16"]);
 /** Every ArrayBuffer of a job result (typed arrays one or two levels down, and in arrays of objects): moved, not copied. */
 export function transferables(r) {
   const out = new Set();

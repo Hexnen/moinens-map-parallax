@@ -5,9 +5,9 @@
 import { clamp, leanAt, marchHeight, stepsFor, sourceAt } from "./core.mjs";
 import { RELIEF_SQUARES } from "./light.mjs";
 
-/** Preview modes (phase 1; "diff" = phase 2: what the GM painted, needs a paint session; "clean" / "shade" = phase 3). The
- * shader's uMode is the index. */
-export const VIEW_MODES = Object.freeze(["off", "gray", "ramp", "contours", "band", "diff"]);
+/** Preview modes (phase 1; "diff" = phase 2: what the GM painted, needs a paint session; "clean" = phase 3: what the clean-up
+ * changed, from a worker job; "shade" = phase 3: a grey relief lit from the north-west). The shader's uMode is the index. */
+export const VIEW_MODES = Object.freeze(["off", "gray", "ramp", "contours", "band", "diff", "clean", "shade"]);
 export const RAMPS = Object.freeze(["turbo", "viridis"]);
 export const BLEND_DEFAULT = 0.6;
 /** The clean-up's floor band (core.mjs snapFloor lo / hi): the "ground band" mode paints it yellow. */
@@ -36,7 +36,9 @@ export function cleanView(raw) {
     // by the scene's lighting), true = above everything in the interface group (true colours, covers the tokens)
     top: o.top === true,
     // contour step in scene units; null = automatic
-    step: Number.isFinite(step) && step > 0 ? clamp(step, STEP_RANGE[0], STEP_RANGE[1]) : null
+    step: Number.isFinite(step) && step > 0 ? clamp(step, STEP_RANGE[0], STEP_RANGE[1]) : null,
+    // owner 2026-11-29: hide moinen-maps' destruction on this client while the Depth layer is open (drawing and craters / pits)
+    hideDamage: o.hideDamage === true
   };
 }
 

@@ -8,6 +8,8 @@
 import { VIEW_MODES, RAMP_GLSL, BAND_HI, contourStep, cleanView, TOP_Z } from "./depth-view-core.mjs";
 import { capPx } from "./core.mjs";
 import { tilePadding } from "./tiles.mjs";
+import { stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
+import { RELIEF_SQUARES } from "./light.mjs";
 
 /** primary group sort layer: above tiles (500), under drawings (600) and tokens (700) at the map's elevation */
 const SORT_LAYER = 550;
@@ -24,7 +26,9 @@ void main(void){
 }`;
 
 // uMode: 1 gray, 2 ramp, 3 contours (over gray, blended with the map), 4 ground band, 5 difference (phase 2: the GM's edits,
-// red = raised, blue = lowered, from the paint session's R8 texture, 128 = unchanged). Output premultiplied.
+// red = raised, blue = lowered, from the paint session's R8 texture, 128 = unchanged), 6 clean-up (phase 3: red = the clean-up
+// took height away, blue = it filled in; an R8 texture from the worker's "cleanDiff" job, same colours as 5), 7 shade (phase 3:
+// a grey relief from the depth's own slopes, lit from the north-west; uShadeK = texels to height px). Output premultiplied.
 export const FS = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -38,6 +42,8 @@ uniform float uHMax;
 uniform float uStep;
 uniform sampler2D uDiff;
 uniform int uHasDiff;
+uniform vec2 uTexel;
+uniform float uShadeK;
 ${RAMP_GLSL}
 const vec3 PIT = vec3(0.15, 0.40, 1.0);
 // a line of about w px around each integer of x (constant width at every zoom)
@@ -47,7 +53,19 @@ float line(float x, float w){
   return 1.0 - smoothstep(0.5 * w, 0.5 * w + 1.0, d);
 }
 void main(void){
-  if (uMode == 5) {
+  if (uMode == 7) {
+    // central differences over 2 texels (linear filtering: the 8-bit steps blur a little), Lambert from the north-west, 45 deg up
+    float hl = texture(uDepth, vUv - vec2(uTexel.x, 0.0)).r, hr = texture(uDepth, vUv + vec2(uTexel.x, 0.0)).r;
+    float hu = texture(uDepth, vUv - vec2(0.0, uTexel.y)).r, hd = texture(uDepth, vUv + vec2(0.0, uTexel.y)).r;
+    vec3 n = normalize(vec3((hl - hr) * uShadeK, (hu - hd) * uShadeK, 2.0));
+    float l = clamp(dot(n, normalize(vec3(-1.0, -1.0, 1.4))), 0.0, 1.0);
+    float h0 = texture(uDepth, vUv).r;
+    vec3 c = vec3(0.18 + 0.82 * l);
+    if (h0 < uGround - 0.5 / 255.0) c = mix(c, PIT, 0.45);
+    fragColor = vec4(c * uBlend, uBlend);
+    return;
+  }
+  if (uMode == 5 || uMode == 6) {
     if (uHasDiff == 0) { fragColor = vec4(0.0); return; }
     float dd = (texture(uDiff, vUv).r * 255.0 - 128.0) / 127.0, m = abs(dd);
     float a = uBlend * clamp(m * 6.0, 0.0, 1.0);
@@ -93,7 +111,8 @@ export function createPreview(host, v) {
     .addAttribute("aUvs", new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2)
     .addIndex([0, 1, 2, 0, 2, 3]);
   const shader = PIXI.Shader.from(VS, FS, {
-    uDepth: v.depthTex, uMode: 1, uRamp: 0, uBlend: 0.6, uGround: v.info.ground, uHMax: v.info.hMax, uStep: 0.1, uDiff: v.depthTex, uHasDiff: 0
+    uDepth: v.depthTex, uMode: 1, uRamp: 0, uBlend: 0.6, uGround: v.info.ground, uHMax: v.info.hMax, uStep: 0.1, uDiff: v.depthTex, uHasDiff: 0,
+    uTexel: new Float32Array([1 / v.info.w, 1 / v.info.h]), uShadeK: 1
   });
   const mesh = new PIXI.Mesh(geometry, shader);
   mesh.name = "mmpx-depth-preview";
@@ -101,6 +120,8 @@ export function createPreview(host, v) {
   mesh.sortLayer = SORT_LAYER;
   mesh.sort = 0;
   let opts = cleanView(null), bg = null, geoKey = "", filter = null, linked = false, ready = false, frames = 0, dead = false;
+  // the clean-up preview's texture (phase 3): asked of the worker the first time the mode shows, sent up in strips
+  const clean = { state: "", base: null, tex: null, error: "", ms: 0 };
   const u = shader.uniforms;
   mesh.visible = false;
 
@@ -145,6 +166,21 @@ export function createPreview(host, v) {
     u.uBlend = opts.blend;
     u.uStep = Math.max(1e-4, contourStep(opts, v.info, host.distance()).h);
     mesh.visible = ready && opts.mode !== "off";
+    if (opts.mode === "clean") wantClean();
+  }
+
+  /** The clean-up's difference of this view's depth (worker "cleanDiff": the file decoded again, before - after the clean-up). */
+  function wantClean() {
+    if (clean.state || !v.loadArgs) return;
+    clean.state = "loading";
+    const t0 = performance.now();
+    host.runJob("cleanDiff", v.loadArgs).then((r) => {
+      if (dead) return;
+      if (r.w !== v.info.w || r.h !== v.info.h) throw new Error("size");
+      clean.base = depthBaseTexture(stripResource(r.d, r.w, r.h));
+      clean.tex = new PIXI.Texture(clean.base);
+      clean.state = "upload"; clean.none = !!r.none; clean.ms = performance.now() - t0;
+    }).catch((e) => { if (!dead) { clean.state = "error"; clean.error = String(e?.message ?? e); console.warn("moinens-map-parallax | clean-up preview", e); } });
   }
 
   /** Before each render: placement (every 30 frames), the lean filter on / off with the parallax, the depth's range. */
@@ -152,9 +188,19 @@ export function createPreview(host, v) {
     if (dead) return;
     if (frames++ % 30 === 0 || !mesh.parent) place();
     u.uGround = v.info.ground; u.uHMax = v.info.hMax;
-    const dt = opts.mode === "diff" ? v.paint?.diffTexture() ?? null : null;
+    let dt = opts.mode === "diff" ? v.paint?.diffTexture() ?? null : null;
+    if (opts.mode === "clean" && clean.state === "upload") {
+      uploadStep(r, clean.base, 1 << 19);
+      if (clean.base.resource.done) clean.state = "ready";
+    }
+    if (opts.mode === "clean" && clean.state === "ready") dt = clean.tex;
     u.uHasDiff = dt ? 1 : 0;
     u.uDiff = dt ?? v.depthTex;
+    if (opts.mode === "shade") {
+      // texels -> the same px as the map's width: a height unit is RELIEF_SQUARES squares (x2: a readable relief)
+      const m = host.background(), sceneW = m?._texture?.orig?.width ? Math.abs(m.localTransform?.a ?? 1) * m._texture.orig.width : 0;
+      u.uShadeK = sceneW > 0 ? (2 * RELIEF_SQUARES * (canvas.dimensions?.size ?? 100) * v.info.w) / sceneW : 50;
+    }
     const lean = opts.lean && linked && !!v.filter && (v.d.parallax || v.parLin > 0);
     if (lean) {
       if (!filter) {
@@ -168,13 +214,14 @@ export function createPreview(host, v) {
 
   function destroy() {
     dead = true;
+    try { clean.tex?.destroy(); clean.base?.destroy(); } catch { /* gone */ }
     try { mesh.parent?.removeChild(mesh); } catch { /* gone */ }
     try { mesh.filters = null; filter?.destroy(); } catch { /* gone */ }
     try { mesh.destroy(); geometry.destroy(); shader.destroy(); } catch { /* gone */ }
   }
 
   function status() {
-    return { mode: opts.mode, top: opts.top, group: mesh.parent === canvas.interface ? "interface" : "primary", placed: !!mesh.parent, visible: mesh.visible, ready, lean: !!mesh.filters?.length, linked, elevation: mesh.elevation, sortLayer: SORT_LAYER, step: u.uStep };
+    return { clean: { state: clean.state, none: !!clean.none, ms: clean.ms, error: clean.error }, mode: opts.mode, top: opts.top, group: mesh.parent === canvas.interface ? "interface" : "primary", placed: !!mesh.parent, visible: mesh.visible, ready, lean: !!mesh.filters?.length, linked, elevation: mesh.elevation, sortLayer: SORT_LAYER, step: u.uStep };
   }
 
   place();

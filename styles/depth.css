@@ -76,3 +76,15 @@
 .mmpx-depth-bar .mmpx-db-state[data-state="Unsaved"] { color: #f0c674; }
 .mmpx-depth-bar .mmpx-db-state[data-state="Saving"] { color: #a9cbff; }
 .mmpx-depth-bar .mmpx-db-state[data-state="PaintError"] { color: #ff8a80; }
+/* phase 3: shape fields wrap, the poly hint, the lock, the "generated again" warning, the versions dialog */
+.mmpx-depth-bar .mmpx-db-group { flex-wrap: wrap; }
+.mmpx-depth-bar .mmpx-db-hint { color: #9a9790; font-style: italic; }
+.mmpx-depth-bar .mmpx-db-lock { display: inline-flex; align-items: center; gap: 6px; color: #f0c674; white-space: nowrap; }
+.mmpx-depth-bar .mmpx-db-gen { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: #f0c674; }
+.mmpx-depth-bar .mmpx-db-txt {
+  width: auto; height: 22px; min-height: 0; margin: 0; padding: 0 8px; line-height: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 3px; background: rgba(0, 0, 0, 0.35); color: #f2f0ec; font-size: 12px; cursor: pointer;
+}
+.mmpx-depth-bar .mmpx-db-txt:hover { background: rgba(255, 255, 255, 0.12); }
+.mmpx-vers { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.mmpx-ver { display: flex; align-items: center; gap: 6px; }

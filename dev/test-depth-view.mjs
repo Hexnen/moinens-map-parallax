@@ -12,12 +12,15 @@ const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${n
 const near = (a, b, e = 1e-9, m = "") => assert.ok(Math.abs(a - b) <= e, `${m} ${a} vs ${b}`);
 
 t("options: defaults, junk, clamps", () => {
-  assert.deepEqual(cleanView(null), { mode: "off", last: "gray", ramp: "turbo", blend: BLEND_DEFAULT, lean: true, top: false, step: null });
+  assert.deepEqual(cleanView(null), { mode: "off", last: "gray", ramp: "turbo", blend: BLEND_DEFAULT, lean: true, top: false, step: null, hideDamage: false });
+  assert.equal(cleanView({ hideDamage: true }).hideDamage, true); assert.equal(cleanView({ hideDamage: "yes" }).hideDamage, false);
   const v = cleanView({ mode: "ramp", last: "off", ramp: "viridis", blend: 3, lean: false, step: -2 });
   assert.equal(v.mode, "ramp"); assert.equal(v.last, "gray"); assert.equal(v.ramp, "viridis"); assert.equal(v.blend, 1);
   assert.equal(v.lean, false); assert.equal(v.step, null);
   assert.equal(cleanView({ mode: "diff" }).mode, "diff");   // (phase 2: the difference preview)
-  assert.equal(cleanView({ mode: "clean" }).mode, "off");  // (phase 3 mode: not offered yet)
+  assert.equal(cleanView({ mode: "clean" }).mode, "clean");  // (phase 3: the clean-up and the shaded relief)
+  assert.equal(cleanView({ mode: "shade" }).mode, "shade");
+  assert.equal(cleanView({ mode: "nope" }).mode, "off");
   assert.equal(cleanView({ step: "2.5" }).step, 2.5);
   assert.equal(cleanView({ blend: "" }).blend, BLEND_DEFAULT);
   assert.equal(cleanView({ blend: 0 }).blend, 0);
