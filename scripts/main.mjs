@@ -370,17 +370,24 @@ function start(cold) {
   v.linkP = warmProgram(canvas.app.renderer, p, live).catch(() => false).finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
   // tiles have their own program (tiles.mjs): linked in the background too, only when the scene has tiles (else on demand)
   if (canvas.tiles?.placeables?.length) warmTiles(v);
-  // moinen-maps' damage layers (drape.mjs, dev/destruction.md): only when it is active and offers depthLink v1
-  if (mmLink()) {
-    v.drapeP = import("./drape.mjs").then((m) => {
-      if (job !== my || view !== v) return;
-      v.drape = m.createDrape({ v, frameState, tileFilterClass, runJob, uploadRect, warmTiles, mapRect });
-      if (v.drape && !v.tileLinkP) warmTiles(v);
-    }).catch((e) => console.warn(`${MODULE_ID} | destruction drape`, e));
-  }
+  // moinen-maps' damage layers (drape.mjs, dev/destruction.md): only when it is active and offers depthLink v1. On a page load
+  // the first canvasReady comes BEFORE "ready", where moinen-maps publishes its api: the ready hook below starts it then.
+  startDrape(v);
   v.tick = () => tick(v);
   canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
   if (!cold) v.frames = 2;
+}
+
+/** The damage drape of view `v` (once), when moinen-maps offers its link now; a view already live takes the shown holes at once. */
+function startDrape(v) {
+  if (!v || v.drapeP || v.chores || !v.d?.on || !mmLink()) return;
+  const my = v.my;
+  v.drapeP = import("./drape.mjs").then((m) => {
+    if (job !== my || view !== v) return;
+    v.drape = m.createDrape({ v, frameState, tileFilterClass, runJob, uploadRect, warmTiles, mapRect });
+    if (v.drape && !v.tileLinkP) warmTiles(v);
+    if (v.drape && v.phase === "live") v.drape.wentLive();
+  }).catch((e) => console.warn(`${MODULE_ID} | destruction drape`, e));
 }
 
 async function load(v) {
@@ -676,6 +683,8 @@ Hooks.once("ready", () => {
       game.settings.set(MODULE_ID, S.worldLight, worldLight()).catch((e) => console.warn(`${MODULE_ID} | migrate worldLight`, e));
     }
   } catch (e) { console.warn(`${MODULE_ID} | migrate worldLight`, e); }
+  // the scene drawn before "ready" (every page load, every seat): moinen-maps' api exists only now (after all ready listeners)
+  setTimeout(() => startDrape(view), 0);
 });
 
 Hooks.on("canvasTearDown", () => stop());

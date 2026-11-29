@@ -297,3 +297,18 @@ Nic nie zacommitowane.
 - Warstwa efektów (`fx`) ma filtr tylko w czasie wejścia + 600 ms ogona.
 - Zamiast kafli trzymana jest pełna kopia nietkniętej głębi i spadków (tylko na scenach z dziurami), do przywracania.
 - Łaty liczy worker (zadanie `patch`); wątek główny tylko wpisuje i wysyła prostokąt.
+
+## 9. Gracz (Test Gracz 1) vs MG na żywo (2026-11-29)
+
+- **Błąd znaleziony i poprawiony:** po wczytaniu strony (każdy gracz, MG po przeładowaniu) szkody nie były kładzione, a kratery
+  poziomu 3 nie spłaszczone, aż do restartu widoku. Przyczyna: Foundry rysuje scenę (`canvasReady`) PRZED `ready`, a moinen-maps
+  wystawia `api.destruction.depthLink` dopiero w `ready`, więc `mmLink()` przy pierwszym starcie widoku = null. Poprawka:
+  `main.mjs startDrape(v)` (wołane w `start` i z hooka `ready` przez `setTimeout 0`; widok już żywy dostaje `wentLive()`).
+  Test: `dev/test-ready-drape.mjs` (prawdziwy main.mjs na atrapach Foundry; bez poprawki pada).
+- [Z, lane 8, The Warehouse z głębią DP2, kafel-wycinek + kafel uniesiony] po poprawce gracz = MG: hash głębi i mapy spadków
+  bajt w bajt (stan wyjściowy, po bombie na zbiorniku: łata na żywo u MG = spłaszczenie przy wczytaniu u gracza, po cofnięciu =
+  stan wyjściowy), te same uniformy (wychylenie, limit, światło), te same filtry kafli i wysokość kafla uniesionego, drape `objs`.
+  Gracz: „Wyłącz u mnie paralaksę” = samo światło bez przeładowania; „Wyłącz u mnie światło” = restart do samej paralaksy.
+  Brak błędów konsoli modułu u gracza. Film: `dev/videos/player/gm-vs-player.webm` + `_strip.jpg`.
+- Nie sprawdzone: gracz połączony W TRAKCIE wybuchu / cofnięcia MG (limit dwóch instancji: serwer + jedna karta; gracz
+  sprawdzony jako dołączający później + lokalny replay wejścia), mgła / wizja tokenów gracza (wizja wyłączona na czas testu).
