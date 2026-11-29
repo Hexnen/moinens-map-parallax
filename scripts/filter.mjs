@@ -12,14 +12,15 @@
 import { MAX_STEPS, BISECT } from "./core.mjs";
 import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1 } from "./light.mjs";
 import {
-  PROBE_TEXELS, WALL_PX, STRETCH, WALL_TOP, WALL_FOOT, GROUND_SHADE, EDGE_MODES, EDGE_DEFAULT, EDGE_STRENGTH_DEFAULT, EDGE_STRENGTH_RANGE, edgeModeIndex
+  PROBE_TEXELS, WALL_PX, STRETCH, WALL_TOP, WALL_FOOT, GROUND_SHADE, GROUND_TAPS, SAME_AS_GROUND, WALL_CONTRAST,
+  EDGES_KEY, EDGES_DEFAULT, OLD_EDGE_KEYS, edgeModeFor
 } from "./edge-core.mjs";
 
 /**
- * The steep-edge look of this client (edge-core.mjs; prototype): {mode, strength}, set by main.mjs from the client settings
- * (never read per frame from game.settings). Both filter classes copy it into their uniforms on every apply.
+ * The steep-edge switch of this client (edge-core.mjs): {on}, set from the client setting (never read per frame from
+ * game.settings). Both filter classes copy it into uEdge on every apply (the map and plain tiles: auto; destruction: ground).
  */
-export const edgeLook = { mode: EDGE_DEFAULT, strength: EDGE_STRENGTH_DEFAULT };
+export const edgeLook = { on: EDGES_DEFAULT };
 
 export const VS = `#version 300 es
 in vec2 aVertexPosition;
@@ -97,8 +98,7 @@ uniform float uHMin;
 uniform float uHMax;
 uniform float uTexPerPx;      // depth texels per screen px
 uniform float uMaxSteps;
-uniform float uEdge;          // steep edges: 0 as stretched, 1 walls, 2 ground (edge-core.mjs)
-uniform float uEdgeStr;       // their strength 0..1
+uniform float uEdge;          // steep edges: 0 as stretched, 1 auto (wall / ground), 2 ground (edge-core.mjs)
 ${light ? `uniform sampler2D uSlope;   // RG8 companded slopes (height units per depth texel)
 uniform vec2 uDepthSize;      // depth texels
 uniform vec2 uLightS;         // light (screen px, flat map)
@@ -157,20 +157,33 @@ ${tile ? `  if (uTileH >= 0.0) {
   d = -L * (h - uGround);
   if (dot(d, d) < 1e-4) { d = vec2(0.0); return orig; }
 ${tile ? "  }\n" : ""}  vec4 c = src(d, gx, gy);
-  // steep edges (edge-core.mjs edgeStep): the side of a tall thing reads the roof folded down (walls) or the ground mirrored
-  // across the foot (ground) instead of one edge texel stretched; only pixels the march found on such a side
+  // steep edges (edge-core.mjs edgeStep / pictureAgrees): the side of a tall thing reads the roof folded down (a wall) or the
+  // ground mirrored across the foot instead of one edge texel stretched; only pixels the march found on such a side
   if (uEdge > 0.5 && hit >= 0.0) {
     vec2 u = L / max(m, 1e-6);
     float kpx = ${PROBE_TEXELS.toFixed(1)} / max(uTexPerPx, 1e-4);
     float top = max(hitTop, H(uvOf(d + u * kpx))), foot = min(h, H(uvOf(d - u * kpx)));
     float below = (top - h) * m;
-    float w = smoothstep(${WALL_PX[0].toFixed(2)}, ${WALL_PX[1].toFixed(2)}, below) * smoothstep(${STRETCH[0].toFixed(2)}, ${STRETCH[1].toFixed(2)}, (top - foot) * m / (2.0 * kpx)) * uEdgeStr;
+    float w = smoothstep(${WALL_PX[0].toFixed(2)}, ${WALL_PX[1].toFixed(2)}, below) * smoothstep(${STRETCH[0].toFixed(2)}, ${STRETCH[1].toFixed(2)}, (top - foot) * m / (2.0 * kpx));
     if (w > 0.0) {
       float f = clamp((top - h) / max(top - foot, 1e-4), 0.0, 1.0);
-      bool walls = uEdge < 1.5;
-      vec4 e = src(d + u * (walls ? below : -(h - foot) * m), gx, gy);
-      float tone = walls ? mix(${WALL_TOP.toFixed(3)}, ${WALL_FOOT.toFixed(3)}, f) : 1.0 - ${GROUND_SHADE.toFixed(3)} * (1.0 - f);
-      c = mix(c, vec4(e.rgb * tone, e.a), w);
+      vec4 e = vec4(0.0);
+      float a = 0.0;
+      if (uEdge < 1.5) {
+        // auto: the wall, unless the picture shows no edge here (the stretched rim has the ground's colour) and the wall would
+        // stand out from it - AI depth off the picture (a light patch, a doorway): a dark block on a plain floor
+        e = src(d + u * below, gx, gy);
+        e.rgb *= mix(${WALL_TOP.toFixed(3)}, ${WALL_FOOT.toFixed(3)}, f);
+        vec3 g1 = src(d - u * (${(GROUND_TAPS[0] / PROBE_TEXELS).toFixed(1)} * kpx), gx, gy).rgb, g2 = src(d - u * (${(GROUND_TAPS[1] / PROBE_TEXELS).toFixed(1)} * kpx), gx, gy).rgb;
+        float same = 1.0 - smoothstep(${SAME_AS_GROUND[0].toFixed(3)}, ${SAME_AS_GROUND[1].toFixed(3)}, max(length(c.rgb - g1), length(c.rgb - g2)));
+        a = 1.0 - same * smoothstep(${WALL_CONTRAST[0].toFixed(3)}, ${WALL_CONTRAST[1].toFixed(3)}, length(c.rgb - e.rgb));
+      }
+      if (a < 1.0) {
+        // the ground: mirrored across the foot, a little darker right under the roof
+        vec4 g = src(d - u * ((h - foot) * m), gx, gy);
+        e = mix(vec4(g.rgb * (1.0 - ${GROUND_SHADE.toFixed(3)} * (1.0 - f)), g.a), e, a);
+      }
+      c = mix(c, e, w);
     }
   }
 ${tile ? `  // the tile moves with the surface it lies on: where that surface shows no tile, the pixel is empty (the map shows through)
@@ -333,7 +346,7 @@ export function filterClass() {
       super(VS, fragmentSource(light), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(),
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
-        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0, uEdgeStr: 1,
+        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
         ...(light ? {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
@@ -376,7 +389,7 @@ export function filterClass() {
         u.uKZ = 0;
         if (this.light) { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
       }
-      u.uEdge = edgeModeIndex(edgeLook.mode); u.uEdgeStr = edgeLook.strength;
+      u.uEdge = edgeModeFor(edgeLook.on);
       this.applies++;
       filterManager.applyFilter(this, input, output, clearMode);
       this.cpuMs += performance.now() - t0;
@@ -399,7 +412,7 @@ export function tileFilterClass() {
       super(VS_TILE, fragmentSource(light, true), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uAlpha: 1, uTileH: -1,
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
-        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0, uEdgeStr: 1,
+        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
         ...(light ? {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
@@ -446,7 +459,8 @@ export function tileFilterClass() {
         u.uKZ = 0;
         if (this.light) { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
       }
-      u.uEdge = edgeModeIndex(edgeLook.mode); u.uEdgeStr = edgeLook.strength;
+      // (destruction containers: the ground; tiles: as the map)
+      u.uEdge = edgeModeFor(edgeLook.on, this.container);
       this.applies++;
       filterManager.applyFilter(this, input, output, clearMode);
     }
@@ -455,24 +469,19 @@ export function tileFilterClass() {
 }
 
 /**
- * The steep-edge client settings (prototype, dev/edge-quality.md): a mode (off / walls / ground) and a strength, taken live into
- * `edgeLook` (no restart: both are uniforms of the one program). Called from main.mjs registerSettings (init).
+ * The steep-edge client switch (dev/edge-quality.md): on by default, taken live into `edgeLook` (no restart: a uniform of the one
+ * program). The prototype's two settings (mode, strength) are gone: their stored values are removed, nothing carries over (the
+ * owner wants one look, on). Called from main.mjs registerSettings (init).
  */
 export function registerEdgeSettings(moduleId) {
-  const F = foundry.data.fields;
-  const read = () => {
-    try { edgeLook.mode = game.settings.get(moduleId, "edgeMode"); } catch { /* default */ }
-    try { edgeLook.strength = Number(game.settings.get(moduleId, "edgeStrength")); } catch { /* default */ }
-  };
-  game.settings.register(moduleId, "edgeMode", {
-    name: "MMPX.Settings.EdgeMode.Name", hint: "MMPX.Settings.EdgeMode.Hint", scope: "client", config: true,
-    type: new F.StringField({ choices: Object.fromEntries(EDGE_MODES.map((m) => [m, `MMPX.Settings.EdgeMode.${m[0].toUpperCase()}${m.slice(1)}`])), initial: EDGE_DEFAULT }),
-    onChange: read
-  });
-  game.settings.register(moduleId, "edgeStrength", {
-    name: "MMPX.Settings.EdgeStrength.Name", hint: "MMPX.Settings.EdgeStrength.Hint", scope: "client", config: true,
-    type: new F.NumberField({ min: EDGE_STRENGTH_RANGE[0], max: EDGE_STRENGTH_RANGE[1], step: EDGE_STRENGTH_RANGE[2], initial: EDGE_STRENGTH_DEFAULT, nullable: false }),
-    onChange: read
+  const read = () => { try { edgeLook.on = game.settings.get(moduleId, EDGES_KEY) !== false; } catch { /* default */ } };
+  game.settings.register(moduleId, EDGES_KEY, {
+    name: "MMPX.Settings.Edges.Name", hint: "MMPX.Settings.Edges.Hint", scope: "client", config: true,
+    type: new foundry.data.fields.BooleanField({ initial: EDGES_DEFAULT }), onChange: read
   });
   read();
+  try {
+    const store = game.settings.storage.get("client");
+    for (const k of OLD_EDGE_KEYS) store?.removeItem?.(`${moduleId}.${k}`);
+  } catch { /* nothing stored */ }
 }

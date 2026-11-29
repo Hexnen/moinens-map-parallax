@@ -1,4 +1,4 @@
-# Strome krawędzie: „prawdziwe ściany” i „lepsze wypełnienie gruntu” (prototyp)
+# Strome krawędzie: jeden automatyczny wygląd
 
 Oznaczenia: [Z] zmierzone / sprawdzone, [T] testy node, [W] wniosek, niezweryfikowany.
 
@@ -8,92 +8,115 @@ Promień paralaksy, który trafia w bok wysokiej rzeczy (ściana budynku, konten
 wysokość gdzieś między gruntem a dachem, ale kolor zawsze z tych samych kilku tekseli na krawędzi głębi. Cały bok to jeden
 piksel krawędzi rozciągnięty w długi pas. Przy mocnym wychyleniu pas ma kilkadziesiąt pikseli ekranu.
 
-## Co robi prototyp
+## Decyzja właściciela (2026-11-29)
 
-Jedno przełączanie po stronie klienta (Ustawienia modułu, `edgeMode`): **Wył. (rozciąganie)** / **Ściany** / **Grunt**,
-domyślnie Wył., oraz suwak `edgeStrength` 0–1 (domyślnie 1). Oba działają na żywo (to uniformy tego samego programu, bez
-restartu i bez nowej kompilacji), więc przed/po da się porównać na tej samej klatce.
+Nic do przełączania. Jeden wygląd, domyślnie włączony, najlepszy wszędzie: „Ściany” na budynkach, kontenerach i terenie,
+„Grunt” na warstwach zniszczeń moinen-maps, bez ciemnego bloku tam, gdzie głębia AI nie zgadza się z obrazem.
 
-Wykrywanie (wspólne dla obu pomysłów, `scripts/edge-core.mjs`, bliźniak JS shadera):
-- marsz i tak czyta wysokość w kroku, który trafił; to jest „góra” krawędzi. Dwa dodatkowe odczyty głębi 2 teksle przed i za
-  trafieniem (wzdłuż kierunku wychylenia) dają górę i stopę ściany;
-- piksel jest „na ścianie”, gdy pokazuje powierzchnię co najmniej ~1–2 px ekranu poniżej góry krawędzi, a wysokość w oknie
-  próbek rośnie szybciej niż ~1 px na px (łagodne zbocza terenu zostają jak były). Przejście jest płynne (smoothstep), więc na
-  krawędzi dachu nie ma szwu.
+## Co robi teraz (`scripts/edge-core.mjs`, `scripts/filter.mjs`)
 
-**1. Ściany.** Dach jest „złożony w dół” przez krawędź: piksel czyta mapę tak daleko za krawędzią, jak głęboko leży pod górą
-ściany. Ściana ma więc kolor i fakturę dachu przy krawędzi w skali 1:1 (nie jeden rozciągnięty piksel), a ton schodzi od 0,8
-pod okapem do 0,5 przy stopie (ciemniej przy gruncie).
+Wykrywanie jak w prototypie: marsz i tak czyta wysokość w kroku, który trafił („góra” krawędzi); dwa dodatkowe odczyty głębi
+2 teksle przed i za trafieniem dają górę i stopę ściany. Piksel jest „na ścianie”, gdy pokazuje powierzchnię co najmniej
+~1–2 px ekranu poniżej góry, a wysokość rośnie szybciej niż ~1 px na px (łagodne zbocza zostają). Przejście płynne.
 
-**2. Grunt.** Odsłonięty pas jest traktowany jako grunt: piksel czyta grunt przed stopą krawędzi, odbity lustrzanie przez
-stopę (tak daleko przed stopą, jak wysoko jest nad nią). Tuż pod okapem trochę cienia (do 30 %), dalej czysty grunt. Budynek
-wygląda wtedy jak bryła bez widocznego boku.
+- **Mapa i zwykłe kafle (tryb auto):** ściana. Dach jest „złożony w dół” przez krawędź (piksel czyta mapę tak daleko za
+  krawędzią, jak głęboko leży pod górą), ton 0,8 pod okapem do 0,5 przy stopie.
+- **Test obrazu (nowe):** zanim ściana zostanie użyta, shader porównuje kolor rozciągniętej krawędzi (to, co pokazałoby
+  zwykłe rozciąganie) z gruntem przed krawędzią (2 odczyty: 4 i 8 tekseli przed trafieniem). Jeśli oba są tego samego koloru
+  (odległość RGB < 0,05–0,12, płynnie), obraz nie ma w tym miejscu żadnej krawędzi, a głębia ma; jeśli przy tym ściana
+  odbiegałaby od tego koloru (> 0,15–0,30, płynnie), byłaby blokiem na gładkiej podłodze. Tylko wtedy pas wypełnia grunt
+  (odbity przez stopę, jak „Grunt”). Ściana podobna do krawędzi zostaje ścianą (ciemne podwórze, ciemna ściana).
+  Bliźniak JS: `pictureAgrees()`; ściana jako `edgeStep()`.
+- **Warstwy zniszczeń moinen-maps (program kafli w trybie kontenera, drape.mjs):** zawsze grunt. Gruz z brzegu dołu i
+  spłaszczonego dachu nie ciągnie się w pasy po ścianie.
+- Tryb to uniform `uEdge` tego samego programu: 0 rozciąganie, 1 auto, 2 grunt. Filtr tła daje 1, filtr kafla daje 1 albo 2
+  (`this.container`). Brak nowych wariantów programu, brak kompilacji przy przełączaniu [T].
 
-**Zniszczenia.** Ten sam krok jest w programie kafli (kafle leżące na mapie i warstwy zniszczeń moinen-maps, tryb kontenera
-drape). Warstwa zniszczeń na boku budynku albo w ścianie krateru czyta więc swoją własną treść złożoną (Ściany) albo odbitą
-(Grunt), zamiast ciągnąć gruz z brzegu krateru w długi pas.
+## Ustawienie i migracja
 
-## Koszt
+- Jedno ustawienie klienta `edges` („Strome krawędzie”, bool, domyślnie **wł.**), jako bezpiecznik do porównania. Działa na
+  żywo (uniform).
+- Ustawienia prototypu `edgeMode` i `edgeStrength` nie są już rejestrowane; ich zapisane wartości są usuwane z localStorage
+  przy starcie. Nic nie przechodzi dalej: prototyp był domyślnie wyłączony i służył tylko do porównań, a właściciel chce jeden
+  wygląd włączony. Siła zawsze 1.
+- Klucze językowe: `MMPX.Settings.Edges.Name/Hint` (en, pl); stare `EdgeMode.*`, `EdgeStrength.*` usunięte (test-lang to
+  sprawdza) [T].
 
-GPU, izolowany pomiar [Z] (offline: prawdziwy filtr modułu na PIXI 7 Foundry, chrome-headless-shell, ANGLE D3D11, RTX 3070 Ti,
-1600×900, timer query na całym renderze, siła 1, cap 0,12, 200–300 klatek na tryb):
+## Weryfikacja offline [Z]
 
-| scena / widok | Wył. med | Ściany med | Grunt med | dodatek |
-|---|---|---|---|---|
-| Industrial Yard, 3 widoki (zoom 2,2) | 0,123–0,162 ms | 0,126–0,165 ms | 0,126–0,165 ms | **+0,003–0,004 ms** |
-| Warehouse Interior, 3 widoki (zoom 1,8) | 0,117–0,129 ms | 0,122–0,135 ms | 0,122–0,135 ms | **+0,005–0,006 ms** |
+`node dev/edge-shots.mjs <katalog> --scene yard|interior [--modes off,on] [--damage] [--video] [--time]` (prawdziwy filtr
+modułu, PIXI 7 Foundry, chrome-headless-shell, ANGLE D3D11, RTX 3070 Ti, 1600×900, głębia MoGe-3 + poprawki właściciela,
+siła 1, cap 0,12). Te same widoki i te same wycinki 320×320 co przy prototypie. Każdy obejrzany.
 
-- To ≤ 0,1 % budżetu 6,06 ms (165 Hz). p95 rośnie tak samo jak mediana.
-- Zimne pierwsze użycie: brak osobnego kosztu. Tryb to uniform, nie wariant programu; nowe linie są w tym samym programie, który
-  moduł już kompiluje w tle przy wejściu na scenę (gl-warm). Pierwsza klatka po przełączeniu mieści się w tych samych p95 [Z].
-- Wszystkie cztery warianty programu (tło / kafel × ze światłem / bez) kompilują się i linkują na GPU [Z].
+- **Industrial Yard a/b/c** (`auto-yard-*_100pct_N.png`, „przed | nowe”): wszędzie wygląd ścian jak w prototypie
+  (ciemniejszy bok kontenera, ściany budynków z fakturą). Test obrazu prawie nigdzie nie zmienia ścian w grunt; pojedyncze
+  piksele w teksturach żwiru, niewidoczne na wycinkach 1:1.
+- **Warehouse Interior a/b/c** (`auto-interior-*`): ściany jak w prototypie. **interior-b_1** (plama światła z okna w
+  drzwiach): ciemny blok z ostrym pionowym cięciem zniknął, światło przechodzi jak przy rozciąganiu; zostaje ~20 px ciemnego
+  boku przy ościeżnicy (tam obraz ma swoją krawędź). Porównanie z prototypem „Ściany”: `auto-interior-b-proto-vs-nowe_100pct_1/2.png`.
+- **Zniszczenia offline** (`auto-dmg-*`, `--damage`): zastępnik warstwy zniszczeń (proceduralny gruz w jednym kontenerze z
+  filtrem kafla w trybie kontenera, głębia pod nim spłaszczona albo z dołem jak w drape-core) przy budynkach i kontenerach
+  Industrial Yard. Przed: gruz z dołu i spłaszczenia ciągnie się w poziome pasy; nowe: gruz zostaje w swoim kształcie, pasy
+  znikają, tło dookoła ma ściany.
+- Film (`auto-yard-przed-nowe.webm`, `auto-interior-przed-nowe.webm`): 5 s, kamera w ruchu, dwie pełne klatki pod sobą
+  („przed” u góry, „nowe” na dole). Osobno sprawdzony wolny przejazd nad drzwiami interior-b i nad kontenerem yard-a (24
+  klatki): bez migotania na kontenerze; przy drzwiach kilka krótkich ciemnych kresek (patrz słabe strony).
+- Całe klatki: `auto-full_yard-a_*.jpg`, `auto-full_interior-b_*.jpg`, `auto-full_dmg-a_*.jpg`.
 
-## Na żywo: scena właściciela (lane 8) [Z]
+## Koszt GPU [Z]
 
-- Kopia sceny „Industrial Yard” z głównego świata (tylko odczyt: kopia bazy scen, ten sam `_id`, poziom, kafel zapadliska,
-  flagi parallaxy z poprawkami głębi i flagi moinen-maps ze zniszczeniami, pliki mapy x4, głębi MoGe-3, poprawek, kafla i
-  wypalonych zniszczeń). moinen-maps na lane: kopia drzewa roboczego właściciela (0.7.12, `C:\mmwt-edgeq2`).
-- Różnice wobec oryginału: bez tokenów, pogoda wyłączona (krople soczewki zasłaniały kadr), gra odpauzowana i UI ukryte na czas
-  zdjęć, siła 1 i cap 0,12 (świat). Światło kursora zostało włączone jak u właściciela (siła 0,25).
-- Zniszczenia: oprócz tych, które już są na scenie, dorobiłem na lane dół (poziom 3) przy krawędzi budynku po prawej i
-  spłaszczenie (poziom 2) na jego dachu (`api.destruction.paint`), potem scena usunięta.
-- Wynik (`live-damage-pit-flatten_100pct_1/2.png`): bez nowego trybu gruz z brzegu dołu i spłaszczenia ciągnie się w długie
-  poziome pasy na ścianę budynku (to jest zgłoszony problem z destruction.md). **Ściany**: pasy zamieniają się w ciemniejszą,
-  krótszą fakturę gruzu, ale wciąż widać schodkowe bloki. **Grunt**: pasy w większości znikają, na ich miejscu grunt; najczystsze.
-- `live-yard-*`, `live-dmg-*`, `live-damage-owner-crater.png`, `live-sinkhole-tile_100pct.png`, `full_live-damage_*.jpg`: to
-  samo na żywo (wycinki 1:1). Ściany kontenerów i skrzyń wyglądają na żywo tak samo jak offline.
-- Ustawienia widać w oknie ustawień (en sprawdzone na żywo: „Steep edges (prototype)”, Off (stretched) / Walls / Ground).
-- Nie mierzyłem na żywo czasu klatki ani nie nagrywałem filmu na lane (to cięższe testy); film i GPU są z harnessu offline,
-  który używa tego samego filtra i tej samej głębi. Nie sprawdzone: gracz, GTX 1080, DPR 2, Warehouse Interior na żywo.
+Ten sam harness, `--time`: 10 klatek pod jednym zapytaniem timera (karta nie zasypia na niskich zegarach), tryby na przemian
+w blokach po 40 próbek, 320 próbek na tryb i widok, trzy przebiegi (`auto-time-*.json`):
 
-## Pliki do porównania (`dev/videos/edge-quality/`)
+| widok | przed (rozciąganie) med | nowe med | dodatek |
+|---|---|---|---|
+| Industrial Yard a/b/c (zoom 2,2) | 0,134–0,177 ms | 0,156–0,182 ms | **+0,004–0,009 ms** typowo (rozrzut −0,007…+0,027: szum) |
+| Warehouse Interior a/b/c (zoom 1,8) | 0,156–0,165 ms | 0,165–0,175 ms | **+0,007–0,016 ms** |
 
-- `yard-*_100pct_N.png`, `interior-*_100pct_N.png`: wycinki 1:1 (320×320 px ekranu) miejsc, gdzie tryby różnią się
-  najbardziej, w kolejności Wył. | Ściany | Grunt.
-- `full_yard-a_*.jpg`, `full_interior-b_*.jpg`: całe klatki 1600×900 tych samych widoków.
-- `yard-before-walls-ground.webm`, `interior-before-walls-ground.webm`: kamera w ruchu (5 s), trzy panele obok siebie,
-  wycinek 600×900 z tej samej klatki.
-- Zrobione `node dev/edge-shots.mjs <katalog> --scene yard|interior [--video] [--time]` (pliki scen: mapa x4, głębia MoGe-3 i
-  zapisane poprawki głębi właściciela; siła 1, cap 0,12).
+- ≤ 0,3 % budżetu 6,06 ms (165 Hz). p95 bez wyraźnej zmiany. Dodatkowe odczyty (3 tekstury: grunt 2×, ściana; odbicie gruntu
+  tylko gdy test go wybiera) są tylko na pikselach boku.
+- Zmierzone tylko tło. Program kafla (zniszczenia) robi tam mniej (grunt, bez testu obrazu); nie mierzyłem go osobno.
+- Brak osobnego kosztu zimnego startu: te same cztery programy co dotąd (tło / kafel × ze światłem / bez), kompilowane w tle
+  przy wejściu na scenę. Wszystkie cztery kompilują się i linkują na GPU (`edge-shots` wypisuje `compile`) [Z].
 
-## Słabe strony
+## Testy [T]
 
-- **Ściany:** złożony dach to lustrzane odbicie. Przy dachach z wyraźnym wzorem przy okapie (okna świetlików, skrzynie) widać
-  „podwojony” wzór na ścianie. Kolor zawsze z dachu, więc ściana kontenera ma kolor jego dachu, a nie boku.
-- **Ściany:** głębia AI ma krawędzie nie tam, gdzie obraz. Gdzie głębia mówi „ściana”, a na obrazie jest jasna podłoga (plama
-  światła z okna w Warehouse Interior, przejście w drzwiach), Ściany robią ciemny prostokąt z ostrą pionową krawędzią. To prawda
-  geometrii głębi, ale wygląda gorzej niż jasne rozciągnięcie.
-- **Grunt:** lustro gruntu przy dużym wychyleniu kopiuje obiekty leżące przed budynkiem (jasna plama, linie, skrzynki) do pasa
-  za nim. Budynek zaczyna „wisieć”, bo nie ma boku.
-- Oba: tylko piksele, których marsz trafił w bok; ostre załamanie wysokości wewnątrz jednego teksla wciąż daje 1–2 px przejścia.
+`node dev/run-tests.mjs` przechodzi. `dev/test-edge.mjs`: przełącznik i tryby (auto dla mapy i kafli, grunt dla kontenerów,
+wył. wszędzie), geometria ściany i gruntu, test obrazu (plama światła → grunt, prawdziwa krawędź → ściana, ciemna ściana na
+ciemnym gruncie → ściana, płynne przejście), shader we wszystkich czterech wariantach ma te same liczby co bliźniak, oba filtry
+ustawiają `uEdge` z przełącznika, stare ustawienia nie są rejestrowane i są usuwane. `dev/test-lang.mjs`: klucze `Edges.*`
+są, klucze prototypu nie.
 
-## Rekomendacja
+## Słabe strony, które zostały
 
-- **Do dalszej pracy: Ściany jako domyślny wygląd budynków i kontenerów.** Na ścianach budynków, kontenerów i skrzyń daje
-  najwięcej: zamiast białej lub szarej smugi jest ciemniejszy bok z fakturą, który czyta się jak ściana. Koszt pomijalny.
-- **Grunt jest lepszy dla zniszczeń i dla płaskich obiektów** (gruz na brzegu krateru, spłaszczony dach, niskie skrzynie):
-  usuwa długie pasy najczyściej. Na wysokich budynkach budynek „wisi”, bo nie ma boku.
-- Najlepsza wersja to pewnie połączenie: Ściany dla tła, Grunt dla warstw zniszczeń (program kafli / drape). Kosztuje to tyle
-  samo; potrzebny tylko drugi uniform dla filtra kafli. Do decyzji właściciela.
-- Przed wydaniem: zmiękczyć ostre pionowe cięcie tam, gdzie głębia nie zgadza się z obrazem (np. nie przyciemniać ściany, gdy
-  kolor złożonego dachu bardzo różni się od rozciągniętego), sprawdzić gracza i słabsze GPU. Dziś domyślnie Wył.
+- **Krótkie ciemne kreski przy plamie światła** (interior-b): gdy odczyt gruntu trafi w kreskę tuszu na podłodze, test uznaje
+  krawędź za prawdziwą i te piksele dostają ścianę. Kilka kresek po ~10×3 px; w ruchu skaczą. Mediana z 3 odczytów gruntu je
+  usuwa, ale dodaje jasne kropki w ciemnych ścianach podwórza, więc zostało „maksimum z 2”. [Z]
+- **Lustro dachu na ścianie:** dach z wyraźnym wzorem przy okapie (świetliki, skrzynie) daje „podwojony” wzór; kolor ściany
+  zawsze z dachu (bok kontenera ma kolor jego dachu). Bez zmian wobec prototypu; nie znalazłem taniej poprawki bez straty.
+- **Grunt kopiuje rzeczy sprzed budynku** przy dużym wychyleniu (dotyczy teraz tylko zniszczeń i miejsc, gdzie test wybrał
+  grunt, czyli niskich pasów).
+- Oba: ostre załamanie wysokości wewnątrz jednego teksla wciąż daje 1–2 px przejścia.
+- Test obrazu patrzy na kolor, nie na sens: krawędź budynku, którego dach ma kolor gruntu, a bok wyszedłby dużo ciemniejszy,
+  dostanie grunt zamiast ściany. Na obu scenach nie widziałem takiego miejsca. [W]
+
+## Czego nie sprawdziłem
+
+- Na żywo (lane): nowa wersja nie była uruchomiona w Foundry. Lane 20 był zajęty przez inny test przez cały czas pracy, a
+  zasada to jeden serwer lane naraz. Zniszczenia sprawdzone tylko offline na zastępniku, nie na prawdziwej warstwie moinen-maps
+  (gruz z moinen-maps, efekty `fx`, kafel zapadliska). Ustawienie w oknie ustawień i usunięcie starych kluczy nie widziane na
+  żywo.
+- Gracz, GTX 1080, DPR 2, scena ze światłem kursora (warianty ze światłem kompilują się, test-edge sprawdza źródło, ale zdjęć
+  nie robiłem).
+
+## Historia: prototyp (1d2805a)
+
+Prototyp miał ustawienie `edgeMode` (Wył. / Ściany / Grunt, domyślnie Wył.) i `edgeStrength` 0–1. Pliki prototypu w
+`dev/videos/edge-quality/` (bez przedrostka `auto-`): `yard-*`, `interior-*` (Wył. | Ściany | Grunt), `live-*` (na żywo, lane 8,
+kopia sceny Industrial Yard z prawdziwymi zniszczeniami: dół poziom 3 i spłaszczenie poziom 2), `*-before-walls-ground.webm`.
+
+- Koszt prototypu (pomiar jedną klatką na zapytanie): +0,003–0,006 ms dla Ścian i Gruntu.
+- Wnioski prototypu, które dały obecny wygląd: Ściany najlepsze na budynkach i kontenerach; Grunt najczystszy na zniszczeniach
+  (na żywo: pasy z brzegu dołu i spłaszczenia w większości znikają, Ściany zostawiały schodkowe bloki); Ściany robiły ciemny
+  prostokąt z ostrym pionowym cięciem tam, gdzie głębia AI mówi „ściana”, a obraz pokazuje jasną podłogę (plama światła w
+  drzwiach Warehouse Interior) — to naprawia test obrazu.

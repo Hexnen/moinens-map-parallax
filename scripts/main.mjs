@@ -123,7 +123,7 @@ function registerSettings() {
     type: new F.StringField({ choices: { full: "MMPX.Settings.Quality.Full", light: "MMPX.Settings.Quality.Light" }, initial: "full" }),
     onChange: () => refresh("setting")
   });
-  registerEdgeSettings(MODULE_ID);   // steep edges (prototype, dev/edge-quality.md)
+  registerEdgeSettings(MODULE_ID);   // steep edges: one client switch, on (dev/edge-quality.md)
 }
 
 // ------------------------------------------------------------------ scene inputs
