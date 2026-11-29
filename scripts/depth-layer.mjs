@@ -19,17 +19,17 @@
 // Phase 3 (design §13): the shape tools (rect, polygon, ramp, stamp; drafted in the session, outlined on the ring), the multi-GM
 // soft lock (flags.<module>.editLock = {user, at}: taken by the first edit, written again every 30 s, let go when the layer
 // closes; another GM sees who paints and may take over), the versions dialog, "clear all", the "depth generated again" warning,
-// the bake / undo bake, the uploaded stamps (a world list of image paths) and "hide the destruction while painting" (this
-// client only: main.mjs / drape.mjs).
+// the bake / undo bake, the uploaded stamps (image paths: one flag key per stamp on the adding GM's User, merged with
+// the old world list) and "hide the destruction while painting" (this client only: main.mjs / drape.mjs).
 import { cleanView, toggleView, withMode, keyClashes, DEPTH_LAYER_Z } from "./depth-view-core.mjs";
 import { cleanBrush, sizeStep, strengthStep, BRUSHES, SHAPES } from "./depth-edit-core.mjs";
-import { lockState, LOCK_REFRESH_MS, versionList, genChanged, cleanStamps, addStamp, stampDir, bakedOf } from "./depth-shape-core.mjs";
+import { lockState, LOCK_REFRESH_MS, versionList, genChanged, mergeStamps, stampUpdate, stampDir, bakedOf } from "./depth-shape-core.mjs";
 
 export const LAYER = "mmpxDepth";
 const KEY = "depthPreview";
 const SETTING = "depthView";
 const BRUSH_SETTING = "depthBrush";
-/** World list of uploaded stamp pictures (data paths; GMs add them through the bar's file picker). */
+/** Old world list of uploaded stamp pictures (data paths); only read now, new ones go per key on the adding GM's User (MPX-5). */
 export const STAMPS_SETTING = "depthStamps";
 const drawable = (t) => BRUSHES.includes(t) || SHAPES.includes(t) || t === "pick";
 /** Reasons a scene shows no effect that a GM's preview may still load the depth for (switches only; not video / no map). */
@@ -481,7 +481,9 @@ export function registerDepthLayer(MODULE_ID, host) {
 
   // ---------------------------------------------------------------- phase 3: stamps (owner: "uploadable own shapes")
 
-  const stampList = () => cleanStamps(read(STAMPS_SETTING));
+  // per-key writes on the adding GM's own User document, merged for reading (MPX-5, depth-shape-core.mjs stampKey / mergeStamps);
+  // the old world list is only read
+  const stampList = () => mergeStamps(read(STAMPS_SETTING), (game.users?.contents ?? []).map((u) => u.flags?.[MODULE_ID]?.stamps));
   /** The file picker in the world's stamp folder (upload there or pick any image); the pick joins the world's list. */
   async function addStampDialog() {
     const FP = foundry.applications?.apps?.FilePicker?.implementation ?? globalThis.FilePicker;
@@ -492,7 +494,8 @@ export function registerDepthLayer(MODULE_ID, host) {
       type: "image", current: dirs[dirs.length - 1],
       callback: async (path) => {
         if (!path) return;
-        await game.settings.set(MODULE_ID, STAMPS_SETTING, addStamp(stampList(), path));
+        const at = game.time?.serverTime ?? Date.now();
+        await game.user.update(stampUpdate(MODULE_ID, game.user.flags?.[MODULE_ID]?.stamps, path, at, _del));
         ctl.setBrush({ stamp: path });
       }
     }).render(true);

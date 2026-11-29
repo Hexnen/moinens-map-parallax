@@ -6,7 +6,7 @@ import { deflateSync, inflateSync } from "node:zlib";
 import {
   polyField, rectField, rampField, stampField, fieldRow, stampFieldRows, rampShare, polyArea, builtinStamp, stampFromRgba, stampSize,
   lockState, LOCK_STALE_MS, versionList, genChanged, withoutOffsets, bakedOf, editFileKey, bakePath, cleanStamps, addStamp, stampLabel,
-  STAMPS_MAX
+  STAMPS_MAX, stampKey, mergeStamps, stampUpdate
 } from "../scripts/depth-shape-core.mjs";
 import {
   EditLayer, BIAS, DSCALE, LUT, H16, TILE_N, to16, histOf, editedHeight, nextEntry, KEEP
@@ -179,6 +179,47 @@ await t("stamp list: clean, newest first, no duplicates, built-ins never stored"
   assert.deepEqual(addStamp(["a.png", "b.png"], "b.png"), ["b.png", "a.png"]);
   assert.equal(addStamp(Array.from({ length: 40 }, (_, i) => `s${i}.png`), "n.png").length, STAMPS_MAX);
   assert.equal(stampLabel("builtin:cone"), "cone"); assert.equal(stampLabel("worlds/w/stamps/Tower Top.webp"), "Tower Top");
+});
+
+await t("stamp list (MPX-5): two GMs adding at once both survive; per-key writes, never the whole list", () => {
+  // a tiny model of Foundry's update with dotted keys on one document's flags (merge per key; the deletion operator removes)
+  const DEL = Symbol("del");
+  const apply = (doc, upd) => {
+    for (const [p, v] of Object.entries(upd)) {
+      const parts = p.split("."), last = parts.pop();
+      let o = doc; for (const k of parts) o = (o[k] ??= {});
+      if (v === DEL) delete o[last]; else o[last] = v;
+    }
+  };
+  const M = "mod", legacy = ["old/a.png", "old/b.png"];
+  const gmA = {}, gmB = {}, flags = (u) => u.flags?.[M]?.stamps;
+  // both read their (empty) own flag before either write lands; the two updates touch different documents and keys
+  const uA = stampUpdate(M, flags(gmA), "w/x.png", 100, DEL), uB = stampUpdate(M, flags(gmB), "w/y.png", 101, DEL);
+  assert.deepEqual(Object.keys(uA), [`flags.${M}.stamps.${stampKey("w/x.png")}`]);
+  apply(gmA, uA); apply(gmB, uB);
+  assert.deepEqual(mergeStamps(legacy, [flags(gmA), flags(gmB)]), ["w/y.png", "w/x.png", "old/a.png", "old/b.png"]);
+  // the old whole-list write lost one: each GM wrote addStamp(list he read, his path)
+  const read = legacy; let world = addStamp(read, "w/x.png"); world = addStamp(read, "w/y.png");
+  assert.ok(!world.includes("w/x.png"));
+  // the same GM on two tabs: two keys on his own document, both kept
+  apply(gmA, stampUpdate(M, {}, "w/z.png", 102, DEL));
+  assert.deepEqual(mergeStamps([], [flags(gmA)]), ["w/z.png", "w/x.png"]);
+  // re-adding moves it to the top (same key, newer time), legacy duplicates and built-ins dropped, bad entries ignored
+  apply(gmA, stampUpdate(M, flags(gmA), "w/x.png", 200, DEL));
+  assert.deepEqual(Object.keys(flags(gmA)).length, 2);
+  assert.deepEqual(mergeStamps(["w/z.png", "builtin:dome"], [flags(gmA), { bad: { path: 3 }, b2: "x", b3: { path: "builtin:cone", at: 9 } }, null, []]),
+    ["w/x.png", "w/z.png"]);
+  // the own flag stays at most STAMPS_MAX: the oldest own entries are deleted in the same update
+  const big = {};
+  for (let i = 0; i < STAMPS_MAX; i++) apply(big, stampUpdate(M, flags(big), `p${i}.png`, i, DEL));
+  const u = stampUpdate(M, flags(big), "new.png", 999, DEL);
+  assert.equal(u[`flags.${M}.stamps.${stampKey("p0.png")}`], DEL);
+  apply(big, u);
+  assert.equal(Object.keys(flags(big)).length, STAMPS_MAX);
+  assert.equal(mergeStamps([], [flags(big)])[0], "new.png");
+  // keys: no dots or slashes, stable, distinct
+  for (const p of ["a/b.c.png", "worlds/w x/é.webp"]) assert.match(stampKey(p), /^s[0-9a-z]+$/);
+  assert.equal(stampKey(" a.png "), stampKey("a.png")); assert.notEqual(stampKey("a.png"), stampKey("b.png"));
 });
 
 await t("PNG16: round trip exact (odd sizes, extremes), the zlib stream valid, CRCs right", async () => {

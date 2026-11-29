@@ -296,6 +296,46 @@ export function cleanStamps(raw) {
   return out.slice(0, STAMPS_MAX);
 }
 export const addStamp = (list, path) => cleanStamps([path, ...cleanStamps(list)]);
+// Uploaded stamps are written per key, never as a whole list (cleanup MPX-5, sync-primitives P2): a world setting's value is
+// one JSON string, so two GMs adding a stamp at the same moment each wrote "my add + the list I read" and one add was lost.
+// Each GM now writes one dotted key on his own User document (flags.<module>.stamps.<stampKey(path)> = {path, at}); the list
+// everyone sees is the merge of every user's entries (newest first) and then the old world list (read only, kept for worlds
+// that have one).
+/** A flag key for a path (FNV-1a 32-bit + length: no dots or slashes, stable on every client). */
+export function stampKey(path) {
+  const s = String(path ?? "").trim();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return `s${h.toString(16).padStart(8, "0")}${s.length.toString(36)}`;
+}
+/** One user's stamp entries (any shape) -> [{key, path, at}], valid ones only. */
+export function stampEntries(raw) {
+  const out = [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, e] of Object.entries(raw)) {
+    const path = typeof e?.path === "string" ? e.path.trim() : "";
+    if (path && !path.startsWith(BUILTIN)) out.push({ key, path, at: Number.isFinite(e.at) ? e.at : 0 });
+  }
+  return out;
+}
+/** The list shown in the bar: every user's entries (newest first), then the old world list; clean, at most STAMPS_MAX. */
+export function mergeStamps(legacy, perUser = []) {
+  const all = [];
+  for (const raw of perUser) all.push(...stampEntries(raw));
+  all.sort((a, b) => b.at - a.at || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return cleanStamps([...all.map((e) => e.path), ...cleanStamps(legacy)]);
+}
+/**
+ * The update for this user's own User document that adds `path` at time `at`: its one dotted key, plus deletions (`del`, the
+ * caller's deletion operator) of its own oldest entries beyond STAMPS_MAX so the flag does not grow without end.
+ */
+export function stampUpdate(MODULE_ID, own, path, at, del) {
+  const p = String(path ?? "").trim(), k = stampKey(p), base = `flags.${MODULE_ID}.stamps`;
+  const upd = { [`${base}.${k}`]: { path: p, at } };
+  const rest = stampEntries(own).filter((e) => e.key !== k).sort((a, b) => b.at - a.at);
+  for (const e of rest.slice(STAMPS_MAX - 1)) upd[`${base}.${e.key}`] = del;
+  return upd;
+}
 /** A stamp's label: a built-in name or the file's base name. */
 export const stampLabel = (id) => (String(id).startsWith(BUILTIN) ? String(id).slice(BUILTIN.length) : String(id).split("/").pop().replace(/\.[a-z0-9]+$/i, ""));
 
