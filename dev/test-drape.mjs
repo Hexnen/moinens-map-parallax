@@ -2,23 +2,54 @@
 import assert from "node:assert/strict";
 import {
   isHoleByte, holeCells, holeDiff, holesBoth, cellsToTexels, holeTexels, growRect, patchRegion, patchJob, readRect, writeRect, updateBlocks,
-  screenArea, viewScene, linkUsable, slopeReach, blurRadius, FLAT_TYPES
+  screenArea, viewScene, linkUsable, slopeReach, blurRadius, FLAT_TYPES, HOLE, PIT_DEPTH, holeKind, holeByte, pitDistance, rimTexels
 } from "../scripts/drape-core.mjs";
 import { slopeMap, slopeSigma, decodeSlope } from "../scripts/light.mjs";
-import { blockMax, sceneToScreenRect } from "../scripts/tiles.mjs";
+import { blockMax, flatUnder, sceneToScreenRect } from "../scripts/tiles.mjs";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
 const TYPES = ["blast", "collapse", "scorch", "flood", "cracks", "gash"];
 const byte = (level, type) => (level & 3) | (TYPES.indexOf(type) << 2);
 
-t("hole bytes: only level-3 craters of blast / collapse / flood", () => {
+t("hole bytes (owner 2026-11-29): level 2 of blast / collapse / flood flattens, level 3 is a pit of its type", () => {
   assert.deepEqual([...FLAT_TYPES], ["blast", "collapse", "flood"]);
+  const pit = { blast: HOLE.BLAST, collapse: HOLE.COLLAPSE, flood: HOLE.FLOOD };
   for (const type of TYPES) for (const level of [0, 1, 2, 3]) {
-    assert.equal(isHoleByte(byte(level, type)), level === 3 && FLAT_TYPES.includes(type), `${type} ${level}`);
+    const want = !FLAT_TYPES.includes(type) || level < 2 ? HOLE.NONE : level === 2 ? HOLE.FLAT : pit[type];
+    assert.equal(holeKind(byte(level, type)), want, `${type} ${level}`);
+    assert.equal(isHoleByte(byte(level, type)), want !== HOLE.NONE);
   }
   assert.equal(isHoleByte(0), false, "erased");
-  assert.deepEqual([...holeCells(Uint8Array.from([0, byte(3, "blast"), byte(2, "blast"), byte(3, "scorch"), byte(3, "flood")]))], [0, 1, 0, 0, 1]);
+  assert.deepEqual([...holeCells(Uint8Array.from([0, byte(3, "blast"), byte(2, "blast"), byte(3, "scorch"), byte(3, "flood")]))], [0, HOLE.BLAST, HOLE.FLAT, 0, HOLE.FLOOD]);
+  // the deepest pit is the brush's limit below the ground; a flood is the shallowest
+  assert.equal(PIT_DEPTH[HOLE.BLAST], 0.3);
+  assert.ok(PIT_DEPTH[HOLE.FLOOD] < PIT_DEPTH[HOLE.COLLAPSE] && PIT_DEPTH[HOLE.COLLAPSE] < PIT_DEPTH[HOLE.BLAST]);
+});
+
+t("hole bytes -> heights: flat = min(b, ground); pit = a bowl below the ground, never below 0, a deeper base kept", () => {
+  const g = 100;
+  assert.equal(holeByte(HOLE.NONE, 200, g), 200);
+  assert.equal(holeByte(HOLE.FLAT, 200, g), g); assert.equal(holeByte(HOLE.FLAT, 20, g), 20);
+  assert.equal(holeByte(HOLE.BLAST, 200, g, 1), g - Math.round(0.3 * 255));
+  assert.equal(holeByte(HOLE.BLAST, 200, g, 0), g);                              // the rim: the ground
+  assert.equal(holeByte(HOLE.BLAST, 200, 30, 1), 0);                             // ground 30 < 0.3: clamped at 0
+  assert.equal(holeByte(HOLE.BLAST, 2, g, 1), 2);                                // a deeper painted canal keeps its depth
+  let prev = 999;
+  for (let s = 0; s <= 1.0001; s += 0.1) { const b = holeByte(HOLE.BLAST, 200, g, s); assert.ok(b <= prev); prev = b; }
+  assert.ok(holeByte(HOLE.FLOOD, 200, g, 1) > holeByte(HOLE.BLAST, 200, g, 1));
+  assert.equal(rimTexels(100, 1000, 500), 32); assert.equal(rimTexels(100, 4000, 500), 9); assert.equal(rimTexels(10, 4000, 500), 2);
+});
+
+t("pit distance: chamfer distance to the rim, capped; a rect with the cap as margin = the whole map", () => {
+  const w = 60, h = 40, f = new Uint8Array(w * h);
+  for (let y = 5; y < 35; y++) for (let x = 10; x < 50; x++) f[y * w + x] = HOLE.BLAST;
+  const d = pitDistance(f, w, h, 8);
+  assert.equal(d[0], 0); assert.equal(d[5 * w + 20], 1); assert.equal(d[6 * w + 20], 2);
+  assert.equal(d[20 * w + 30], 8);                                              // deep inside: the cap
+  const r = { x: 15, y: 10, w: 30, h: 20 }, m = 8, R = { x: r.x - m, y: r.y - m, w: r.w + 2 * m, h: r.h + 2 * m };
+  const fs = readRect(f, w, R), ds = pitDistance(fs, R.w, R.h, 8);
+  for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) assert.equal(ds[(y + m) * R.w + x + m], d[(r.y + y) * w + r.x + x]);
 });
 
 t("hole diff: changed cell rect, added / removed; kept-both set", () => {
@@ -32,6 +63,11 @@ t("hole diff: changed cell rect, added / removed; kept-both set", () => {
   const d = holeDiff(a, b, mw);
   assert.equal(d.added && d.removed, true);
   assert.deepEqual([...holesBoth(a, b)].map((x, i) => (x ? i : -1)).filter((i) => i >= 0), [7]);
+  // smashed -> crater is an addition (waits for the entry), crater -> smashed (undo) a removal (at once)
+  const s = Uint8Array.from([HOLE.FLAT, HOLE.BLAST, HOLE.BLAST, HOLE.FLOOD]), c = Uint8Array.from([HOLE.BLAST, HOLE.FLAT, HOLE.BLAST, HOLE.BLAST]);
+  assert.deepEqual(holeDiff(s, c, 4), { x0: 0, y0: 0, x1: 3, y1: 0, added: true, removed: true });
+  assert.deepEqual(holeDiff(Uint8Array.of(HOLE.FLAT), Uint8Array.of(HOLE.FLOOD), 1).added, true);
+  assert.deepEqual([...holesBoth(s, c)], [HOLE.FLAT, HOLE.FLAT, HOLE.BLAST, HOLE.FLOOD]);
 });
 
 // geometry used below: mask cells of 6 scene px from (100, 50); a map rect (100, 50, 600 x 300) with a 300 x 150 depth (2 px/texel)
@@ -140,6 +176,53 @@ t("patch jobs in pieces (add A, add B, remove A) = one patch of the final set", 
   assert.ok(back > 100);
 });
 
+t("pits: a bowl (deepest in the middle, rim at the ground); in pieces = in one; undone = the untouched bytes; range reached", () => {
+  const w = 300, h = 150, sigma = slopeSigma(w, h), groundQ = 77, rim = 10;
+  const S = new Float32Array(w * h).fill(groundQ / 255);
+  for (let y = 20; y < 130; y++) for (let x = 20; x < 280; x++) S[y * w + x] = 0.45 + 0.2 * Math.sin(x / 17) * Math.cos(y / 13) ** 2;
+  const q = Uint8Array.from(S, (v) => Math.round(v * 255)), g = slopeMap(S, w, h, sigma);
+  const disc = (cells, cx, cy, rr, k) => { for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 < rr * rr) cells[y * MW + x] = k; return cells; };
+  const smashed = disc(new Uint8Array(MW * MH), 40, 24, 9, HOLE.FLAT);
+  const crater = disc(Uint8Array.from(smashed), 40, 24, 6, HOLE.BLAST);
+  const flood = disc(Uint8Array.from(crater), 70, 20, 5, HOLE.FLOOD);
+  const live = { q: q.slice(), g: g.slice() };
+  let prev = null, low = 255;
+  for (const cells of [smashed, crater, flood, crater]) {
+    const change = holeDiff(prev, cells, MW);
+    const P = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, groundQ, sigma, rim });
+    const r = patchRegion(P.job);
+    writeRect(live.q, w, P.write, r.q); writeRect(live.g, w, P.write, r.g, 2);
+    low = Math.min(low, r.low);
+    prev = cells;
+  }
+  const P = patchJob({ q, g, tw: w, th: h, cells: crater, mw: MW, mh: MH, geo, map, change: { x0: 0, y0: 0, x1: MW - 1, y1: MH - 1 }, groundQ, sigma, rim });
+  const full = patchRegion(P.job);
+  assert.deepEqual(live.q, full.q, "heights in pieces = in one");
+  for (let i = 0; i < full.g.length; i++) assert.ok(Math.abs(full.g[i] - live.g[i]) <= 1, `slope byte ${i}`);
+  // the crater's middle: the full depth; its rim and the smashed ring: the ground; the flood is gone again
+  const tx = (cx) => Math.floor((geo.ox + cx * geo.mpx - map.x) / 2), ty = (cy) => Math.floor((geo.oy + cy * geo.mpx - map.y) / 2);
+  const mid = ty(24) * w + tx(40);
+  assert.equal(full.q[mid], groundQ - Math.round(0.3 * 255));
+  assert.equal(full.low, groundQ - Math.round(0.3 * 255)); assert.equal(low, full.low);
+  assert.equal(full.q[ty(24) * w + tx(40 + 7.5)], groundQ, "smashed ring = ground");
+  const fl = ty(20) * w + tx(70);
+  assert.equal(live.q[fl], q[fl], "flood undone: the untouched byte");
+  // deeper towards the middle along a row
+  for (let x = tx(40 + 5.9); x > tx(40); x--) assert.ok(full.q[ty(24) * w + x - 1] <= full.q[ty(24) * w + x]);
+});
+
+t("flat-floor test sees sunk blocks (pits lean too), not a byte of floor noise", () => {
+  const w = 64, h = 64, q = new Uint8Array(w * h).fill(40), mapR = { x: 0, y: 0, w: 64, h: 64 }, rect = { x: 0, y: 0, w: 8, h: 8 };
+  assert.equal(flatUnder(blockMax(q, w, h), w, h, rect, mapR, 0, 40), true);
+  q[3 * w + 3] = 39;
+  assert.equal(flatUnder(blockMax(q, w, h), w, h, rect, mapR, 0, 40), true, "one byte below");
+  q[3 * w + 3] = 20;
+  const grid = blockMax(q, w, h);
+  assert.equal(flatUnder(grid, w, h, rect, mapR, 0, 40), false, "a pit");
+  q[3 * w + 3] = 40; updateBlocks(grid, q, w, h, { x: 3, y: 3, w: 1, h: 1 });
+  assert.equal(flatUnder(grid, w, h, rect, mapR, 0, 40), true, "the pit undone");
+});
+
 t("read / write rect round trip (R8 and RG8)", () => {
   const d = Uint8Array.from({ length: 10 * 6 * 2 }, (_, i) => i & 255), r = { x: 3, y: 1, w: 4, h: 3 };
   const c = readRect(d, 10, r, 2), e = new Uint8Array(d.length);
@@ -150,15 +233,15 @@ t("read / write rect round trip (R8 and RG8)", () => {
   }
 });
 
-t("max grid follows a patch", () => {
+t("max / min grid follows a patch", () => {
   const w = 37, h = 21, q = Uint8Array.from({ length: w * h }, (_, i) => (i * 37) % 251);
   const grid = blockMax(q, w, h);
   for (let i = 0; i < q.length; i += 3) q[i] = 0;
   updateBlocks(grid, q, w, h, { x: 0, y: 0, w, h });
-  assert.deepEqual(grid.m, blockMax(q, w, h).m);
-  const q2 = q.slice(); q2[10 * w + 20] = 255;
-  updateBlocks(grid, q2, w, h, { x: 20, y: 10, w: 1, h: 1 });
-  assert.deepEqual(grid.m, blockMax(q2, w, h).m);
+  assert.deepEqual(grid.m, blockMax(q, w, h).m); assert.deepEqual(grid.n, blockMax(q, w, h).n);
+  const q2 = q.slice(); q2[10 * w + 20] = 255; q2[10 * w + 21] = 0;
+  updateBlocks(grid, q2, w, h, { x: 20, y: 10, w: 2, h: 1 });
+  assert.deepEqual(grid.m, blockMax(q2, w, h).m); assert.deepEqual(grid.n, blockMax(q2, w, h).n);
 });
 
 t("filter area: screen rect of the damage, padded, clipped; off screen = none", () => {

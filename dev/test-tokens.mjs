@@ -43,6 +43,10 @@ t("elevation: grid units -> height units over the level floor, capped, none belo
   near(elevHeight(1000, 0, 5, 0.1), 0.1 + ELEV_MAX_UNITS);
   assert.equal(tokenHeight(0.8, 0.3), 0.8);
   assert.equal(tokenHeight(0.2, 0.5), 0.5);
+  // in a pit: a token on its feet (elevation = the ground) sinks with the map; a flyer stays at its elevation
+  assert.equal(tokenHeight(0.05, 0.2, 0.2), 0.05);
+  assert.equal(tokenHeight(0.05, 0.3, 0.2), 0.3);
+  assert.equal(tokenHeight(0.8, 0.2, 0.2), 0.8);
 });
 
 t("rigid shift: no parallax / on the ground = 0", () => {

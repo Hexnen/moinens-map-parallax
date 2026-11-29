@@ -5,13 +5,16 @@
 import { clamp, leanAt, marchHeight, stepsFor, sourceAt } from "./core.mjs";
 import { RELIEF_SQUARES } from "./light.mjs";
 
-/** Preview modes of phase 1 ("diff" = phase 2, "clean" / "shade" = phase 3). The shader's uMode is the index. */
-export const VIEW_MODES = Object.freeze(["off", "gray", "ramp", "contours", "band"]);
+/** Preview modes (phase 1; "diff" = phase 2: what the GM painted, needs a paint session; "clean" / "shade" = phase 3). The
+ * shader's uMode is the index. */
+export const VIEW_MODES = Object.freeze(["off", "gray", "ramp", "contours", "band", "diff"]);
 export const RAMPS = Object.freeze(["turbo", "viridis"]);
 export const BLEND_DEFAULT = 0.6;
 /** The clean-up's floor band (core.mjs snapFloor lo / hi): the "ground band" mode paints it yellow. */
 export const BAND_LO = 0.03, BAND_HI = 0.10;
 /** Contour steps offered (scene units) and how many lines an automatic step aims at over the map's height range. */
+/** zIndex in the interface group of the "on top" preview (TokenLayer 200 < it < TilesLayer 300) and of the Depth layer (its brush ring above it). */
+export const TOP_Z = 250, DEPTH_LAYER_Z = 260;
 export const STEP_RANGE = Object.freeze([0.1, 1000]);
 export const STEP_LINES = 12;
 /** Probe: median over a disc of this many depth texels around the hit (design §2.2: "a small circle, not one texel"). */
@@ -29,6 +32,9 @@ export function cleanView(raw) {
     blend: Number.isFinite(Number(o.blend)) && o.blend !== null && o.blend !== "" ? clamp(Number(o.blend), 0, 1) : BLEND_DEFAULT,
     // lean with the parallax (true) or lie flat on the map (false)
     lean: o.lean !== false,
+    // where the preview lies (owner 2026-11-29 "give a toggle"): false = under the tokens in the map's group (lit and darkened
+    // by the scene's lighting), true = above everything in the interface group (true colours, covers the tokens)
+    top: o.top === true,
     // contour step in scene units; null = automatic
     step: Number.isFinite(step) && step > 0 ? clamp(step, STEP_RANGE[0], STEP_RANGE[1]) : null
   };

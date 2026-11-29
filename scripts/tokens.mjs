@@ -54,8 +54,15 @@ export function elevHeight(elevation, levelBottom, distance, ground = 0, maxUnit
   return ground + Math.min(maxUnits, e / d / RELIEF_SQUARES);
 }
 
-/** The height a token shows: the map under it, or its own elevation when that is higher (a flyer over the street, not over a tower). */
-export const tokenHeight = (mapH, elevH) => Math.max(Number(mapH) || 0, Number(elevH) || 0);
+/**
+ * The height a token shows: the map under it, or its own elevation when that is higher (a flyer over the street, not over a
+ * tower). A token without elevation (elevH = ground) stands on the map, also below the ground: in a pit (a crater, a painted
+ * canal) it sinks with it (live 2026-11-29: max(pit, ground) kept it on the ground).
+ */
+export const tokenHeight = (mapH, elevH, ground = -Infinity) => {
+  const m = Number(mapH) || 0, e = Number(elevH) || 0;
+  return e > ground ? Math.max(m, e) : m;
+};
 
 /**
  * The rigid shift (screen px) of a token whose flat centre is at screen point `p`, standing at height `h`: the shift the

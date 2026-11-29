@@ -17,12 +17,14 @@ import {
 } from "./core.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
 import { tileOptedOut, tileSceneRect, tileWanted, screenToUv, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
-import { lightUniforms, follow, cleanLight } from "./light.mjs";
+import { lightUniforms, follow, cleanLight, slopeSigma } from "./light.mjs";
 import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS, leanUnit } from "./tokens.mjs";
 import { warmProgram } from "./gl-warm.mjs";
 import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
+import { writeRect, updateBlocks, slopeReach, growRect } from "./drape-core.mjs";
+import { cleanEntry } from "./depth-edit-core.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const AIGEN_ID = "moinens-ai-gen";
@@ -40,6 +42,7 @@ const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "
 
 let job = 0;
 let view = null;            // the live state of the current scene (see start())
+let paintFull = false;      // a GM painted on this page: depth at the canonical size whatever the quality (depth-paint.md §3.2)
 let depth = null;           // the Depth layer's controller (depth-layer.mjs): the GM's depth preview
 let worker = null, workerBroken = false, workerSeq = 0;
 const workerJobs = new Map();
@@ -249,7 +252,7 @@ async function runJob(kind, jobData) {
   }
   await new Promise((r) => (globalThis.requestIdleCallback ?? setTimeout)(r, { timeout: 500 }));
   const io = await import("./depth-io.mjs");
-  return kind === "align" ? io.alignDepth(jobData) : kind === "patch" ? io.patchDepth(jobData) : io.loadDepth(jobData);
+  return io.handle(kind, jobData);
 }
 
 // ------------------------------------------------------------------ the live view
@@ -274,7 +277,8 @@ function filterState(v) {
   const now = performance.now(), amount = v.fadeT0 ? fadeAt(now - v.fadeT0) : 0;
   const zoom = canvas.stage?.scale?.x ?? 1, grid = canvas.dimensions?.size ?? 100;
   // the parallax ramps on its own (switching it on / off live); at 0 there is no lean at all (light only: the map is still)
-  v.parLin = rampParallax(v.parLin, v.d.parallax, v.parT ? now - v.parT : 0);
+  // (a GM painting may hold the map flat: the Depth layer's "flat map" toggle / held key, design §2.3)
+  v.parLin = rampParallax(v.parLin, v.d.parallax && !depth?.flatNow(), v.parT ? now - v.parT : 0);
   v.parT = now;
   const pa = amount * easeRamp(v.parLin);
   return {
@@ -358,6 +362,9 @@ function stop() {
   canvas?.app?.ticker?.remove?.(v.tick);
   try { v.preview?.destroy(); } catch { /* gone */ }
   v.preview = null;
+  // unsaved depth edits are saved before the view goes (a scene change, a reload of the depth)
+  try { v.paint?.flush(); } catch (e) { console.warn(`${MODULE_ID} | depth paint`, e); }
+  v.paint = null;
   tilesListen(v, false);
   resetTokens(v);
   try { v.drape?.destroy(); } catch { /* gone */ }
@@ -473,21 +480,30 @@ async function load(v) {
   if (v.chores) { v.phase = "off"; v.status = `off:${v.d.why}`; return; }   // the shared jobs only (see start)
   v.status = "decoding";
   const maxTex = canvas.app.renderer.gl?.getParameter?.(canvas.app.renderer.gl.MAX_TEXTURE_SIZE) ?? 4096;
-  const size = depthSize(mapW, mapH, get(S.quality, "full"), maxTex);
+  // the edit layer lives on the canonical grid ("full"); a GM who paints gets the depth at that size whatever the quality
+  const canon = depthSize(mapW, mapH, "full", maxTex);
+  const size = paintFull ? canon : depthSize(mapW, mapH, get(S.quality, "full"), maxTex);
+  v.mapKey = mapKey(src); v.canon = { w: canon.w, h: canon.h };
+  const entry = editsEntry(scene, v.mapKey);
+  v.editsRev = entry?.rev ?? 0;
   const td = performance.now();
   // moinen-maps craters on screen now: flattened in the same job (drape.mjs)
   if (v.drapeP) await v.drapeP;
   if (!live()) return;
   const holes = v.drape?.holesForLoad(size.w, size.h) ?? null;
   const r = await runJob("load", {
-    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean, light: v.d.light, holes
+    url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: flag.ground, clean: flag.clean, light: v.d.light, holes,
+    canon: v.canon, edits: editsJob(entry, v.canon)
   });
   if (!live()) return;
+  v.cacheKey = r.cacheKey ?? "";
+  if (r.editsError) { v.editsError = r.editsError; console.warn(`${MODULE_ID} | depth edits not applied: ${r.editsError}`); }
   v.drape?.loaded(holes, r);
   stats.loads++;
   v.times.decode = performance.now() - td;
   v.times.workerMs = r.ms;
   v.info = { w: r.w, h: r.h, ground: r.ground, groundAuto: r.groundAuto, hMin: r.hMin, hMax: r.hMax, srcW: r.srcW, srcH: r.srcH, mapW, mapH, align };
+  v.pitLow = r.pitLow ?? 1;   // (moinen-maps crater pits: the lowest byte they left; every later range keeps reaching it)
   v.times.slopeMs = r.slopeMs;
   v.blocks = r.blocks ?? null;
   v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));
@@ -556,6 +572,99 @@ function tick(v) {
   }
 }
 
+// ------------------------------------------------------------------ the hand-painted depth (dev/depth-paint.md §3, §5)
+
+/** The scene's saved edit layer of map key `key` (clean), or null. */
+const editsEntry = (scene, key) => cleanEntry(scene?.flags?.[MODULE_ID]?.edits?.[key]);
+/** What the worker reads: the entry's file at the canonical size, else nothing (a resized map: the edits no longer fit). */
+function editsJob(entry, canon) {
+  if (!entry) return null;
+  if (entry.w !== canon.w || entry.h !== canon.h) {
+    console.warn(`${MODULE_ID} | depth edits of ${entry.w}x${entry.h} do not fit this map's ${canon.w}x${canon.h}: not shown`);
+    return null;
+  }
+  return { url: urlOf(entry.path, entry.rev), w: entry.w, h: entry.h };
+}
+
+/** The base bytes (B in 8 bits, before craters): drape.mjs' untouched copy while moinen-maps' craters are on the depth, else the live ones. */
+const baseQ = (v) => v.drape?.pristine?.()?.q ?? v.base.resource.data;
+function copyRect(src, dst, w, r, ch) {
+  for (let y = 0; y < r.h; y++) { const a = ((r.y + y) * w + r.x) * ch; dst.set(src.subarray(a, a + r.w * ch), a); }
+}
+
+/**
+ * The tower's only writer of the live depth (design §3.1, risk 6): texel rect `r` of the base bytes changed (`q` = its new
+ * bytes, or null when they already are in baseQ). Craters in the rect: drape.mjs patches it from the base (its worker job);
+ * otherwise the base bytes go live. Then the GPU, the flat-ground grid of the tiles, raised tiles and tokens (depthRev).
+ */
+function writeBase(v, r, q = null) {
+  const tw = v.info.w, live = v.base.resource.data, pr = v.drape?.pristine?.() ?? null, src = pr?.q ?? live;
+  if (q) writeRect(src, tw, r, q);
+  if (pr && v.drape.holesIn(r)) { v.drape.repatch(r); return; }
+  // a patch in flight was made from the base before this write and lands over its whole (grown) rect: patch this rect again
+  // after it (live 2026-11-29: the last rows of a stroke next to a crater came back 1-5 bytes stale until the next load)
+  if (pr && v.drape.inFlight()) v.drape.repatch(r);
+  if (src !== live) copyRect(src, live, tw, r, 1);
+  uploadRect(canvas.app.renderer, v.base, r);
+  updateBlocks(v.blocks, live, tw, v.info.h, r);
+  for (const e of v.tiles?.values() ?? []) e.key = "";   // (raised tiles read their height again)
+  v.depthRev = (v.depthRev | 0) + 1;                     // (tokens read the height under them again)
+}
+/** The light's slopes of texel rect `r` (RG bytes `g`), like writeBase. */
+function writeSlope(v, r, g) {
+  if (!v.slopeBase || !g) return;
+  const tw = v.info.w, live = v.slopeBase.resource.data, pr = v.drape?.pristine?.() ?? null, src = pr?.g ?? live;
+  writeRect(src, tw, r, g, 2);
+  // (a crater's slopes reach this far around it: such a rect is patched with them added)
+  if (pr?.g && v.drape.holesIn(growRect(r, slopeReach(slopeSigma(tw, v.info.h)), tw, v.info.h))) { v.drape.repatch(r); return; }
+  if (pr?.g && v.drape.inFlight()) v.drape.repatch(r);   // (as writeBase)
+  if (src !== live) copyRect(src, live, tw, r, 2);
+  uploadRect(canvas.app.renderer, v.slopeBase, r);
+}
+
+/**
+ * A new save of the edit layer reached this client (updateScene; design §3.5 "hot swap"): the worker patches the changed tiles
+ * into its kept depth and sends their bytes back; they go up in the next frames (at most UPLOAD_BYTES a frame). Nothing fades,
+ * nothing reloads. A GM with unsaved strokes of their own reloads instead (their strokes cannot be merged; they were saved
+ * first by the flush of the old view).
+ */
+function editsChanged(scene) {
+  const v = view;
+  if (!v || v.scene !== scene || !v.mapKey) return;   // (still finding / loading the depth: the load reads the flag)
+  const entry = editsEntry(scene, v.mapKey), rev = entry?.rev ?? 0;
+  if (rev === v.editsRev) return;                     // this client's own save, or another map's entry
+  v.editsRev = rev;
+  if (v.paint?.unsaved) { ui.notifications?.warn(game.i18n.localize("MMPX.Depth.ForeignSave")); refresh("edits"); return; }
+  if (v.phase !== "live" || !v.cacheKey) { if (v.phase !== "off") refresh("edits"); return; }
+  if (v.paint) { try { v.paint.destroy(); } catch { /* gone */ } v.paint = null; }
+  const edits = editsJob(entry, v.canon);
+  // (one re-edit at a time, in order: each one is the difference to the one before in the worker)
+  v.swapP = (v.swapP ?? Promise.resolve()).then(() => runJob("reedit", { key: v.cacheKey, edits })).then((r) => {
+    if (view !== v) return;
+    if (r.miss) { refresh("edits"); return; }
+    (v.swapQ ??= []).push(...r.rects);
+    v.swapRange = { hMin: r.hMin, hMax: r.hMax };
+    // the range grows at once (nothing is cut off while the new bytes go up); it shrinks once they are all up
+    v.info.hMin = Math.min(v.info.hMin, r.hMin); v.info.hMax = Math.max(v.info.hMax, r.hMax);
+    v.swaps = (v.swaps | 0) + 1;
+    v.lastSwap = { tiles: r.tiles, rects: r.rects.length, at: Date.now() };
+    depth?.apply();
+  }).catch((e) => { console.warn(`${MODULE_ID} | depth edits`, e); if (view === v) refresh("edits"); });
+}
+
+/** Before each render while a hot swap has bytes to send: a few rects (<= UPLOAD_BYTES), then the final range. */
+function swapStep(v) {
+  if (v.phase !== "live") return;
+  let bytes = 0;
+  while (v.swapQ.length && bytes < UPLOAD_BYTES) {
+    const e = v.swapQ.shift();
+    writeBase(v, e.rect, e.q);
+    if (e.g) writeSlope(v, e.grect, e.g);
+    bytes += e.q.length + (e.g?.length ?? 0);
+  }
+  if (!v.swapQ.length && v.swapRange) { v.info.hMin = Math.min(v.swapRange.hMin, v.pitLow ?? 1); v.info.hMax = v.swapRange.hMax; v.swapRange = null; }
+}
+
 // ------------------------------------------------------------------ tiles (tiles.mjs)
 
 /** Link the tile program in the background (once per view); tile filters wait for it. */
@@ -569,7 +678,10 @@ function warmTiles(v) {
 function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
-  if (on && !v.onPre) { v.onPre = () => { syncTiles(v); syncTokens(v); v.drape?.sync(); v.preview?.sync(); }; v.tiles ??= new Map(); r.on("prerender", v.onPre); }
+  if (on && !v.onPre) {
+    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); v.drape?.sync(); v.preview?.sync(); };
+    v.tiles ??= new Map(); r.on("prerender", v.onPre);
+  }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
 }
 
@@ -711,12 +823,13 @@ function syncTokens(v) {
     seen.add(t);
     const ctr = doc.getCenterPoint(), size = doc.getSize?.() ?? { width: t.w, height: t.h };
     const key = footKey(ctr.x, ctr.y, size.width, size.height, doc.elevation, bottom);
-    if (e.key !== key) {
-      e.key = key;
+    // (depthRev: the depth under a token that stands still changed: painted, a new save, a crater; depth-paint.md §5.1)
+    if (e.key !== key || e.rev !== v.depthRev) {
+      e.key = key; e.rev = v.depthRev;
       e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground);
       e.elevH = elevHeight(doc.elevation, bottom, distance, ground);
     }
-    e.h = easeHeight(e.h, tokenHeight(e.mapH, e.elevH), e.tH ? now - e.tH : 0);
+    e.h = easeHeight(e.h, tokenHeight(e.mapH, e.elevH, ground), e.tH ? now - e.tH : 0);
     e.tH = now;
     const p = { x: (ctr.x - px) * zoom + ox, y: (ctr.y - py) * zoom + oy };
     const s = rigidShift(p, c, fs.kz, fs.cap, e.h, ground);
@@ -819,7 +932,8 @@ Hooks.once("init", () => {
   // the Depth layer and its preview (dev/depth-paint.md, phase 1): what it needs of the live view
   try {
     depth = registerDepthLayer(MODULE_ID, {
-      view: () => view, refresh, background, frameState, tileFilterClass, program, warmProgram,
+      MODULE_ID, view: () => view, refresh, background, frameState, tileFilterClass, program, warmProgram, runJob, writeBase, writeSlope, baseQ,
+      requestFull: () => { if (!paintFull) { paintFull = true; refresh("paint"); } },
       distance: () => canvas?.dimensions?.distance ?? canvas?.scene?.grid?.distance ?? 5
     });
   } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
@@ -881,6 +995,19 @@ Hooks.once("init", () => {
       open: (mode = null) => depth?.openLayer(mode),
       status: () => depth?.status() ?? null
     },
+    /**
+     * GM: the hand-painted depth (dev/depth-paint.md, phase 2). `brush({size, strength, soft, target, autosave, flat})` changes the
+     * brush options, `save()` saves the edits now, `undo()` / `redo()`, `status()` the paint session ({phase, tiles, undo, ...}).
+     */
+    depthPaint: {
+      brush: (o) => depth?.setBrush(o),
+      save: () => view?.paint?.save("api") ?? Promise.resolve(false),
+      undo: () => view?.paint?.undo() ?? false,
+      redo: () => view?.paint?.redo() ?? false,
+      status: () => view?.paint?.status() ?? null,
+      /** this client's view: the saved edits it shows ({rev, tiles changed by the last hot swap, error}) */
+      shown: () => (view ? { rev: view.editsRev ?? 0, swaps: view.swaps ?? 0, lastSwap: view.lastSwap ?? null, error: view.editsError ?? "", cacheKey: !!view.cacheKey } : null)
+    },
     /** GM: forget the stored alignment of the current scene and align again. */
     async realign(scene = canvas?.scene) {
       if (!game.user?.isGM || !scene) return false;
@@ -935,7 +1062,10 @@ Hooks.on("updateScene", (scene, change) => {
   if (f === undefined) return;
   // our own writes that change nothing we use now (the found path, the per-map values we just computed and used)
   if (f && !isOp(f) && view) {
-    const keys = Object.keys(f);
+    // the hand-painted depth (depth-paint.md §3.5): a new save is patched into the running view (no reload, no fade)
+    const keys = Object.keys(f).filter((k) => k !== "edits");
+    if ("edits" in f) editsChanged(scene);
+    if (!keys.length) return;
     const own = keys.every((k) => (k === "depth" && f.depth === view.depth?.path) || (k === "auto" && !isOp(f.auto) && autoUnchanged(scene, view)));
     if (own) return;
     // strength / lean cap / light look / the two on-off boxes: updateLook takes them live or restarts (the parallax box only

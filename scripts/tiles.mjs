@@ -107,24 +107,25 @@ export const BLOCK = 8;
 
 /** Coarse max grid of R8 heights: each cell = the highest value in its BLOCK x BLOCK texels. @returns {{m: Uint8Array, mw, mh}} */
 export function blockMax(q, w, h, B = BLOCK) {
-  const mw = Math.ceil(w / B), mh = Math.ceil(h / B), m = new Uint8Array(mw * mh);
+  const mw = Math.ceil(w / B), mh = Math.ceil(h / B), m = new Uint8Array(mw * mh), n = new Uint8Array(mw * mh).fill(255);
   for (let y = 0; y < h; y++) {
     const row = (y / B | 0) * mw, o = y * w;
-    for (let x = 0; x < w; x++) { const v = q[o + x], i = row + (x / B | 0); if (v > m[i]) m[i] = v; }
+    for (let x = 0; x < w; x++) { const v = q[o + x], i = row + (x / B | 0); if (v > m[i]) m[i] = v; if (v < n[i]) n[i] = v; }
   }
-  return { m, mw, mh };
+  // m = the highest byte of each block, n = the lowest (pits below the ground lean too: painted ones, crater pits)
+  return { m, n, mw, mh };
 }
 
 /**
  * Parallax only: is the map flat ground everywhere under a tile and `margin` scene px around it (the farthest a lean reads)?
- * Then the tile filter changes nothing (every shift is 0) and the tile needs none. Conservative: any raised texel in a touched
- * block counts. `grid` = blockMax of the depth (w x h texels over the map's scene rect), `groundQ` = the ground byte.
+ * Then the tile filter changes nothing (every shift is 0) and the tile needs none. Conservative: any raised (or sunk) texel in a
+ * touched block counts (below the ground: more than one byte; a byte of floor noise moves < 0.2 px). `grid` = blockMax of the depth (w x h texels over the map's scene rect), `groundQ` = the ground byte.
  */
 export function flatUnder(grid, w, h, rect, mapRect, margin, groundQ, B = BLOCK) {
   if (!grid?.m || !(mapRect?.w > 0) || !(mapRect?.h > 0)) return false;
   const tx = w / mapRect.w, ty = h / mapRect.h;
   const bx0 = Math.max(0, Math.floor(((rect.x - margin - mapRect.x) * tx) / B)), bx1 = Math.min(grid.mw - 1, Math.floor(((rect.x + rect.w + margin - mapRect.x) * tx) / B));
   const by0 = Math.max(0, Math.floor(((rect.y - margin - mapRect.y) * ty) / B)), by1 = Math.min(grid.mh - 1, Math.floor(((rect.y + rect.h + margin - mapRect.y) * ty) / B));
-  for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) if (grid.m[y * grid.mw + x] > groundQ) return false;
+  for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) { const i = y * grid.mw + x; if (grid.m[i] > groundQ || (grid.n && grid.n[i] < groundQ - 1)) return false; }
   return true;
 }

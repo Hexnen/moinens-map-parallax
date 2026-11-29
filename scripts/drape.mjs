@@ -8,13 +8,19 @@
 //   The filter's area is the screen rect of the damage in view (the link's bounds(), asked again only when the view or the
 //   damage changes), so PIXI never walks thousands of shards for bounds. No filter when nothing is in view, or (parallax only)
 //   when everything in view lies on flat ground.
-// - Flatten (owner decision 1): level 3 craters of type blast / collapse / flood bring the depth down to the ground (drape-core
-//   isHoleByte): the ruin stops leaning and casting light shadows. Applied at the scene load in the worker (before the upload),
+// - Flatten and pits (owner decision 1, changed 2026-11-29, dev/destruction.md §10): damage of type blast / collapse / flood at
+//   level 2 brings the depth down to the ground, at level 3 (crater) digs a pit below it (drape-core holeKind / holeByte: a
+//   bowl, PIT_DEPTH deep, rimTexels of slope): the ruin stops leaning, the crater is a hole. Pits lower the march range
+//   (v.pitLow, kept until the next load). Applied at the scene load in the worker (before the upload),
 //   then per change of the shown hole set: a new crater when its entry starts, an undone / erased one at once (decision 3).
 //   Each change patches only the changed rectangle (worker job "patch", a texSubImage2D of it); the untouched bytes are kept
 //   (copied once, on scenes with holes) to restore from.
+// - The hand-painted depth (dev/depth-paint.md §3.1 "the tower"): the untouched bytes are the BASE (generated depth + the GM's
+//   edits), not the generated file. main.mjs writeBase writes painted / hot-swapped bytes into that copy (pristine()) and asks
+//   for a re-patch of the rect when craters lie in it (holesIn / repatch): a ruin on a raised roof stays flat, an undone crater
+//   gives back the painted height. moinen-maps' depthLink v1 contract is unchanged (only its mask is read).
 import {
-  linkUsable, holeCells, holeDiff, holesBoth, patchJob, writeRect, updateBlocks, screenArea, viewScene
+  linkUsable, holeCells, holeDiff, holesBoth, patchJob, writeRect, updateBlocks, screenArea, viewScene, rimTexels
 } from "./drape-core.mjs";
 import { capPx } from "./core.mjs";
 import { tilePadding, flatUnder } from "./tiles.mjs";
@@ -46,7 +52,9 @@ export function createDrape(host) {
   let key = "", bounds = null, rev = 0, flat = false, cpuMs = 0;
   // flatten state: the hole cells the depth holds now, their geometry, the untouched bytes
   let applied = null, geo = null, pristine = null, busy = false, again = false, timer = 0, patches = 0, patchMs = 0, lastPatch = null;
+  let pending = null;   // a texel rect whose base changed under craters (main.mjs writeBase), patched after the current job
   const live = () => current === api && v.phase === "live" && !!v.filter;
+  const rimOf = (tw) => rimTexels(canvas?.dimensions?.size ?? canvas?.scene?.grid?.size, host.mapRect().w, tw);
 
   function filterOf(slot) {
     if (!slot.filter) {
@@ -114,7 +122,7 @@ export function createDrape(host) {
     if (!H?.mask?.length) return null;
     const cells = holeCells(H.mask);
     if (!cells.some((x) => x)) return null;
-    return { cells, mw: H.mw, mh: H.mh, geo: { mpx: H.mpx, ox: H.ox, oy: H.oy }, map: host.mapRect(), sigma: slopeSigma(w, h) };
+    return { cells, mw: H.mw, mh: H.mh, geo: { mpx: H.mpx, ox: H.ox, oy: H.oy }, map: host.mapRect(), sigma: slopeSigma(w, h), rim: rimOf(w) };
   }
   /** The load job came back (main.mjs load): what it flattened is what the depth holds. */
   function loaded(job, r) {
@@ -165,7 +173,7 @@ export function createDrape(host) {
       pristine ??= { q: base.resource.data.slice(), g: slope ? slope.resource.data.slice() : null };
       const P = patchJob({
         q: pristine.q, g: slope ? pristine.g : null, tw, th, cells, mw: g.mw, mh: g.mh, geo: g, map: host.mapRect(), change,
-        groundQ: Math.round(v.info.ground * 255), sigma: slopeSigma(tw, th)
+        groundQ: Math.round(v.info.ground * 255), sigma: slopeSigma(tw, th), rim: rimOf(tw)
       });
       if (!(P.write.w > 0 && P.write.h > 0)) { applied = cells; geo = g; return; }
       const r = await host.runJob("patch", P.job);
@@ -174,7 +182,10 @@ export function createDrape(host) {
       host.uploadRect(canvas.app.renderer, base, P.write);
       if (slope && r.g) { writeRect(slope.resource.data, tw, P.write, r.g, 2); host.uploadRect(canvas.app.renderer, slope, P.write); }
       updateBlocks(v.blocks, base.resource.data, tw, th, P.write);
+      // a pit below everything so far: the march range reaches it at once (and keeps it: v.pitLow, until the next load)
+      if (r.low < 255) { const lo = r.low / 255; if (!(v.pitLow <= lo)) v.pitLow = lo; if (lo < v.info.hMin) v.info.hMin = lo; }
       for (const e of v.tiles?.values() ?? []) e.key = "";   // (raised tiles: their height is read again)
+      v.depthRev = (v.depthRev | 0) + 1;                     // (tokens standing still: the height under them is read again)
       applied = cells; geo = g;
       patches++; patchMs += performance.now() - t0;
       lastPatch = { ms: performance.now() - t0, texels: r.holes, rect: P.write, at: "live" };
@@ -183,7 +194,41 @@ export function createDrape(host) {
     } finally {
       busy = false;
       if (again) { again = false; queueMicrotask(check); }
+      else if (pending) queueMicrotask(flushPending);
     }
+  }
+
+  // ---------------------------------------------------------------- the tower (main.mjs writeBase / writeSlope)
+
+  /** The base bytes kept under the craters ({q, g}), or null when no crater ever flattened this depth. */
+  const pristineOf = () => pristine;
+  /** Texel rect -> the mask cells it covers (inclusive, clipped), or null. */
+  function cellsOf(r) {
+    if (!geo) return null;
+    const map = host.mapRect(), kx = map.w / v.info.w, ky = map.h / v.info.h;
+    const c = (sx, n) => Math.min(n - 1, Math.max(0, Math.floor(sx)));
+    const x0 = c((map.x + r.x * kx - geo.ox) / geo.mpx, geo.mw), x1 = c((map.x + (r.x + r.w) * kx - geo.ox) / geo.mpx, geo.mw);
+    const y0 = c((map.y + r.y * ky - geo.oy) / geo.mpx, geo.mh), y1 = c((map.y + (r.y + r.h) * ky - geo.oy) / geo.mpx, geo.mh);
+    return { x0, y0, x1, y1 };
+  }
+  /** Does a crater the depth holds now lie in texel rect r? */
+  function holesIn(r) {
+    if (!applied || !geo) return false;
+    const c = cellsOf(r);
+    if (!c) return false;
+    for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (applied[y * geo.mw + x]) return true;
+    return false;
+  }
+  /** The base changed in texel rect r under craters: patch it again from the base (after the job in flight). */
+  function repatch(r) {
+    pending = pending ? { x: Math.min(pending.x, r.x), y: Math.min(pending.y, r.y), w: Math.max(pending.x + pending.w, r.x + r.w) - Math.min(pending.x, r.x), h: Math.max(pending.y + pending.h, r.y + r.h) - Math.min(pending.y, r.y) } : { ...r };
+    if (!busy) flushPending();
+  }
+  function flushPending() {
+    if (!pending || busy || !live()) return;
+    const c = cellsOf(pending);
+    pending = null;
+    if (c && applied && geo) apply(applied, c, { mw: geo.mw, mh: geo.mh, mpx: geo.mpx, ox: geo.ox, oy: geo.oy });
   }
 
   /** The view went live: holes that changed while the depth was loading. */
@@ -205,7 +250,9 @@ export function createDrape(host) {
     };
   }
 
-  const api = { sync, holesForLoad, loaded, changed, wentLive, detachAll, destroy, status };
+  /** A patch job is in flight: its result (from the base as it was) lands over its whole rect later (main.mjs writeBase). */
+  const inFlight = () => busy;
+  const api = { sync, holesForLoad, loaded, changed, wentLive, detachAll, destroy, status, pristine: pristineOf, holesIn, repatch, inFlight };
   current = api;
   return api;
 }

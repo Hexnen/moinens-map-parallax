@@ -3,6 +3,8 @@
 // (every MMPX.* string shows raw; seen live on lane 8, 2026-11-29).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { PAINT_KEYS } from "../scripts/depth-layer.mjs";
+import { TOOLS } from "../scripts/depth-edit-core.mjs";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -26,12 +28,16 @@ t("en and pl have the same keys, all non-empty strings", () => {
   for (const o of [en, pl]) for (const [k, v] of Object.entries(o)) assert.ok(typeof v === "string" && v.trim(), k);
 });
 t("every MMPX key the scripts use exists", () => {
-  const src = ["main.mjs", "scene-config.mjs", "depth-layer.mjs", "depth-bar.mjs"].map((f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8")).join("\n");
+  const src = ["main.mjs", "scene-config.mjs", "depth-layer.mjs", "depth-bar.mjs", "depth-paint.mjs"].map((f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8")).join("\n");
   for (const m of src.matchAll(/"(MMPX\.[A-Za-z.]+[A-Za-z])"/g)) assert.ok(m[1] in en, m[1]);
   // the bar's short keys (L("X") = MMPX.Depth.X), the scene tab's (L("X") = MMPX.Scene.X) and the mode / ramp / status lists
   const bar = readFileSync(new URL("../scripts/depth-bar.mjs", import.meta.url), "utf8");
   for (const m of bar.matchAll(/L\("([A-Za-z]+)"/g)) assert.ok(`MMPX.Depth.${m[1]}` in en, m[1]);
-  for (const k of ["off", "gray", "ramp", "contours", "band"]) assert.ok(`MMPX.Depth.Mode.${k}` in en, k);
+  for (const k of ["off", "gray", "ramp", "contours", "band", "diff"]) assert.ok(`MMPX.Depth.Mode.${k}` in en, k);
+  // phase 2: the tools, the save states, every key of the layer
+  for (const k of [...TOOLS, "flat"]) assert.ok(`MMPX.Depth.Tool.${k}` in en, k);
+  for (const k of ["Prep", "PaintError", "Saving", "Unsaved", "Saved"]) assert.ok(`MMPX.Depth.State.${k}` in en, k);
+  for (const a of Object.keys(PAINT_KEYS)) for (const x of ["Name", "Hint"]) assert.ok(`MMPX.Depth.Key.${a}.${x}` in en, a);
   for (const k of ["turbo", "viridis"]) assert.ok(`MMPX.Depth.Ramp.${k}` in en, k);
   for (const k of ["NoScene", "NoDepth", "Error", "Video", "NoMap", "Loading"]) assert.ok(`MMPX.Depth.Status.${k}` in en, k);
   const sc = readFileSync(new URL("../scripts/scene-config.mjs", import.meta.url), "utf8");

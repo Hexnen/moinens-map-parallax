@@ -119,7 +119,7 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
         <legend>${L("PaintLegend")}</legend>
         <div class="form-group">
           <label>${L("DepthView")}</label>
-          <div class="form-fields"><select class="mmpx-depth-view">${VIEW_MODES.map((m) => `<option value="${m}"${depth.tabMode(scene) === m ? " selected" : ""}>${esc(game.i18n.localize(`MMPX.Depth.Mode.${m}`))}</option>`).join("")}</select></div>
+          <div class="form-fields"><select class="mmpx-depth-view">${VIEW_MODES.filter((m) => m !== "diff").map((m) => `<option value="${m}"${depth.tabMode(scene) === m ? " selected" : ""}>${esc(game.i18n.localize(`MMPX.Depth.Mode.${m}`))}</option>`).join("")}</select></div>
           <p class="hint">${L(onCanvas ? "DepthViewHint" : "DepthViewOther")}</p>
         </div>
         <div class="form-group">

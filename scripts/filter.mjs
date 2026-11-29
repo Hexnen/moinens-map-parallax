@@ -332,6 +332,8 @@ export function filterClass() {
         u.uTexPerPx = screenW > 0 ? this.info.w / screenW : 1;
         u.uCenter[0] = s.cx; u.uCenter[1] = s.cy;
         u.uKZ = s.kz; u.uCap = s.cap;
+        // (the march range follows the depth: a GM painting above the old top, a new save; depth-paint.md §5.1)
+        u.uHMin = this.info.hMin; u.uHMax = this.info.hMax;
         u.uMap = mesh._texture;
         if (this.light) {
           const l = s.light;
@@ -397,6 +399,7 @@ export function tileFilterClass() {
         u.uTexPerPx = s.texPerPx;
         u.uCenter[0] = s.cx; u.uCenter[1] = s.cy;
         u.uKZ = s.kz; u.uCap = s.cap;
+        u.uHMin = this.info.hMin; u.uHMax = this.info.hMax;
         u.uMap = this.container ? PIXI.Texture.EMPTY : mesh._texture;
         u.uAlpha = this.container ? 0 : mesh.worldAlpha ?? 1;
         u.uTileH = this.container ? -1 : this.tileH;

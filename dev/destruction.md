@@ -312,3 +312,27 @@ Nic nie zacommitowane.
   Brak błędów konsoli modułu u gracza. Film: `dev/videos/player/gm-vs-player.webm` + `_strip.jpg`.
 - Nie sprawdzone: gracz połączony W TRAKCIE wybuchu / cofnięcia MG (limit dwóch instancji: serwer + jedna karta; gracz
   sprawdzony jako dołączający później + lokalny replay wejścia), mgła / wizja tokenów gracza (wizja wyłączona na czas testu).
+
+## Decyzja właściciela 2026-11-29: poziom 2 spłaszcza, poziom 3 to dół
+
+„Niech 2 stopień zniszczeń spłaszcza a trzeci pogłębia bardziej niż zero. Mamy chyba -0.3 możliwe?” Poziom 2 (rozbite) typów wybuch / zawalenie / zalanie spłaszcza do gruntu; poziom 3 (krater) schodzi poniżej gruntu (dolna granica −0,3, jak pędzel, P9 w `depth-paint.md`). Robi to agent fazy 2 malowania (wieża głębi). Zastępuje decyzję 1 (tylko poziom 3 spłaszcza).
+
+### Zbudowane (agent fazy 2 malowania, 2026-11-29)
+
+- **Rodzaje w masce dziur** (`drape-core.mjs`, `HOLE`): 0 brak, 1 PŁASKO (poziom 2 wybuchu / zawalenia / zalania: grunt), 2 WYBUCH, 3 ZAWALENIE, 4 ZALANIE (poziom 3: dół). Głębokość pod gruntem `PIT_DEPTH`: wybuch **0,30** (pełne −0,3, P9), zawalenie **0,20**, zalanie **0,12** (woda zostawia płytszą nieckę).
+- **Profil**: miękka krawędź, najgłębiej w środku. Dla każdego teksla dołu odległość do najbliższego teksla spoza dołu (chamfer 3-4, ucięta na `rim`), wysokość = `min(baza, max(0, grunt − głębokość · smoothstep(odl / rim)))`. `rim` = 0,75 kratki w tekselach, 2–32 (`rimTexels`). Dół nigdy nie podnosi terenu (min z bazą), więc malowany wcześniej niższy teren zostaje niższy.
+- **Za edycją malowania** (§3.1 `depth-paint.md`): krater liczony od bajtów bazy po edycjach (wieża: G + E → q → kratery). Cofnięcie krateru oddaje edytowaną wysokość (sprawdzone na żywo: dach malowany na 133 → krater 0 → cofnięcie 133).
+- **Deterministycznie w kawałkach**: łatka powiększa prostokąt zapisu o `rim` + zasięg spadków, a odczytu o zasięg + `rim`; łatanie w kawałkach = jedna łatka (test w `dev/test-drape.mjs`). Głębszy rodzaj w tym samym miejscu to „dodanie” (czeka na swoje wejście), płytszy — zdjęcie od razu.
+- **Zakres**: dół obniża `hMin` (`pitLow`, trzymane do następnego ładowania, respektowane przez kurczenie zakresu po malowaniu i koniec gorącej podmiany). Shader to marsz po polu wysokości od hMax do hMin, więc doły rysują się, gdy hMin do nich sięga.
+- **Kafelki**: siatka bloków ma teraz max i min; „płasko pod kafelkiem” odpada także, gdy w bloku jest coś poniżej gruntu, więc kafelek nad dołem się pochyla.
+- **Tokeny**: token stojący na gruncie wpada w dół razem z terenem (`tokenHeight(mapH, elevH, ground)`); latający (elewacja nad gruntem) bierze max(mapa, elewacja). Na żywo przesunięcie w dole odwraca kierunek (+7,9 / +3,9 px).
+- **Wyścig poprawiony**: zapis bazy (pędzel, gorąca podmiana) w trakcie łatki w locie zleca ponowną łatkę tego prostokąta (`drape.inFlight()`), bo wynik łatki ze starej bazy nadpisuje cały swój prostokąt.
+- **Koszt**: łatka tylko przy zmianie maski (worker): 58 ms dla prostokąta 380×764, 9,7 ms dla małego; wysyłka na GPU w kolejnych klatkach.
+
+### Na żywo (lane 8, scena warehouse-interior, grunt 0,2235) [Z]
+
+- Poziom 2 → bajt 57 (= grunt). Poziom 3 wybuch → 0: grunt jest niższy niż 0,3, więc dno jest ucięte na 0 (prawdziwa głębokość = grunt). hMin spada do 0.
+- Gracz po przeładowaniu: te same bajty co MG; łatka na żywo = świeże ładowanie bajt w bajt.
+- Pochylenie: dół czyta się jak dziura ze ścianami (podgląd szary i rampa pokazują misę).
+- **Shader / światło**: problemu funkcjonalnego nie ma. Uwagi: na scenach z gruntem < 0,3 dno jest płaskie na 0 (płytszy dół niż zamówiony), a ściany dołu mają zwykłe rozciągnięcie tekstury pola wysokości przy dużym pochyleniu.
+- Niesprawdzone: gracz połączony w trakcie wybuchu (limit instancji), sceny z wysokim gruntem (pełne −0,3 widoczne bez ucięcia).

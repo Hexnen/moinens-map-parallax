@@ -1,7 +1,8 @@
 // Destruction layer x parallax (dev/destruction.md), pure parts (no PIXI, no Foundry; Node tests dev/test-drape.mjs).
 // moinen-maps' damage layers are draped on the scene's depth with the tile filter (one pass per layer), so damage rides with the
-// roof it lies on and is lit like the map. Craters of the kinds that take a building down (level 3 blast / collapse / flood) are
-// flattened in the depth: the ruin stops leaning and casting light shadows. These helpers: which mask bytes are holes, mask cells
+// roof it lies on and is lit like the map. Damage of the kinds that take a building down (blast / collapse / flood) changes the
+// depth (owner 2026-11-29, dev/destruction.md §10): level 2 (smashed) flattens it to the ground, level 3 (crater) digs a pit
+// below the ground (a bowl: soft rim, deepest in the middle). These helpers: which mask bytes are holes of which kind, mask cells
 // -> depth texels, the changed rectangle between two hole sets, the depth / slope patch of a rectangle, and the screen rectangle
 // of the layer's filter.
 import { blur3, decodeSlope, encodeSlope } from "./light.mjs";
@@ -9,23 +10,49 @@ import { sceneToScreenRect } from "./tiles.mjs";
 
 /** The contract version of moinen-maps' api.destruction.depthLink this module reads. */
 export const LINK_VERSION = 1;
-/** Damage types (moinen-maps model.mjs TYPES, bits 2-4 of a mask byte) whose crater flattens the depth (owner decision 1). */
+/** Damage types (moinen-maps model.mjs TYPES, bits 2-4 of a mask byte) that change the depth (owner decision 1). */
 export const FLAT_TYPES = Object.freeze(["blast", "collapse", "flood"]);
-const FLAT_BITS = 0b1011;   // type indices 0 (blast), 1 (collapse), 3 (flood)
+/**
+ * Hole kinds per cell (1 byte): 0 none, FLAT = level 2 of a FLAT_TYPES type (down to the ground), BLAST / COLLAPSE / FLOOD =
+ * level 3 of that type (a pit below the ground, PIT_DEPTH deep in the middle).
+ */
+export const HOLE = Object.freeze({ NONE: 0, FLAT: 1, BLAST: 2, COLLAPSE: 3, FLOOD: 4 });
+/**
+ * Depth of a crater's pit in the middle, depth units below the ground, per hole kind (agent's choice, dev/destruction.md §10):
+ * a blast digs the whole range the brush may (depth-paint P9: 0.3 = ~2/3 of a square), a collapse leaves rubble in its cellar,
+ * a flood washes a shallow basin. Never below 0 (the bottom of the depth).
+ */
+export const PIT_DEPTH = Object.freeze([0, 0, 0.3, 0.2, 0.12]);
+/** The pit's slope from the rim to full depth: this many grid squares (smoothstep), at most PIT_RIM_MAX depth texels. */
+export const PIT_RIM_SQ = 0.75;
+export const PIT_RIM_MAX = 32;
+const TYPE_PIT = [HOLE.BLAST, HOLE.COLLAPSE, 0, HOLE.FLOOD];   // type index 0 blast, 1 collapse, 3 flood (2 = other)
 
-/** Does a moinen-maps mask byte flatten the depth? Level (bits 0-1) 3 = crater, of a FLAT_TYPES type. */
-export const isHoleByte = (b) => (b & 3) === 3 && ((FLAT_BITS >> ((b >> 2) & 7)) & 1) === 1;
+/** The hole kind of a moinen-maps mask byte (level = bits 0-1, type = bits 2-4). */
+export function holeKind(b) {
+  const lvl = b & 3, t = (b >> 2) & 7, pit = t < 4 ? TYPE_PIT[t] : 0;
+  if (lvl < 2 || !pit) return HOLE.NONE;
+  return lvl === 2 ? HOLE.FLAT : pit;
+}
+/** Does a moinen-maps mask byte change the depth? */
+export const isHoleByte = (b) => holeKind(b) !== HOLE.NONE;
+/** How deep a hole kind goes (none < flat < the pits by depth): a deeper kind is an "addition" (waits for its entry). */
+const rankOf = (k) => (k ? 1 + PIT_DEPTH[k] : 0);
 
-/** Mask bytes -> hole flags (1 byte per cell). */
+/** Mask bytes -> hole kinds (1 byte per cell). */
 export function holeCells(mask) {
   const out = new Uint8Array(mask?.length ?? 0);
-  for (let i = 0; i < out.length; i++) out[i] = isHoleByte(mask[i]) ? 1 : 0;
+  for (let i = 0; i < out.length; i++) out[i] = holeKind(mask[i]);
   return out;
 }
 
+/** Depth texels of a pit's rim slope for a scene grid of `gridPx` scene px, a map `mapW` scene px wide shown by `tw` texels. */
+export const rimTexels = (gridPx, mapW, tw) =>
+  Math.max(2, Math.min(PIT_RIM_MAX, Math.round((PIT_RIM_SQ * (Number(gridPx) || 100) * tw) / Math.max(1, mapW))));
+
 /**
- * The cells whose hole flag differs between `a` and `b` (same size, mw wide; a missing set = no holes), as a cell rect
- * {x0, y0, x1, y1} (inclusive), and whether any cell was added (a hole in b, not in a) / removed. null when equal.
+ * The cells whose hole kind differs between `a` and `b` (same size, mw wide; a missing set = no holes), as a cell rect
+ * {x0, y0, x1, y1} (inclusive), and whether any cell was added (deeper in b than in a) / removed (shallower). null when equal.
  */
 export function holeDiff(a, b, mw) {
   const n = Math.max(a?.length ?? 0, b?.length ?? 0);
@@ -33,17 +60,17 @@ export function holeDiff(a, b, mw) {
   for (let i = 0; i < n; i++) {
     const pa = a ? a[i] | 0 : 0, pb = b ? b[i] | 0 : 0;
     if (pa === pb) continue;
-    if (pb) added = true; else removed = true;
+    if (rankOf(pb) > rankOf(pa)) added = true; else removed = true;
     const x = i % mw, y = (i / mw) | 0;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
   return x1 < 0 ? null : { x0, y0, x1, y1, added, removed };
 }
 
-/** Hole flags kept only where both sets have them (the removals of b applied to a, its additions not yet). */
+/** The removals of b applied to a, its additions not yet: a cell b makes deeper keeps a's kind, any other cell takes b's. */
 export function holesBoth(a, b) {
   const out = new Uint8Array(b?.length ?? 0);
-  if (a && b) for (let i = 0; i < out.length; i++) out[i] = a[i] & b[i];
+  for (let i = 0; i < out.length; i++) { const pa = a ? a[i] : 0, pb = b[i]; out[i] = rankOf(pb) > rankOf(pa) ? pa : pb; }
   return out;
 }
 
@@ -66,8 +93,8 @@ function clipRect(r, w, h) {
 }
 
 /**
- * Hole flags per depth texel inside texel rect `r` (r.w x r.h, row major): the cell under each texel's centre. `cells` mw x mh
- * hole flags; `g`, `map`, tw, th as in cellsToTexels.
+ * Hole kinds per depth texel inside texel rect `r` (r.w x r.h, row major): the cell under each texel's centre. `cells` mw x mh
+ * hole kinds; `g`, `map`, tw, th as in cellsToTexels.
  */
 export function holeTexels(cells, mw, mh, g, map, tw, th, r) {
   const out = new Uint8Array(r.w * r.h);
@@ -79,7 +106,7 @@ export function holeTexels(cells, mw, mh, g, map, tw, th, r) {
     const cy = Math.floor((map.y + (r.y + y + 0.5) * ky - g.oy) / g.mpx);
     if (cy < 0 || cy >= mh) continue;
     const row = cy * mw, o = y * r.w;
-    for (let x = 0; x < r.w; x++) { const c = cx[x]; if (c >= 0 && c < mw && cells[row + c]) out[o + x] = 1; }
+    for (let x = 0; x < r.w; x++) { const c = cx[x]; if (c >= 0 && c < mw && cells[row + c]) out[o + x] = cells[row + c]; }
   }
   return out;
 }
@@ -90,27 +117,85 @@ export const blurRadius = (sigma) => (sigma > 0.3 ? Math.max(1, Math.round((Math
 export const slopeReach = (sigma) => 3 * blurRadius(sigma) + 2;
 
 /**
- * The depth (and slope) of a rectangle with its holes flattened, from the UNTOUCHED values: heights h = min(h, ground) where a
- * hole is; the slope map gets the slopes of the change added (the blur is linear: slope(blur(S + D)) = slope(blur(S)) +
- * slope(blur(D)), D = the height change), so texels far from a hole keep their bytes exactly and the worker's smooth slopes are
- * not replaced by ones made from 8-bit heights.
- * job = {q0: R8 (rw x rh), g0: RG8 or null, flags (rw x rh), rw, rh, groundQ, sigma, out: {x, y, w, h} inside the rect}.
- * @returns {{q: Uint8Array, g: Uint8Array|null, holes: number}} the `out` rect's new bytes (out.w x out.h, and x2 for g)
+ * Chamfer (3-4) distance of each pit texel (kind >= BLAST) of a w x h rect to the nearest texel that is no pit, in texels, at
+ * most `cap`. Exact for every texel at least `cap` inside the rect (its shortest path never leaves the rect), so a patch read
+ * with that margin gives the same bytes as the whole map would.
  */
-export function patchRegion({ q0, g0 = null, flags, rw, rh, groundQ, sigma, out }) {
+export function pitDistance(flags, w, h, cap) {
+  const C = Math.min(65535, Math.ceil(cap) * 3), d = new Uint16Array(w * h);
+  for (let i = 0; i < d.length; i++) d[i] = flags[i] >= HOLE.BLAST ? C : 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    let v = d[i];
+    if (!v) continue;
+    if (x > 0 && d[i - 1] + 3 < v) v = d[i - 1] + 3;
+    if (y > 0) {
+      if (d[i - w] + 3 < v) v = d[i - w] + 3;
+      if (x > 0 && d[i - w - 1] + 4 < v) v = d[i - w - 1] + 4;
+      if (x < w - 1 && d[i - w + 1] + 4 < v) v = d[i - w + 1] + 4;
+    }
+    d[i] = v;
+  }
+  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+    const i = y * w + x;
+    let v = d[i];
+    if (!v) continue;
+    if (x < w - 1 && d[i + 1] + 3 < v) v = d[i + 1] + 3;
+    if (y < h - 1) {
+      if (d[i + w] + 3 < v) v = d[i + w] + 3;
+      if (x < w - 1 && d[i + w + 1] + 4 < v) v = d[i + w + 1] + 4;
+      if (x > 0 && d[i + w - 1] + 4 < v) v = d[i + w - 1] + 4;
+    }
+    d[i] = v;
+  }
+  const out = new Float32Array(w * h);
+  for (let i = 0; i < d.length; i++) out[i] = Math.min(cap, d[i] / 3);
+  return out;
+}
+
+/**
+ * The height byte a hole of kind `k` leaves at a texel of base byte `b` (`s` = 0 at the pit's rim .. 1 at full depth).
+ * Flat: min(b, ground). Pit: min(b, ground - PIT_DEPTH * smoothstep(s)), not below 0: a painted roof falls into the pit, a
+ * painted canal deeper than the pit keeps its depth.
+ */
+export function holeByte(k, b, groundQ, s = 1) {
+  if (!k) return b;
+  let t = groundQ;
+  if (k >= HOLE.BLAST) { const e = s <= 0 ? 0 : s >= 1 ? 1 : s * s * (3 - 2 * s); t = Math.max(0, groundQ - Math.round(PIT_DEPTH[k] * 255 * e)); }
+  return b < t ? b : t;
+}
+
+/**
+ * The depth (and slope) of a rectangle with its holes applied, from the UNTOUCHED values (holeByte; pits shaped by the distance
+ * to their rim, `rim` texels to full depth); the slope map gets the slopes of the change added (the blur is linear:
+ * slope(blur(S + D)) = slope(blur(S)) + slope(blur(D)), D = the height change), so texels far from a hole keep their bytes
+ * exactly and the worker's smooth slopes are not replaced by ones made from 8-bit heights.
+ * job = {q0: R8 (rw x rh), g0: RG8 or null, flags (rw x rh hole kinds), rw, rh, groundQ, sigma, rim, out: {x, y, w, h} inside
+ * the rect}. The rect must reach `rim` (+ the slope reach with g0) beyond `out` (patchJob).
+ * @returns {{q: Uint8Array, g: Uint8Array|null, holes: number, low: number}} the `out` rect's new bytes (out.w x out.h, and x2
+ *   for g), the changed texels, the lowest new byte in `out` (255 when none changed)
+ */
+export function patchRegion({ q0, g0 = null, flags, rw, rh, groundQ, sigma, rim = 0, out }) {
   const q = new Uint8Array(out.w * out.h), g = g0 ? new Uint8Array(out.w * out.h * 2) : null;
-  let holes = 0, D = null;
+  let holes = 0, D = null, low = 255, pits = false;
+  for (let i = 0; i < flags.length; i++) if (flags[i] >= HOLE.BLAST) { pits = true; break; }
+  const dist = pits && rim > 0 ? pitDistance(flags, rw, rh, rim) : null;
+  const nq = new Uint8Array(q0);
   for (let i = 0; i < flags.length; i++) {
-    if (!flags[i] || q0[i] <= groundQ) continue;
+    const k = flags[i];
+    if (!k) continue;
+    const t = holeByte(k, q0[i], groundQ, dist ? dist[i] / rim : 1);
+    if (t === q0[i]) continue;
+    nq[i] = t;
     holes++;
-    if (g0) (D ??= new Float32Array(rw * rh))[i] = (groundQ - q0[i]) / 255;
+    if (g0) (D ??= new Float32Array(rw * rh))[i] = (t - q0[i]) / 255;
   }
   for (let y = 0; y < out.h; y++) {
     const s = (out.y + y) * rw + out.x, o = y * out.w;
-    for (let x = 0; x < out.w; x++) q[o + x] = flags[s + x] && q0[s + x] > groundQ ? groundQ : q0[s + x];
+    for (let x = 0; x < out.w; x++) { const t = nq[s + x]; q[o + x] = t; if (t !== q0[s + x] && t < low) low = t; }
   }
-  if (!g0) return { q, g, holes };
-  if (!D) { for (let y = 0; y < out.h; y++) g.set(g0.subarray(((out.y + y) * rw + out.x) * 2, ((out.y + y) * rw + out.x + out.w) * 2), y * out.w * 2); return { q, g, holes }; }
+  if (!g0) return { q, g, holes, low };
+  if (!D) { for (let y = 0; y < out.h; y++) g.set(g0.subarray(((out.y + y) * rw + out.x) * 2, ((out.y + y) * rw + out.x + out.w) * 2), y * out.w * 2); return { q, g, holes, low }; }
   const B = blur3(D, rw, rh, sigma);
   for (let y = 0; y < out.h; y++) {
     const yy = out.y + y, ya = yy > 0 ? yy - 1 : 0, yb = yy < rh - 1 ? yy + 1 : rh - 1, dy = yb - ya || 1;
@@ -122,7 +207,7 @@ export function patchRegion({ q0, g0 = null, flags, rw, rh, groundQ, sigma, out 
       g[j + 1] = ey === 0 ? g0[i * 2 + 1] : encodeSlope(decodeSlope(g0[i * 2 + 1] / 255) + ey);
     }
   }
-  return { q, g, holes };
+  return { q, g, holes, low };
 }
 
 /** Copy rect `r` of a row-major array (w wide, `ch` bytes per texel) out of / into `data`. */
@@ -136,30 +221,36 @@ export function writeRect(data, w, r, src, ch = 1) {
 }
 
 /**
- * The whole job of one patch: texel rect `write` (what changes: the changed cells' texels grown by the slope reach) of a depth
- * tw x th, read from the untouched arrays over `write` grown by the reach again. `cells` = the target hole set.
+ * The whole job of one patch: texel rect `write` (what changes: the changed cells' texels grown by the pit rim `rim`, since a
+ * pit's depth follows the distance to its rim, and by the slope reach) of a depth tw x th, read from the untouched arrays over
+ * `write` grown by the reach and the rim again. `cells` = the target hole set.
  * @returns {{write, read, job}} job = patchRegion's input (q0 / g0 / flags of `read`, out = `write` inside it)
  */
-export function patchJob({ q, g = null, tw, th, cells, mw, mh, geo, map, change, groundQ, sigma }) {
-  const reach = slopeReach(g ? sigma : 0);
-  const write = growRect(cellsToTexels(change, geo, map, tw, th), g ? reach : 0, tw, th);
-  const read = growRect(write, g ? reach : 0, tw, th);
+export function patchJob({ q, g = null, tw, th, cells, mw, mh, geo, map, change, groundQ, sigma, rim = 0 }) {
+  const reach = slopeReach(g ? sigma : 0), slope = g ? reach : 0;
+  const write = growRect(cellsToTexels(change, geo, map, tw, th), rim + slope, tw, th);
+  const read = growRect(write, slope + rim, tw, th);
   const flags = holeTexels(cells, mw, mh, geo, map, tw, th, read);
   return {
     write, read,
-    job: { q0: readRect(q, tw, read), g0: g ? readRect(g, tw, read, 2) : null, flags, rw: read.w, rh: read.h, groundQ, sigma,
+    job: { q0: readRect(q, tw, read), g0: g ? readRect(g, tw, read, 2) : null, flags, rw: read.w, rh: read.h, groundQ, sigma, rim,
       out: { x: write.x - read.x, y: write.y - read.y, w: write.w, h: write.h } }
   };
 }
 
-/** Update the coarse max grid (tiles.mjs blockMax) over texel rect `r` of heights q (tw wide). */
+/** Update the coarse max / min grid (tiles.mjs blockMax) over texel rect `r` of heights q (tw wide). */
 export function updateBlocks(grid, q, tw, th, r, B = 8) {
   if (!grid?.m || !(r.w > 0) || !(r.h > 0)) return;
   const bx0 = Math.floor(r.x / B), bx1 = Math.floor((r.x + r.w - 1) / B), by0 = Math.floor(r.y / B), by1 = Math.floor((r.y + r.h - 1) / B);
   for (let by = by0; by <= by1; by++) for (let bx = bx0; bx <= bx1; bx++) {
-    let m = 0;
-    for (let y = by * B, ye = Math.min(th, y + B); y < ye; y++) for (let x = bx * B, xe = Math.min(tw, x + B); x < xe; x++) if (q[y * tw + x] > m) m = q[y * tw + x];
+    let m = 0, n = 255;
+    for (let y = by * B, ye = Math.min(th, y + B); y < ye; y++) for (let x = bx * B, xe = Math.min(tw, x + B); x < xe; x++) {
+      const v = q[y * tw + x];
+      if (v > m) m = v;
+      if (v < n) n = v;
+    }
     grid.m[by * grid.mw + bx] = m;
+    if (grid.n) grid.n[by * grid.mw + bx] = n;
   }
 }
 

@@ -514,3 +514,57 @@ Pełne liczby: `dev/depth-paint-phase0.md`. W skrócie [Z]:
 - Dymek próbnika nie odświeża się przy przesuwaniu kamery bez ruchu myszy (pokazuje ostatni odczyt), a raz pojawił się w
   rogu ekranu po przeładowaniu (zdarzenie wskaźnika z 0,0). Drobne, do fazy 2.
 - Wpływ oświetlenia sceny na kolory podglądu — decyzja 2 wyżej.
+
+- **Podgląd a oświetlenie (2026-11-29):** właściciel: „Daj przełącznik”: przełącznik per klient „pod tokenami (oświetlony przez scenę)” / „nad wszystkim (czyste kolory, zakrywa tokeny)”. Robi go agent fazy 2.
+- **Rozstrzygnięte (faza 2):** pole „Na wierzchu” w pasku głębi (`top`, zapamiętane per klient razem z resztą opcji podglądu). Domyślnie **wyłączone = pod tokenami** (podgląd przy mapie w grupie głównej, sortLayer 550, oświetlony przez scenę; tak jak w fazie 1). Włączone: siatka podglądu idzie do grupy interfejsu z zIndex 250 (nad TokenLayer 200, pod kafelkami 300), a sama warstwa Głębia ma zIndex 260, więc pierścień pędzla zostaje nad podglądem. Na żywo: pod zIndex −1e6 obrazki tokenów nadal prześwitywały (v14 rysuje je jeszcze raz w TokenLayer), stąd 250. Przy włączonym podglądzie przykrywa też siatkę sceny. Wyłączony podgląd = brak siatki w obu grupach (koszt 0).
+
+## 12. Budowa: faza 2 (malowanie, „MVP-b”), 2026-11-29
+
+### 12.1 Co zbudowano
+
+- **Wieża głębi** (§3.1): G (wygenerowana, Uint16) + E (rzadkie kafelki 64×64: `v` Uint16 z BIAS 32768 / DSCALE 16384, waga `w` Uint8) = B16, potem q = LUT[B16] (tekstura R8), na końcu kratery (drape). Czysty rdzeń w `scripts/depth-edit-core.mjs` (bez PIXI, testy w Node).
+- **Narzędzia**: podnieś/obniż (Shift = obniż, także pod grunt do −0,3), ustaw wysokość + próbnik (przytrzymany `I` + klik), wyrównaj, wygładź, zmaż do wygenerowanej. Rozmiar (w polach, 0,1–20), siła, miękkość; kotwica pociągnięcia i „płaska mapa” (przytrzymany `H` = podgląd bez paralaksy na czas malowania).
+- **Cofnij / ponów** (100 kroków, ≤ 64 MB): Ctrl+Z (klawisz cofania rdzenia, na tej warstwie cofa pociągnięcie), Ctrl+Shift+Z i Ctrl+Y.
+- **Zapis E**: PNG kafelków + flaga sceny, automatycznie 5 s po ostatnim pociągnięciu (domyślnie wł.), przycisk w pasku, przy wyjściu z warstwy / sceny. Rotacja 7 plików (`KEEP` 5 + 2: zapis nigdy nie nadpisuje pliku, który flaga jeszcze wskazuje). Gracze dostają **gorącą podmianę** po zmianie flagi (bez przeładowania).
+- **hMin / hMax** liczone z E na bieżąco (kurczenie po zapisie), **spadki w workerze** (zadanie `slope` na prostokąt), kafelki, tokeny i drape idą za edycją.
+- **Podgląd „Różnica”** (czerwone = podniesione, niebieskie = obniżone, z tekstury R8 sesji malowania).
+- **Klawisze** przez `game.keybindings` (restricted): `V`, `-`/`=` (rozmiar), `Shift+-`/`Shift+=` (siła), `I` (próbnik), `H` (płaska mapa), `Ctrl+Shift+Z`, `Ctrl+Y`. Kontrola kolizji `keyClashes` z rdzeniem i innymi modułami świata przy starcie (ostrzeżenie w konsoli); na lane 8: brak kolizji.
+- Miejsce na fazę 3: narzędzia to lista `BRUSHES` + funkcja stempla w rdzeniu; nowe narzędzie = nowy przypadek w `stampRows` + przycisk w pasku.
+
+### 12.2 Decyzje tymczasowe (do potwierdzenia)
+
+1. Klawisze jak wyżej; `Ctrl+Z` to klawisz cofania rdzenia Foundry: na warstwie Głębia jej `_onUndoKey` cofa pociągnięcie, na innych warstwach działa po staremu.
+2. 7 rotowanych plików na scenę i głębię (`edits/<scena>-<klucz>.<slot>.png`).
+3. Worker trzyma kopię G (bez przesyłania jej co pociągnięcie); pełne złożenie (`paintFull`) jest kanoniczne — ładowanie, gorąca podmiana i pędzel dają te same bajty.
+4. Spójność 16-bit: B jest wszędzie kwantowane do kroków 1/65535 (`applyEdits` z G16, `composeRect`), inaczej podmiana różniła się od świeżego ładowania o 1 na kilkunastu tekselach.
+5. U lekkich klientów (gracze) E jest próbkowane najbliższym sąsiadem do rozmiaru ich głębi.
+6. „Ustaw wysokość” trafia dokładnie w cel (bajt 133 = grunt 57 + 0,3 sprawdzone), siła steruje tylko tempem dochodzenia.
+7. Obcy zapis (inny MG zapisał w międzyczasie): bez własnych niezapisanych pociągnięć — gorąca podmiana jak u gracza; z niezapisanymi — ostrzeżenie i ponowne wczytanie widoku z nowym zapisem (dwóch warstw E nie da się scalić; komunikat mówi, że własne pociągnięcia zapisano wcześniej — kolejność zapisów przy prawdziwych dwóch MG niesprawdzona).
+8. Różnica bez obrysów kafelków E.
+9. Autozapis przy wyjściu z warstwy i domyślnie włączony.
+10. „Płaska mapa” tylko jako przytrzymany `H` (bez pola w pasku).
+11. Budżet pracy: start 15 000 teksli na klatkę, adaptacyjnie do 300 000 (cel 2–3 ms pracy CPU na klatkę), stempel tylko po wierszach w kole.
+12. Wygładzanie dużym pędzlem: rozmycie raz na stempel, na siatce `rb/3` razy rzadszej (średnie bloków, rozmycie, dwuliniowo z powrotem) — inaczej > 6 ms na klatkę.
+13. Podgląd „Na wierzchu” — patrz koniec §11.3 (domyślnie pod tokenami).
+
+### 12.3 Na żywo (lane 8, Foundry 14.363, świat invincible, scena warehouse-interior 736×1308, 1600×900, chrome-headless-shell, czas klatki z `gl.finish`) [Z]
+
+- Sesja malowania gotowa ~27 ms po wejściu na warstwę (przygotowanie 1,6–24 ms).
+- **Podnieś, duży pędzel (promień 300 teksli)**: zimne pierwsze pociągnięcie po przeładowaniu mediana 2,6–2,8 ms, max 4,4–5,0 ms, **0 klatek ponad 6,06 ms**; ciepłe max 3,9 ms.
+- **Wygładź, duży pędzel**: ciepłe max 3,8–5,0 ms, 0 ponad; **zimne pierwsze: 2 klatki 6,1 ms** (tuż ponad budżetem).
+- Wyrównaj / zmaż: max 4,2–4,4 ms.
+- Ustaw wysokość, obniżanie pod grunt (hMin 0,129), próbnik, cofnij / ponów — działają.
+- Zapis: 3 rotowane sloty przy autozapisie; 215 kafelków = 636 kB PNG w 35 ms. Po przeładowaniu hash q identyczny.
+- Gracz (Test Gracz 1): po przeładowaniu ten sam hash q i g co MG. Gorąca podmiana (symulowana w karcie gracza: `updateSource` + hook `updateScene`) na starą wersję i z powrotem = dokładnie te same bajty; klatki podmiany p95 0,8 ms, pierwsza (zimna) max 6,3 ms. Brak paska i przycisku, 0 błędów w konsoli.
+- Token w malowanym / obniżonym terenie przesuwa się z powierzchnią; kafelki idą za edycją.
+- Wyjście z warstwy: podgląd null, sesja malowania null (koszt 0).
+- Na wierzchu: obrazek tokena zakryty, pierścień pędzla widoczny; pod tokenami: token nad podglądem.
+- **Znaleziony i poprawiony błąd (wyścig z łatką kraterów):** pociągnięcie obok krateru, gdy łatka kraterów liczyła się w workerze, zostawiało ostatnie wiersze stempla o 1–5 bajtów nieaktualne do następnego ładowania (wynik łatki, liczony ze starej bazy, nadpisywał cały swój powiększony prostokąt). Teraz `writeBase` / `writeSlope` przy łatce w locie zlecają ponowne łatanie zapisanego prostokąta (`drape.inFlight()` → `repatch`). Cykl „maluj → autozapis → przeładuj → porównaj bajty” przez oba kratery: przed poprawką 2 z 9 prób z różnicami (film i „ustaw”; podnieś, obniż, wyrównaj, wygładź, zmaż czysto), po poprawce 0 różnych bajtów w 5 cyklach (ustaw ×3, podnieś, wygładź). Wyścig zależy od czasu, więc to dowód statystyczny, nie pewność. Koszt przy malowaniu przez kratery: mediana 2,7 ms, p95 3,5, max 4,2 ms, 0 klatek ponad 6,06 ms.
+- Film: `dev/videos/depth-paint/paint-raise-lower.webm` (podnieś, obniż Shiftem, potem mapa z paralaksą w ruchu kamery).
+
+### 12.4 Niesprawdzone
+
+- GTX 1080 i DPR 2 (pomiary tylko na RTX 3070 Ti, DPR 1).
+- Prawdziwa gorąca podmiana z dwoma klientami naraz (limit instancji; sprawdzona symulacja w karcie gracza).
+- Zimne pierwsze wygładzanie (6,1 ms) i pierwsza zimna podmiana u gracza (6,3 ms) są tuż ponad 6,06 ms.
+- Polskie napisy na żywo (klient en; klucze sprawdza `test-lang`).

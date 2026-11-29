@@ -5,7 +5,7 @@
 // mode (filter.mjs, the plain tile program, no light), so the colours lean with the roofs they describe; flat otherwise, i.e.
 // exactly the texels a brush would paint (phase 2). Per frame: a few uniform writes in sync() (main.mjs prerender); preview
 // off = this file is never imported and nothing is drawn.
-import { VIEW_MODES, RAMP_GLSL, BAND_HI, contourStep, cleanView } from "./depth-view-core.mjs";
+import { VIEW_MODES, RAMP_GLSL, BAND_HI, contourStep, cleanView, TOP_Z } from "./depth-view-core.mjs";
 import { capPx } from "./core.mjs";
 import { tilePadding } from "./tiles.mjs";
 
@@ -23,7 +23,8 @@ void main(void){
   gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aVertexPosition, 1.0)).xy, 0.0, 1.0);
 }`;
 
-// uMode: 1 gray, 2 ramp, 3 contours (over gray, blended with the map), 4 ground band. Output premultiplied.
+// uMode: 1 gray, 2 ramp, 3 contours (over gray, blended with the map), 4 ground band, 5 difference (phase 2: the GM's edits,
+// red = raised, blue = lowered, from the paint session's R8 texture, 128 = unchanged). Output premultiplied.
 export const FS = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -35,6 +36,8 @@ uniform float uBlend;
 uniform float uGround;
 uniform float uHMax;
 uniform float uStep;
+uniform sampler2D uDiff;
+uniform int uHasDiff;
 ${RAMP_GLSL}
 const vec3 PIT = vec3(0.15, 0.40, 1.0);
 // a line of about w px around each integer of x (constant width at every zoom)
@@ -44,6 +47,15 @@ float line(float x, float w){
   return 1.0 - smoothstep(0.5 * w, 0.5 * w + 1.0, d);
 }
 void main(void){
+  if (uMode == 5) {
+    if (uHasDiff == 0) { fragColor = vec4(0.0); return; }
+    float dd = (texture(uDiff, vUv).r * 255.0 - 128.0) / 127.0, m = abs(dd);
+    float a = uBlend * clamp(m * 6.0, 0.0, 1.0);
+    vec3 c = dd > 0.0 ? mix(vec3(1.0, 0.72, 0.62), vec3(0.85, 0.05, 0.05), clamp(m, 0.0, 1.0))
+                      : mix(vec3(0.66, 0.8, 1.0), vec3(0.05, 0.25, 0.95), clamp(m, 0.0, 1.0));
+    fragColor = vec4(c * a, a);
+    return;
+  }
   float h = texture(uDepth, vUv).r;
   float x = h - uGround;
   float t = clamp(x / max(uHMax - uGround, 1.0 / 255.0), 0.0, 1.0);
@@ -81,7 +93,7 @@ export function createPreview(host, v) {
     .addAttribute("aUvs", new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2)
     .addIndex([0, 1, 2, 0, 2, 3]);
   const shader = PIXI.Shader.from(VS, FS, {
-    uDepth: v.depthTex, uMode: 1, uRamp: 0, uBlend: 0.6, uGround: v.info.ground, uHMax: v.info.hMax, uStep: 0.1
+    uDepth: v.depthTex, uMode: 1, uRamp: 0, uBlend: 0.6, uGround: v.info.ground, uHMax: v.info.hMax, uStep: 0.1, uDiff: v.depthTex, uHasDiff: 0
   });
   const mesh = new PIXI.Mesh(geometry, shader);
   mesh.name = "mmpx-depth-preview";
@@ -101,7 +113,11 @@ export function createPreview(host, v) {
   function place() {
     const m = host.background();
     if (!m || m.destroyed || !m.parent) return false;
-    if (mesh.parent !== m.parent) { m.parent.addChild(mesh); bg = null; }
+    // under the tokens: next to the map (sorted by sortLayer); above everything: the interface group just over the token layer
+    // (TOP_Z; v14 draws the token pictures again there, live: under it they showed through) and under the Depth layer itself
+    // (the brush ring, DepthLayer zIndex). Both groups draw in scene coordinates, so the map's local transform places it in either.
+    const host2 = opts.top ? canvas.interface ?? m.parent : m.parent;
+    if (mesh.parent !== host2) { mesh.parent?.removeChild(mesh); host2.addChild(mesh); mesh.zIndex = host2 === m.parent ? 0 : TOP_Z; bg = null; }
     const o = m._texture?.orig ?? m.texture?.orig, lt = m.localTransform ?? m.transform?.localTransform;
     if (!o?.width || !lt) return false;
     const ax = m.anchor?.x ?? 0, ay = m.anchor?.y ?? 0;
@@ -121,7 +137,9 @@ export function createPreview(host, v) {
   }
 
   function set(o) {
+    const wasTop = opts.top;
     opts = cleanView(o);
+    if (wasTop !== opts.top) place();
     u.uMode = Math.max(1, VIEW_MODES.indexOf(opts.mode));
     u.uRamp = opts.ramp === "viridis" ? 1 : 0;
     u.uBlend = opts.blend;
@@ -134,6 +152,9 @@ export function createPreview(host, v) {
     if (dead) return;
     if (frames++ % 30 === 0 || !mesh.parent) place();
     u.uGround = v.info.ground; u.uHMax = v.info.hMax;
+    const dt = opts.mode === "diff" ? v.paint?.diffTexture() ?? null : null;
+    u.uHasDiff = dt ? 1 : 0;
+    u.uDiff = dt ?? v.depthTex;
     const lean = opts.lean && linked && !!v.filter && (v.d.parallax || v.parLin > 0);
     if (lean) {
       if (!filter) {
@@ -153,7 +174,7 @@ export function createPreview(host, v) {
   }
 
   function status() {
-    return { mode: opts.mode, placed: !!mesh.parent, visible: mesh.visible, ready, lean: !!mesh.filters?.length, linked, elevation: mesh.elevation, sortLayer: SORT_LAYER, step: u.uStep };
+    return { mode: opts.mode, top: opts.top, group: mesh.parent === canvas.interface ? "interface" : "primary", placed: !!mesh.parent, visible: mesh.visible, ready, lean: !!mesh.filters?.length, linked, elevation: mesh.elevation, sortLayer: SORT_LAYER, step: u.uStep };
   }
 
   place();

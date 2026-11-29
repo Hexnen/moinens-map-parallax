@@ -1,12 +1,20 @@
 // Decoding and preparing depth maps, shared by the worker (depth-worker.mjs) and the page fallback (no OffscreenCanvas in a
 // worker): fetch -> createImageBitmap (the browser's decoder, off the JS heap) -> drawn ALIGNED and resized onto a canvas ->
 // heights -> depth-prep. And the auto-alignment job (both images decoded small).
+//
+// Depth painting (dev/depth-paint.md §3, §5; phase 2): the load job puts the scene's saved edit layer (a PNG, depth-edit-core)
+// on top of the generated depth, and the worker KEEPS the generated heights G (16 bit) and the edit layer of the last load (one
+// slot, `cache`): a GM's paint session starts from them ("paintPrep"), a save encodes the layer here ("encodeEdits"), and a
+// new save seen by another client is patched in place ("reedit": only the changed tiles, no reload, no fade).
 import { drawTransform } from "./core.mjs";
 import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
-import { slopeMap } from "./light.mjs";
+import { slopeMap, slopeSigma, blur3, encodeSlope } from "./light.mjs";
 import { blockMax } from "./tiles.mjs";
-import { holeDiff, patchJob, patchRegion, writeRect } from "./drape-core.mjs";
+import { holeDiff, patchJob, patchRegion, writeRect, slopeReach } from "./drape-core.mjs";
+import {
+  EditLayer, to16, LUT, H16, applyEdits, composeRect, decodeRGBA, encodeRGBA, changedTiles, toGrid, growRect, mergeRects, histOf, rangeOf
+} from "./depth-edit-core.mjs";
 
 const makeCanvas = (w, h) => (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h)
   : Object.assign(document.createElement("canvas"), { width: w, height: h }));
@@ -38,7 +46,8 @@ export async function loadDepth(job) {
     const tr = drawTransform(job.mapW, job.mapH, bmp.width, bmp.height, job.w, job.h, job.align);
     const rgba = pixelsOf(bmp, job.w, job.h, tr);
     const D = heightsFromRgba(rgba, job.w, job.h);
-    const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: !!job.light });
+    const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: true });
+    Object.assign(r, await withEdits(S, r, job));
     if (job.light) { const ts = performance.now(); r.g = slopeMap(S, job.w, job.h); r.slopeMs = performance.now() - ts; }
     // moinen-maps craters already on screen (drape-core.mjs): flattened before anything is uploaded; the untouched bytes come back
     // too (a hole that goes away later is restored from them)
@@ -49,17 +58,161 @@ export async function loadDepth(job) {
   } finally { bmp.close?.(); }
 }
 
-/** The holes of `job.holes` ({cells, mw, mh, geo, map, sigma}) flattened in place in r.q / r.g. @returns {{pristine?, holeMs?}} */
+/** The worker's one kept depth: {key, w, h, ground, G16, E (canonical), hist (of the bytes before craters), light, sigma}. */
+let cache = null;
+/** What a view's depth is keyed by (the edit layer is not part of it: a new save is patched in, not reloaded). */
+export const cacheKey = (job) => [job.url, job.w, job.h, JSON.stringify(job.align ?? null), job.ground ?? "", job.clean !== false].join("|");
+
+/** The saved edit layer of a load / re-edit job ({url, w, h}), decoded 1:1 (no scaling: the bytes must be exact). */
+async function readEdits(e) {
+  const bmp = await bitmapOf(e.url);
+  try {
+    if (bmp.width !== e.w || bmp.height !== e.h) throw new Error(`edit layer ${bmp.width}x${bmp.height}, expected ${e.w}x${e.h}`);
+    const c = makeCanvas(e.w, e.h), ctx = c.getContext("2d", { willReadFrequently: true, colorSpace: "srgb" });
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(bmp, 0, 0);
+    return decodeRGBA(ctx.getImageData(0, 0, e.w, e.h).data, e.w, e.h);
+  } finally { bmp.close?.(); }
+}
+
+/**
+ * Load: G (16 bit) kept and the bytes made from it (so q = LUT[B16] everywhere: an undone edit gives back the very same byte),
+ * the edit layer applied on top, the range from the result. S becomes B (the light's slopes are made from it).
+ */
+async function withEdits(S, r, job) {
+  const w = job.w, h = job.h, G16 = new Uint16Array(S.length);
+  for (let i = 0; i < S.length; i++) { const v = to16(S[i]); G16[i] = v; r.q[i] = LUT[v]; S[i] = v / H16; }
+  const canon = job.canon ?? { w, h };
+  let E = null, editsError = "";
+  if (job.edits?.url) {
+    try { E = await readEdits(job.edits); } catch (e) { editsError = String(e?.message ?? e); }
+  }
+  const edited = E ? applyEdits(S, w, h, E, r.ground, r.q, G16) : 0;
+  const hist = histOf(r.q), range = rangeOf(hist, r.ground);
+  cache = { key: cacheKey(job), w, h, ground: r.ground, G16, E: E ?? new EditLayer(canon.w, canon.h), hist, light: !!job.light, sigma: slopeSigma(w, h) };
+  return { hMin: range.hMin, hMax: range.hMax, cacheKey: cache.key, edited, editTiles: E?.tiles.size ?? 0, editsError };
+}
+
+/** A GM's paint session starts: copies of G, B (= G + edits), the edit tiles and the byte histogram of the kept depth. */
+function paintPrep(job) {
+  const c = cache;
+  if (!c || c.key !== job.key) return { miss: true };
+  if (c.E.w !== c.w || c.E.h !== c.h) return { wrongSize: true, canon: { w: c.E.w, h: c.E.h } };
+  const B = c.G16.slice();
+  for (const i of c.E.tiles.keys()) {
+    const r = c.E.tileRect(i), F = composeRect(c.G16, c.w, c.h, c.E, r, c.ground);
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) B[(r.y + y) * c.w + r.x + x] = to16(F[y * r.w + x]);
+  }
+  return { G: c.G16.slice(), B, tiles: c.E.toList(), hist: c.hist.slice(), w: c.w, h: c.h, ground: c.ground };
+}
+
+/** RG slope bytes (light.mjs slopeMap) of rect `out` inside blurred heights B (rw x rh). */
+function slopeBytes(B, rw, rh, out) {
+  const g = new Uint8Array(out.w * out.h * 2);
+  for (let y = 0; y < out.h; y++) {
+    const yy = out.y + y, ya = yy > 0 ? yy - 1 : 0, yb = yy < rh - 1 ? yy + 1 : rh - 1, dy = yb - ya || 1;
+    for (let x = 0; x < out.w; x++) {
+      const xx = out.x + x, xa = xx > 0 ? xx - 1 : 0, xb = xx < rw - 1 ? xx + 1 : rw - 1, dx = xb - xa || 1, j = (y * out.w + x) * 2;
+      g[j] = encodeSlope((B[yy * rw + xb] - B[yy * rw + xa]) / dx);
+      g[j + 1] = encodeSlope((B[yb * rw + xx] - B[ya * rw + xx]) / dy);
+    }
+  }
+  return g;
+}
+/** The light's slopes of rect `out` of a 16-bit height rect b (rw x rh; the painted B grown by twice the slope reach). */
+function slopeRect(job) {
+  const { b, rw, rh, sigma, out } = job, F = new Float32Array(b.length);
+  for (let i = 0; i < b.length; i++) F[i] = b[i] / H16;
+  return { g: slopeBytes(blur3(F, rw, rh, sigma), rw, rh, out) };
+}
+
+/** A save: the edit layer as PNG bytes (the canvas encoder: bytes exact, phase 0). The kept layer becomes this one. */
+async function encodeEdits(job) {
+  const E = EditLayer.fromList(job.w, job.h, job.tiles);
+  const px = encodeRGBA(E), c = makeCanvas(job.w, job.h), ctx = c.getContext("2d", { colorSpace: "srgb" });
+  ctx.putImageData(new ImageData(px, job.w, job.h), 0, 0);
+  const blob = c.convertToBlob ? await c.convertToBlob({ type: "image/png" }) : await new Promise((res) => c.toBlob(res, "image/png"));
+  if (cache && cache.key === job.key && cache.E.w === job.w && cache.E.h === job.h) cache.E = E;
+  return { png: await blob.arrayBuffer() };
+}
+
+/**
+ * A new save of the edit layer (another client's): the changed tiles only, as <= 16 rects of the kept depth's grid, each with
+ * its new bytes (and the light's slopes over it grown by the slope reach), and the range after it. {miss} when nothing is kept
+ * for this view (the caller reloads).
+ */
+async function reedit(job) {
+  const c = cache;
+  if (!c || c.key !== job.key) return { miss: true };
+  const E2 = job.edits?.url ? await readEdits(job.edits) : new EditLayer(c.E.w, c.E.h);
+  if (E2.w !== c.E.w || E2.h !== c.E.h) return { miss: true };
+  const tiles = changedTiles(c.E, E2), rects = [];
+  if (tiles.length) {
+    const reach = c.light ? slopeReach(c.sigma) : 0;
+    for (const R of mergeRects(tiles.map((i) => toGrid(c.E.tileRect(i), c.E, c.w, c.h)), 16)) {
+      const write = growRect(R, reach, c.w, c.h), read = growRect(write, reach, c.w, c.h);
+      const F = composeRect(c.G16, c.w, c.h, E2, read, c.ground), old = composeRect(c.G16, c.w, c.h, c.E, R, c.ground);
+      const q = new Uint8Array(R.w * R.h);
+      for (let y = 0; y < R.h; y++) for (let x = 0; x < R.w; x++) {
+        const nb = LUT[to16(F[(R.y - read.y + y) * read.w + R.x - read.x + x])], ob = LUT[to16(old[y * R.w + x])];
+        q[y * R.w + x] = nb;
+        if (nb !== ob) { c.hist[ob]--; c.hist[nb]++; }
+      }
+      const g = c.light ? slopeBytes(blur3(F, read.w, read.h, c.sigma), read.w, read.h, { x: write.x - read.x, y: write.y - read.y, w: write.w, h: write.h }) : null;
+      rects.push({ rect: R, q, grect: g ? write : null, g });
+    }
+  }
+  c.E = E2;
+  return { rects, ...rangeOf(c.hist, c.ground), tiles: tiles.length };
+}
+
+/** Node tests only (dev/test-depth-io.mjs): the kept depth. */
+export const testHooks = { set: (c) => { cache = c; }, get: () => cache };
+
+/** Every job by kind (the worker and the page fallback). */
+export async function handle(kind, job) {
+  switch (kind) {
+    case "patch": return patchDepth(job);
+    case "align": return alignDepth(job);
+    case "load": return loadDepth(job);
+    case "paintPrep": return paintPrep(job);
+    case "slope": return slopeRect(job);
+    case "encodeEdits": return encodeEdits(job);
+    case "reedit": return reedit(job);
+    default: throw new Error(`unknown job ${kind}`);
+  }
+}
+/** Kinds that need no canvas (they also run in a worker that has no OffscreenCanvas). */
+export const NO_CANVAS = new Set(["patch", "paintPrep", "slope"]);
+/** Every ArrayBuffer of a job result (typed arrays one or two levels down, and in arrays of objects): moved, not copied. */
+export function transferables(r) {
+  const out = new Set();
+  const add = (x, depth) => {
+    if (!x || typeof x !== "object" || depth > 3) return;
+    if (ArrayBuffer.isView(x)) { out.add(x.buffer); return; }
+    if (x instanceof ArrayBuffer) { out.add(x); return; }
+    for (const v of Array.isArray(x) ? x : Object.values(x)) add(v, depth + 1);
+  };
+  add(r, 0);
+  return [...out];
+}
+
+/**
+ * The holes of `job.holes` ({cells, mw, mh, geo, map, sigma, rim}) applied in place in r.q / r.g (flat ground / pits).
+ * @returns {{pristine?, holeMs?, holeTexels?, pitLow?}} pitLow = the lowest byte the holes left (the march range must reach it)
+ */
 function flattenAll(r, job) {
   const H = job.holes, change = holeDiff(null, H.cells, H.mw);
   if (!change) return {};
   const t0 = performance.now(), groundQ = Math.round(r.ground * 255);
   const pristine = { q: r.q.slice(), g: r.g ? r.g.slice() : null };
-  const P = patchJob({ q: pristine.q, g: pristine.g, tw: job.w, th: job.h, cells: H.cells, mw: H.mw, mh: H.mh, geo: H.geo, map: H.map, change, groundQ, sigma: H.sigma });
+  const P = patchJob({ q: pristine.q, g: pristine.g, tw: job.w, th: job.h, cells: H.cells, mw: H.mw, mh: H.mh, geo: H.geo, map: H.map, change, groundQ, sigma: H.sigma, rim: H.rim ?? 0 });
   const out = patchRegion(P.job);
   writeRect(r.q, job.w, P.write, out.q);
   if (out.g) writeRect(r.g, job.w, P.write, out.g, 2);
-  return { pristine, holeMs: performance.now() - t0, holeTexels: out.holes };
+  const res = { pristine, holeMs: performance.now() - t0, holeTexels: out.holes };
+  if (out.low < 255) { res.pitLow = out.low / 255; if (res.pitLow < r.hMin) r.hMin = res.pitLow; }
+  return res;
 }
 
 /** One patch (drape-core.mjs patchRegion) off the page. */
