@@ -1,5 +1,6 @@
 // node dev/test-tokens.mjs — tokens riding the map's parallax as rigid pieces (scripts/tokens.mjs).
 import assert from "node:assert/strict";
+import { cleanTokenHeight, heightFor, isDefaultHeight, offsetRange, HEIGHT_DEFAULT, TOP_SHARE, TOP_QUANT, FOOT_SHARE, FOOT_BUDGET } from "../scripts/tokens.mjs";
 import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, leanUnit, ELEV_MAX_UNITS, TOKEN_TAU_MS } from "../scripts/tokens.mjs";
 import { leanAt, sourceAt, marchHeight, stepsFor } from "../scripts/core.mjs";
 import { RELIEF_SQUARES } from "../scripts/light.mjs";
@@ -135,6 +136,55 @@ t("lean unit (thick tokens): 0 at the centre and without parallax, outward, the 
   assert.ok(far.x < 0 && far.y < 0);
   const half = leanUnit({ x: 0, y: 0 }, c, 0.045, 27, 54);
   near(Math.hypot(half.x, half.y), 0.5, 1e-9);
+});
+
+// ------------------------------------------------------------------ per-token height settings
+t("height settings: junk and missing = today (map, higher, 0); strings from the form are read", () => {
+  for (const raw of [undefined, null, 5, {}, { heightMode: "fly", heightElev: 3, heightOffset: "x" }]) {
+    assert.deepEqual(cleanTokenHeight(raw), { ...HEIGHT_DEFAULT });
+    assert.ok(isDefaultHeight(cleanTokenHeight(raw)));
+  }
+  assert.deepEqual(cleanTokenHeight({ heightMode: "top", heightElev: "add", heightOffset: "-2.5" }), { mode: "top", elev: "add", offset: -2.5 });
+  assert.equal(cleanTokenHeight({ heightOffset: "" }).offset, 0);
+  assert.equal(cleanTokenHeight({ heightOffset: Infinity }).offset, 0);
+});
+
+t("height settings: the default is exactly tokenHeight (today), with and without elevation, also in a pit", () => {
+  for (const [m, e] of [[r, g], [g, g], [r, g + 0.5], [g, g + 0.5], [g - 0.3, g], [g - 0.3, g + 0.4]])
+    near(heightFor(HEIGHT_DEFAULT, m, e, g, 5), tokenHeight(m, e, g));
+  near(heightFor(null, r, g, g), r);
+});
+
+t("height settings: modes", () => {
+  const C = (mode, elev = "higher", offset = 0) => ({ mode, elev, offset });
+  near(heightFor(C("ground"), r, g, g), g);              // under a roof: stays on the ground
+  near(heightFor(C("ground"), g - 0.3, g, g), g);        // over a pit: stays on the ground
+  near(heightFor(C("ground"), r, g + 0.4, g), g + 0.4);  // still flies
+  near(heightFor(C("off"), r, g + 0.4, g, 5), g);        // never moves (elevation and offset ignored)
+  near(heightFor(C("off", "add", 10), r, g + 0.4, g, 5), g);
+  near(heightFor(C("map", "add"), r, g + 0.4, g), r + 0.4);   // a flyer over a roof
+  near(heightFor(C("map", "higher"), r, g + 0.4, g), Math.max(r, g + 0.4));
+  near(heightFor(C("map", "ignore"), g, g + 0.4, g), g);
+});
+
+t("height settings: the offset is grid units -> height units, capped near the base", () => {
+  const d = 5, u = 1 / d / RELIEF_SQUARES;
+  near(heightFor({ mode: "map", elev: "higher", offset: 5 }, g, g, g, d), g + 5 * u);
+  near(heightFor({ mode: "map", elev: "higher", offset: -5 }, r, g, g, d), r - 5 * u);
+  near(heightFor({ mode: "ground", elev: "higher", offset: 1e6 }, r, g, g, d), g + ELEV_MAX_UNITS);
+  near(heightFor({ mode: "ground", elev: "higher", offset: -1e6 }, r, g, g, d), g - ELEV_MAX_UNITS);
+  const R = offsetRange(5);
+  assert.equal(R.max, Math.ceil(ELEV_MAX_UNITS * RELIEF_SQUARES * 5)); near(R.step, 0.5);
+  assert.equal(offsetRange(0).max, offsetRange(5).max);
+});
+
+t("height settings: top picks the highest thing under a big token, median does not", () => {
+  // a 300 px token centred at (400, 550): its central half is mostly street, but it covers the roof edge
+  const med = footHeight(q, W, H, 330, 550, 300, 300, map, g);
+  const top = footHeight(q, W, H, 330, 550, 300, 300, map, g, TOP_SHARE, FOOT_BUDGET, TOP_QUANT);
+  near(med, g); near(top, r);
+  // quant 0.5 is the old median exactly
+  near(footHeight(q, W, H, 420, 420, 100, 100, map, g, FOOT_SHARE, FOOT_BUDGET, 0.5), footHeight(q, W, H, 420, 420, 100, 100, map, g));
 });
 
 console.log(`test-tokens: ${n} ok`);

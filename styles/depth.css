@@ -88,3 +88,7 @@
 .mmpx-depth-bar .mmpx-db-txt:hover { background: rgba(255, 255, 255, 0.12); }
 .mmpx-vers { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
 .mmpx-ver { display: flex; align-items: center; gap: 6px; }
+
+/* the token configuration's Parallax tab (token-config.mjs) */
+.mmpx-token .mmpx-token-idle { opacity: 0.5; }
+.mmpx-token .mmpx-token-warn { color: var(--color-level-warning, #d9a400); }

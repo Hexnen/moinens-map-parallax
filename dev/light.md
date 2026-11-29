@@ -492,3 +492,69 @@ naszej sekcji i nowa zakładka, en + pl).
 
 Sprzątanie: flagi modułu na The Warehouse usunięte, moduł wyłączony w `core.moduleConfiguration` lane 8, junction modułu
 usunięty, serwer lane 8 zatrzymany, lock usunięty, przeglądarki zamknięte, slot oddany.
+
+## Wysokość tokenu: ustawienia na token (2026-11-29, prośba właściciela „ustawienia wysokości tokenu”)
+
+Własna zakładka **„Paralaksa”** w konfiguracji tokenu i w konfiguracji tokenu prototypowego (wpis w `TABS.sheet.tabs`
+i pusta część `templates/token-tab.hbs` w `PARTS` obu klas: `TokenConfig` i `PrototypeTokenConfig` mają osobne statyczne
+listy). Pola `flags.moinens-map-parallax.heightMode / heightElev / heightOffset`, zapisuje zwykły „Zapisz”; na prototypie
+dziedziczą je nowe tokeny aktora. Brak flag = zachowanie sprzed zmiany.
+
+| pole | wartości (domyślnie pierwsza) | co |
+|---|---|---|
+| **Stoi na** (`heightMode`) | `map` mapie pod sobą · `top` najwyższym miejscu pod sobą · `ground` gruncie sceny · `off` niczym (nie przesuwa się) | map = mediana środkowej połowy pola (jak dotąd, doły i malowana głębia się liczą); top = kwantyl 0,9 z 90 % pola (duży token częściowo na dachu; jeden szumiący teksel nie podnosi); ground = poziom gruntu sceny (token w budynku pod dachem z mapy, pod mostem; doły pomijane); off = przesunięcie 0, wysokość i przesunięcie bez znaczenia (znacznik, token „na UI”) |
+| **Wysokość** (`heightElev`) | `higher` unosi, gdy wyższa · `add` dodaje się · `ignore` pomijana | higher = max(podstawa, elevation) jak dotąd; add = podstawa + elevation nad dołem poziomu (latający nad dachem jest wyżej o swoją wysokość); ignore = elevation nie zmienia paralaksy |
+| **Przesunięcie** (`heightOffset`) | 0 | w jednostkach siatki (ft), suwak ±⌈1,5 × 2,2 × dystans⌉ (±17 ft przy 5 ft), krok 0,1 pola; dodawane na końcu; wynik zawsze w granicach ±1,5 jednostki wysokości od podstawy (literówka nie wyrzuci tokenu przez ekran) |
+
+- Logika czysta w `tokens.mjs`: `cleanTokenHeight` (śmieci = domyślne), `heightFor(cfg, mapH, elevH, ground, distance)`,
+  `offsetRange`, `footHeight(..., quant)` (0,5 = dotychczasowa mediana). Domyślne ustawienia dają dokładnie `tokenHeight`
+  (test). Zmiana ustawienia przechodzi płynnie (to samo wygładzanie 70 ms).
+- **Na żywo**: okno tokenu Foundry rysuje na planszy klon podglądu (`PlaceableConfig._preview`, w `layer._configPreview`)
+  i chowa oryginał; `syncTokens` prowadzi teraz też ten klon i czyta jego flagi. Każda zmiana pola idzie do klonu od razu
+  (`_previewChanges`, także `input` przy przeciąganiu suwaka, raz na klatkę). Zamknięcie bez zapisu niszczy klon: wraca
+  zapisany token. Widzi to tylko edytujący; inni po zapisie (hook `updateToken`).
+- **Wydajność**: bez `settings.get` i bez parsowania flag na klatkę: licznik `heightRev()` (token-config.mjs) rośnie przy
+  zmianie w zakładce, zapisie tokenu z naszymi flagami i zamknięciu okna; `syncTokens` czyta ustawienia tokenu tylko, gdy
+  licznik się zmienił (jednorazowo dla wszystkich tokenów, kilka pól), a wysokość pod nim liczy ponownie tylko przy zmianie
+  trybu. Koszt na klatkę bez zmian (porównanie liczbowe).
+- Zakładkę widzi każdy, kto może konfigurować token (gracz-właściciel też: to tylko wygląd jego tokenu u wszystkich).
+- Gdy ustawienie świata „Tokeny podążają za paralaksą” jest wył., zakładka mówi to na górze.
+- **ai-gen** (własne pochylenie tokenu, pole „Paralaksa tokenu” wł./wył./dziedzicz w zakładce Wygląd) działa bez zmian [Z:
+  pole obecne, moduł aktywny obok]. Propozycja dla ai-gen (nie zmieniane tutaj): gdy jest `.tab[data-tab="mmpx"]` w oknie
+  tokenu, wstawiać swoje pole tam (jak robi z zakładką sceny), żeby wszystkie ustawienia paralaksy tokenu były w jednym
+  miejscu.
+
+### Decyzje tymczasowe (czekają na właściciela)
+
+1. Ustawienia tylko na token (i prototyp), bez domyślnych na scenę / świat.
+2. Cztery tryby „Stoi na” (map / top / ground / off), trzy zachowania wysokości (higher / add / ignore), przesunięcie w ft.
+3. `top` = kwantyl 0,9 z 90 % pola (nie twarde maksimum).
+4. Przesunięcie i wynik ograniczone do ±1,5 jednostki od podstawy (ten sam limit co latanie).
+5. Zakładka dostępna dla każdego z prawem konfiguracji tokenu, nie tylko MG.
+
+### Zweryfikowane / niezweryfikowane
+
+- [T] `node dev/run-tests.mjs`: test-tokens 17 (+6: czyszczenie flag, domyślne = `tokenHeight`, tryby, przesunięcie
+  i limity, `top` vs mediana), test-lang (klucze zakładki tokenu, tryby i podpowiedzi), wszystkie stare.
+- [Z] lane 3 (industrial-yard ×2, głębia `_depth.webp`, kamera poza środkiem) jako MG: zakładka w oknie tokenu
+  i prototypu; na żywo na klonie: Roof-ground 7,5/−11,6 px → `ground` 0 → `top` 13,2/−20,6 → `map` + 10 ft (suwak, `input`)
+  31,2/−48,6 → −10 ft −16,2/25,3 → `off` 0; oryginał w tym czasie bez zmian; **zamknięcie bez zapisu**: oryginał 7,5/−11,6,
+  flagi puste. **Po zapisie**: `ground` → 0, Flyer `ignore` → 0 (było −18,8/0,9), Big `top` + 2 ft 9,9/−13,4 → 19,5/−26,2,
+  tak samo jak w podglądzie.
+- [Z] **Test Gracz 1**: te same przesunięcia co MG co do 0,01 px przy tej samej kamerze i rozmiarze okna; flagi widoczne.
+- [Z] Klip: `dev/videos/token-height/token_height_live.webm` (+ `_strip.jpg`): przełączanie trybów, suwak przesunięcia
+  w górę i w dół, `off` z ruchem kamery, zamknięcie bez zapisu i powrót na dach. Tokeny testowe nachodzą na siebie (duży 3×3).
+- Niezweryfikowane: zapis zmian przez innego klienta widziany na żywo u gracza (ta sama ścieżka `updateToken`, sprawdzona
+  u zapisującego), gracz-właściciel edytujący swój token, pomiar na klatkę przy 165 Hz (logika na klatkę bez zmian poza
+  porównaniem licznika), wiele poziomów v14 z `add`, inne klasy arkusza tokenu (wtedy brak naszej części = brak zakładki).
+
+### Pliki
+
+- `scripts/tokens.mjs` (tryby, `cleanTokenHeight`, `heightFor`, `offsetRange`, `quant` w `footHeight`), `scripts/token-config.mjs`
+  (nowy: zakładka, podgląd, `heightRev`), `templates/token-tab.hbs` (nowy), `scripts/main.mjs` (importy, klon podglądu
+  w `tokenList`, ustawienia w `syncTokens`, `registerTokenConfig`), `styles/depth.css`, `lang/en.json`, `lang/pl.json`
+  (`MMPX.Token.*`, dopiski w podpowiedziach), `dev/test-tokens.mjs`, `dev/test-lang.mjs`.
+
+Sprzątanie lane 3: scena testowa usunięta, ZZ-ultra aktywna, parallax + ai-gen wyłączone i ai-image-gen włączony z powrotem
+w `core.moduleConfiguration`, ustawienia świata obu modułów usunięte (5), kopie modułów i map usunięte, serwer zatrzymany,
+lock usunięty, przeglądarka zamknięta (z profilem), slot oddany.

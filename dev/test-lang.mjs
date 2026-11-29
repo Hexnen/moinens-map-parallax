@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { PAINT_KEYS } from "../scripts/depth-layer.mjs";
 import { TOOLS, ROOFS, CURVES, BUILTIN_STAMPS } from "../scripts/depth-edit-core.mjs";
 import { VIEW_MODES } from "../scripts/depth-view-core.mjs";
+import { HEIGHT_MODES, ELEV_MODES } from "../scripts/tokens.mjs";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -51,5 +52,11 @@ t("every MMPX key the scripts use exists", () => {
   const sc = readFileSync(new URL("../scripts/scene-config.mjs", import.meta.url), "utf8");
   // (the tile window uses the same helper name for MMPX.Tile.X)
   for (const m of sc.matchAll(/L\("([A-Za-z]+)"\)/g)) assert.ok(`MMPX.Scene.${m[1]}` in en || `MMPX.Tile.${m[1]}` in en, m[1]);
+  // the token configuration's Parallax tab (token-config.mjs): L("X") = MMPX.Token.X, the choices and their hints
+  const tc = readFileSync(new URL("../scripts/token-config.mjs", import.meta.url), "utf8");
+  for (const m of tc.matchAll(/L\("([A-Za-z]+)"\)/g)) assert.ok(`MMPX.Token.${m[1]}` in en, m[1]);
+  for (const k of HEIGHT_MODES) for (const p of ["Mode", "ModeHint"]) assert.ok(`MMPX.Token.${p}.${k}` in en, k);
+  for (const k of ELEV_MODES) for (const p of ["Elev", "ElevHint"]) assert.ok(`MMPX.Token.${p}.${k}` in en, k);
+  assert.ok("MMPX.Token.Tab" in en);
 });
 console.log(`test-lang: ${n} passed`);

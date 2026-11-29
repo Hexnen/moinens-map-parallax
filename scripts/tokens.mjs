@@ -22,9 +22,9 @@ export const SHIFT_EPS = 0.01;
 /**
  * Where does a token stand: the median height (0..1) of the R8 heights `q` (w x h texels over the map's scene rect `mapRect`)
  * inside the central FOOT_SHARE of its footprint (centre cx, cy and size sw x sh, scene px). Pits count (a token in a crater
- * sinks with it). Off the map = `ground`.
+ * sinks with it). Off the map = `ground`. `quant` = the quantile taken (0.5 = the median; per-token "top" mode: TOP_QUANT).
  */
-export function footHeight(q, w, h, cx, cy, sw, sh, mapRect, ground = 0, share = FOOT_SHARE, budget = FOOT_BUDGET) {
+export function footHeight(q, w, h, cx, cy, sw, sh, mapRect, ground = 0, share = FOOT_SHARE, budget = FOOT_BUDGET, quant = 0.5) {
   if (!q || !(w > 0) || !(h > 0) || !(mapRect?.w > 0) || !(mapRect?.h > 0)) return ground;
   const tx = w / mapRect.w, ty = h / mapRect.h;
   const hw = Math.max(0, (Number(sw) || 0) * share / 2), hh = Math.max(0, (Number(sh) || 0) * share / 2);
@@ -38,7 +38,7 @@ export function footHeight(q, w, h, cx, cy, sw, sh, mapRect, ground = 0, share =
   let n = 0;
   for (let y = y0; y <= y1; y += step) for (let x = x0; x <= x1; x += step) { hist[q[y * w + x]]++; n++; }
   if (!n) return ground;
-  const half = (n - 1) / 2;
+  const half = (n - 1) * quant;
   let acc = 0;
   for (let b = 0; b < 256; b++) { acc += hist[b]; if (acc > half) return b / 255; }
   return ground;
@@ -115,4 +115,53 @@ export function leanUnit(s, c, kz, cap, full) {
   const L = leanAt(s, c, kz, 1, cap);
   const x = L.x / full, y = L.y / full, m = Math.hypot(x, y);
   return m > 1 ? { x: x / m, y: y / m } : { x, y };
+}
+
+// ------------------------------------------------------------------ per-token height settings (dev/light.md "Wysokość tokenu")
+// Token flags `flags.<module>.heightMode / heightElev / heightOffset`, set in the token's (and prototype token's) configuration,
+// own "Parallax" tab. Missing = today's behaviour: stands on the map (median), elevation counts when higher, no offset.
+
+/** Where a token stands: the map under it (median, pits included), the highest thing under it, the scene's ground, or not at all. */
+export const HEIGHT_MODES = ["map", "top", "ground", "off"];
+/** What the token's own elevation does: lifts it when higher than where it stands, adds on top of it, or nothing. */
+export const ELEV_MODES = ["higher", "add", "ignore"];
+/** The default settings (today's behaviour). */
+export const HEIGHT_DEFAULT = Object.freeze({ mode: "map", elev: "higher", offset: 0 });
+/** "top": the share of the footprint read and the quantile taken (0.9: one noisy texel does not lift it). */
+export const TOP_SHARE = 0.9, TOP_QUANT = 0.9;
+
+/** The token's height settings from its module flags (any junk = the default); offset in grid units (ft), finite. */
+export function cleanTokenHeight(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const mode = HEIGHT_MODES.includes(r.heightMode) ? r.heightMode : HEIGHT_DEFAULT.mode;
+  const elev = ELEV_MODES.includes(r.heightElev) ? r.heightElev : HEIGHT_DEFAULT.elev;
+  const o = r.heightOffset === "" || r.heightOffset === null || r.heightOffset === undefined ? 0 : Number(r.heightOffset);
+  return { mode, elev, offset: Number.isFinite(o) ? o : 0 };
+}
+
+/** Is it the default (nothing to store)? */
+export const isDefaultHeight = (c) => c.mode === HEIGHT_DEFAULT.mode && c.elev === HEIGHT_DEFAULT.elev && !c.offset;
+
+/** The offset slider's half range in grid units: as far as a flyer can rise (ELEV_MAX_UNITS), rounded up; step a tenth of a square. */
+export function offsetRange(distance) {
+  const d = Number(distance) > 0 ? Number(distance) : 5;
+  return { max: Math.ceil(ELEV_MAX_UNITS * RELIEF_SQUARES * d), step: d / 10 };
+}
+
+/**
+ * The height (depth units) a token with settings `cfg` shows: `mapH` = the map under it (median or "top" pick, by the caller),
+ * `elevH` = elevHeight() of its elevation (ground when none), `ground` the scene's ground, `distance` grid units per square.
+ * map / top: the map; ground: the ground (no roofs, no pits); off: the ground and nothing else (the token never moves).
+ * Elevation: higher = max(base, elevation) (today), add = base + elevation over ground, ignore. The offset (grid units) is
+ * added last; the result stays within ELEV_MAX_UNITS of the base (a typo cannot throw a token across the screen).
+ */
+export function heightFor(cfg, mapH, elevH, ground, distance = 5) {
+  const c = cfg ?? HEIGHT_DEFAULT, g = Number(ground) || 0;
+  if (c.mode === "off") return g;
+  const base = c.mode === "ground" ? g : (Number(mapH) || 0);
+  const e = Number(elevH) || 0;
+  let h = c.elev === "add" ? base + Math.max(0, e - g) : c.elev === "ignore" ? base : tokenHeight(base, e, g);
+  const d = Number(distance) > 0 ? Number(distance) : 5;
+  if (c.offset) h += c.offset / d / RELIEF_SQUARES;
+  return clamp(h, Math.min(base, g) - ELEV_MAX_UNITS, Math.max(base, g) + ELEV_MAX_UNITS);
 }

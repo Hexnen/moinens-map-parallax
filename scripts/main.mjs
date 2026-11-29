@@ -15,11 +15,13 @@ import {
   mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
-import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
+import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, registerEdgeSettings } from "./filter.mjs";
 import { tileOptedOut, tileSceneRect, tileWanted, screenToUv, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
 import { lightUniforms, follow, cleanLight, slopeSigma } from "./light.mjs";
-import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS, leanUnit } from "./tokens.mjs";
+import { footHeight, elevHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS, leanUnit, cleanTokenHeight, heightFor, FOOT_SHARE, FOOT_BUDGET, TOP_SHARE, TOP_QUANT } from "./tokens.mjs";
+import { registerTokenConfig, heightRev } from "./token-config.mjs";
 import { warmProgram } from "./gl-warm.mjs";
+import { createSurface } from "./surface.mjs";
 import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
@@ -121,6 +123,7 @@ function registerSettings() {
     type: new F.StringField({ choices: { full: "MMPX.Settings.Quality.Full", light: "MMPX.Settings.Quality.Light" }, initial: "full" }),
     onChange: () => refresh("setting")
   });
+  registerEdgeSettings(MODULE_ID);   // steep edges (prototype, dev/edge-quality.md)
 }
 
 // ------------------------------------------------------------------ scene inputs
@@ -372,6 +375,7 @@ function stop() {
   try { v.paint?.flush(); } catch (e) { console.warn(`${MODULE_ID} | depth paint`, e); }
   v.paint = null;
   tilesListen(v, false);
+  surface.reset();
   resetTokens(v);
   try { v.drape?.destroy(); } catch { /* gone */ }
   v.drape = null;
@@ -689,7 +693,7 @@ function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
   if (on && !v.onPre) {
-    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); v.drape?.sync(); v.preview?.sync(); };
+    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); surface.frame(); v.drape?.sync(); v.preview?.sync(); };
     v.tiles ??= new Map(); r.on("prerender", v.onPre);
   }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
@@ -800,6 +804,8 @@ function detachTiles(v) {
 function tokenList() {
   const L = canvas.tokens, out = L?.placeables ? [...L.placeables] : [];
   for (const c of L?.preview?.children ?? []) if (c?.document && c.mesh && !out.includes(c)) out.push(c);
+  // the token configuration's live preview clone (token-config.mjs): it shows the unsaved height settings
+  for (const c of L?._configPreview?.children ?? []) if (c?.document && c.mesh && !out.includes(c)) out.push(c);
   return out;
 }
 
@@ -825,6 +831,7 @@ function syncTokens(v) {
   seen.clear();
   const halos = haloMap(v);
   let n = 0, moved = 0;
+  const hRev = heightRev();
   for (const t of tokenList()) {
     const mesh = t.mesh, doc = t.document;
     if (t.destroyed || !mesh || mesh.destroyed || !doc) continue;
@@ -834,12 +841,21 @@ function syncTokens(v) {
     const ctr = doc.getCenterPoint(), size = doc.getSize?.() ?? { width: t.w, height: t.h };
     const key = footKey(ctr.x, ctr.y, size.width, size.height, doc.elevation, bottom);
     // (depthRev: the depth under a token that stands still changed: painted, a new save, a crater; depth-paint.md §5.1)
-    if (e.key !== key || e.rev !== v.depthRev) {
+    // the token's height settings (token-config.mjs): read again only when one may have changed, never per frame
+    let fresh = e.key !== key || e.rev !== v.depthRev;
+    if (e.hRev !== hRev) {
+      e.hRev = hRev;
+      const cfg = cleanTokenHeight(doc.flags?.[MODULE_ID]);
+      if (!e.cfg || e.cfg.mode !== cfg.mode) fresh = true;
+      e.cfg = cfg;
+    }
+    if (fresh) {
       e.key = key; e.rev = v.depthRev;
-      e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground);
+      const top = e.cfg.mode === "top";
+      e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground, top ? TOP_SHARE : FOOT_SHARE, FOOT_BUDGET, top ? TOP_QUANT : 0.5);
       e.elevH = elevHeight(doc.elevation, bottom, distance, ground);
     }
-    e.h = easeHeight(e.h, tokenHeight(e.mapH, e.elevH, ground), e.tH ? now - e.tH : 0);
+    e.h = easeHeight(e.h, heightFor(e.cfg, e.mapH, e.elevH, ground, distance), e.tH ? now - e.tH : 0);
     e.tH = now;
     const p = { x: (ctr.x - px) * zoom + ox, y: (ctr.y - py) * zoom + oy };
     const s = rigidShift(p, c, fs.kz, fs.cap, e.h, ground);
@@ -937,6 +953,10 @@ function refresh(why = "") {
 
 // ------------------------------------------------------------------ hooks
 
+// api.surface (surface.mjs): other modules (pixel-vfx effects) ride the parallax like the tokens; called after syncTokens
+const surface = createSurface({ view: () => view, frameState, mapRect, grid: () => canvas?.dimensions?.size ?? 100,
+  stage: () => { const s = canvas.stage; return { zoom: s.scale.x || 1, px: s.pivot.x, py: s.pivot.y, ox: s.position.x, oy: s.position.y }; } });
+
 Hooks.once("init", () => {
   registerSettings();
   // the Depth layer and its preview (dev/depth-paint.md, phase 1): what it needs of the live view
@@ -953,12 +973,15 @@ Hooks.once("init", () => {
   } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
   registerSceneConfig(MODULE_ID, { setPreview, depth });
   registerTileConfig(MODULE_ID);
+  registerTokenConfig(MODULE_ID, { tokensOn });
   try {
     rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
     rmq?.addEventListener?.("change", () => updateLook());
   } catch { rmq = null; }
   const mod = game.modules.get(MODULE_ID);
   mod.api = {
+    /** Read-only surface API for other modules (surface.mjs): heights, shifts, a per-frame hook. */
+    surface: surface.api,
     /** What this client does on the current scene. */
     status() {
       const v = view;
