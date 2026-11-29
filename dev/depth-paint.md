@@ -434,4 +434,4 @@ zanim powstanie pędzel.
 - **Własne kształty:** użytkownik może **wgrać własne kształty** (obraz w skali szarości jako stempel wysokości / kształt
   pędzla), obok wbudowanych prostokąta i wielokąta. [interpretacja orkiestratora: wgrywa MG; czy także gracze — do ustalenia
   przy fazie 3]
-- Zgoda na budowę MVP (fazy 0–2) jeszcze **nie padła**.
+- **Zgoda na budowę MVP (fazy 0–2) padła 2026-11-29** („Tak”), z rekomendacjami z §9 (P1–P9). P10, P11 bez decyzji (dotyczą fazy 3).
