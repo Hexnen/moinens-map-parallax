@@ -1,22 +1,66 @@
-// GM switches of one scene, in the scene's own configuration window (Basics tab): parallax on / off, the depth map (empty =
-// found automatically), the ground level (empty = the most common height), strength and lean cap (empty = the world's), the
-// gentle clean-up, the stored alignment with a button to align again, and the cursor light (on / off, strength, radius, shade
-// outside the light, colour). The inputs are named `flags.<module>.<key>`, so the
-// window's own Save writes them; nothing else is touched.
+// GM switches of one scene, in the scene configuration's own Parallax tab: parallax on / off and the cursor light on / off
+// (together they give the mode: both, parallax only, light only), the depth map (empty = found automatically), the ground
+// level (empty = the most common height), the gentle clean-up, the stored alignment with a button to align again, strength
+// and lean cap (empty = the world's), and the look of the cursor light (strength, radius, shade outside the light, colour).
+// The tab is a real ApplicationV2 tab: an entry in SceneConfig.TABS and a part in SceneConfig.PARTS (an empty template that
+// the render hook fills), so Foundry switches, remembers and re-renders it like its own. The inputs are named
+// `flags.<module>.<key>` and sit inside the window's form, so the window's own Save writes them; nothing else is touched.
+// Every change is also shown at once on this client only (live preview, main.mjs setPreview); closing without Save puts the
+// saved values back. The preview writes nothing.
 import { cleanFlag, autoEntryOf, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
 import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-export function registerSceneConfig(MODULE_ID) {
+/** The id of our tab and part in the scene configuration (namespaced: other modules add tabs too). */
+const TAB = "mmpx";
+
+/** Adds the Parallax tab to SceneConfig once (init): its part goes before the footer, its tab after Foundry's own tabs. */
+function addSceneTab(MODULE_ID) {
+  const SC = foundry.applications?.sheets?.SceneConfig;
+  if (!SC?.TABS?.sheet?.tabs || !SC.PARTS) return false;
+  const tabs = SC.TABS.sheet.tabs;
+  if (!tabs.some((t) => t.id === TAB)) {
+    // right after Foundry's own tabs (before other modules' ones): the tab row scrolls sideways when it gets too long, and
+    // this keeps ours in the visible part of a 600 px window
+    const misc = tabs.findIndex((t) => t.id === "misc");
+    tabs.splice(misc < 0 ? tabs.length : misc + 1, 0, { id: TAB, icon: "fa-solid fa-mountain-sun", label: "MMPX.Scene.Tab" });
+  }
+  if (!(TAB in SC.PARTS)) {
+    // the part list is ordered: keep the footer last (delete + re-add moves it behind our part, same object)
+    const footer = SC.PARTS.footer;
+    if (footer) delete SC.PARTS.footer;
+    SC.PARTS[TAB] = { template: `modules/${MODULE_ID}/templates/scene-tab.hbs`, scrollable: [""] };
+    if (footer) SC.PARTS.footer = footer;
+  }
+  return true;
+}
+
+/**
+ * `setPreview(scene, flag | null)` (main.mjs): the tab's unsaved values shown live on this client; null = the saved ones again
+ * (the window closed or the tab was drawn again from the saved scene).
+ */
+export function registerSceneConfig(MODULE_ID, { setPreview = null } = {}) {
+  let tabbed = false;
+  try { tabbed = addSceneTab(MODULE_ID); } catch (e) { console.warn(`${MODULE_ID} | scene config tab`, e); }
+  const unpreview = (scene) => { try { setPreview?.(scene, null); } catch (e) { console.warn(`${MODULE_ID} | preview`, e); } };
+  // closed without saving: the saved values again; after Save they are the same values, so nothing changes
+  Hooks.on("closeSceneConfig", (app) => unpreview(app.document));
   Hooks.on("renderSceneConfig", (app, element) => {
     try {
-      if (!game.user?.isGM) return;
       const root = element instanceof HTMLElement ? element : element?.[0];
       const scene = app.document;
-      if (!root || !scene || root.querySelector(".mmpx-fieldset")) return;
-      const tab = root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]');
-      if (!tab) return;
+      if (!root || !scene) return;
+      let tab = root.querySelector(`.tab[data-tab="${TAB}"]`);
+      if (!game.user?.isGM) {
+        // players who own a scene see no empty tab
+        root.querySelector(`nav [data-tab="${TAB}"]`)?.remove();
+        tab?.remove();
+        return;
+      }
+      // a sheet class that does not use Foundry's tabs (no part of ours): fall back to the end of the first tab
+      if (!tab && !tabbed) tab = root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]');
+      if (!tab || tab.querySelector(".mmpx-scene")) return;   // a partial re-render that left our part in place
       const f = cleanFlag(scene.flags?.[MODULE_ID]), lt = cleanLight(scene.flags?.[MODULE_ID]);
       const range = (k, [min, max, step], v) => `<range-picker name="${n(k)}" min="${min}" max="${max}" step="${step}" value="${v}"></range-picker>`;
       const raw = scene.flags?.[MODULE_ID] ?? {};
@@ -28,18 +72,27 @@ export function registerSceneConfig(MODULE_ID) {
       const alignText = a
         ? game.i18n.format("MMPX.Scene.AlignStored", { sx: a.sx.toFixed(4), sy: a.sy.toFixed(4), tx: a.tx.toFixed(1), ty: a.ty.toFixed(1) })
         : game.i18n.localize("MMPX.Scene.AlignNone");
-      const fs = document.createElement("fieldset");
-      fs.className = "mmpx-fieldset";
-      fs.innerHTML = `
-        <legend>${L("Legend")}</legend>
+      const box = (k, on, label, hint) => `
         <div class="form-group">
-          <label>${L("Enabled")}</label>
-          <div class="form-fields"><input type="checkbox" name="${n("enabled")}" ${f.enabled ? "checked" : ""}></div>
-          <p class="hint">${L("EnabledHint")}</p>
-        </div>
+          <label>${L(label)}</label>
+          <div class="form-fields"><input type="checkbox" name="${n(k)}" ${on ? "checked" : ""}></div>
+          ${hint ? `<p class="hint">${L(hint)}</p>` : ""}
+        </div>`;
+      const wrap = document.createElement("div");
+      wrap.className = "mmpx-scene";
+      wrap.innerHTML = `
+        <p class="hint mmpx-intro">${L("Intro")}</p>
+        <fieldset class="mmpx-mode">
+        <legend>${L("ModeLegend")}</legend>
+        ${box("enabled", f.enabled, "Enabled", "EnabledHint")}
+        ${box("light", lt.on, "Light", "LightHint")}
+        <p class="hint mmpx-mode-now"></p>
+        </fieldset>
+        <fieldset class="mmpx-depth">
+        <legend>${L("DepthLegend")}</legend>
         <div class="form-group">
           <label>${L("Depth")}</label>
-          <div class="form-fields"><file-picker name="${n("depth")}" type="image" value="${esc(f.depth)}"></file-picker></div>
+          <div class="form-fields"><file-picker name="${n("depth")}" type="image" value="${esc(f.depth)}" placeholder="${L("Auto")}"></file-picker></div>
           <p class="hint">${L("DepthHint")}</p>
         </div>
         <div class="form-group">
@@ -47,33 +100,29 @@ export function registerSceneConfig(MODULE_ID) {
           <div class="form-fields"><input type="number" name="${n("ground")}" min="0" max="1" step="0.005" value="${f.ground ?? ""}" placeholder="${L("Auto")}"></div>
           <p class="hint">${L("GroundHint")}</p>
         </div>
+        ${box("clean", f.clean, "Clean", "CleanHint")}
+        <div class="form-group">
+          <label>${L("Align")}</label>
+          <div class="form-fields"><span class="mmpx-align">${esc(alignText)}</span>
+            <button type="button" class="mmpx-realign" ${stored ? "" : "disabled"}><i class="fa-solid fa-arrows-to-dot" inert></i> ${L("Realign")}</button></div>
+          <p class="hint">${L("AlignHint")}</p>
+        </div>
+        </fieldset>
+        <fieldset class="mmpx-lean">
+        <legend>${L("LeanLegend")}</legend>
         <div class="form-group">
           <label>${L("Strength")}</label>
           <div class="form-fields"><input type="number" name="${n("strength")}" min="${STRENGTH_RANGE[0]}" max="${STRENGTH_RANGE[1]}" step="${STRENGTH_RANGE[2]}" value="${f.strength ?? ""}" placeholder="${L("World")}"></div>
+          <p class="hint">${L("StrengthHint")}</p>
         </div>
         <div class="form-group">
           <label>${L("Cap")}</label>
           <div class="form-fields"><input type="number" name="${n("cap")}" min="${CAP_RANGE[0]}" max="${CAP_RANGE[1]}" step="${CAP_RANGE[2]}" value="${f.cap ?? ""}" placeholder="${L("World")}"></div>
           <p class="hint">${L("CapHint")}</p>
         </div>
-        <div class="form-group">
-          <label>${L("Clean")}</label>
-          <div class="form-fields"><input type="checkbox" name="${n("clean")}" ${f.clean ? "checked" : ""}></div>
-          <p class="hint">${L("CleanHint")}</p>
-        </div>
-        <div class="form-group">
-          <label>${L("Align")}</label>
-          <div class="form-fields"><span class="mmpx-align">${esc(alignText)}</span>
-            <button type="button" class="mmpx-realign" ${stored ? "" : "disabled"}><i class="fa-solid fa-arrows-to-dot"></i> ${L("Realign")}</button></div>
-          <p class="hint">${L("AlignHint")}</p>
-        </div>
+        </fieldset>
         <fieldset class="mmpx-light">
         <legend>${L("LightLegend")}</legend>
-        <div class="form-group">
-          <label>${L("Light")}</label>
-          <div class="form-fields"><input type="checkbox" name="${n("light")}" ${lt.on ? "checked" : ""}></div>
-          <p class="hint">${L("LightHint")}</p>
-        </div>
         <div class="form-group">
           <label>${L("LightStrength")}</label>
           <div class="form-fields">${range("lightStrength", LIGHT_STRENGTH_RANGE, lt.strength)}</div>
@@ -92,8 +141,40 @@ export function registerSceneConfig(MODULE_ID) {
           <label>${L("LightColor")}</label>
           <div class="form-fields"><color-picker name="${n("lightColor")}" value="${esc(lt.color)}"></color-picker></div>
         </div>
+        </fieldset>
+        <fieldset class="mmpx-others">
+        <legend>${L("OthersLegend")}</legend>
+        <p class="hint">${L("OthersHint")}</p>
         </fieldset>`;
-      fs.querySelector(".mmpx-realign")?.addEventListener("click", async (ev) => {
+      // the mode the two boxes give, said in words and kept current while they are ticked (before Save)
+      const pBox = wrap.querySelector(`input[name="${n("enabled")}"]`), lBox = wrap.querySelector(`input[name="${n("light")}"]`);
+      const modeNow = wrap.querySelector(".mmpx-mode-now");
+      const showMode = () => {
+        const k = pBox.checked ? (lBox.checked ? "Both" : "ParallaxOnly") : (lBox.checked ? "LightOnly" : "Off");
+        modeNow.textContent = game.i18n.localize(`MMPX.Scene.Mode${k}`);
+      };
+      pBox.addEventListener("change", showMode);
+      lBox.addEventListener("change", showMode);
+      showMode();
+      // live preview: every change of the tab's fields, at most once a frame, goes to this client's view (nothing is written)
+      const prefix = `flags.${MODULE_ID}.`;
+      const values = () => {
+        const o = {};
+        for (const el of wrap.querySelectorAll(`[name^="${prefix}"]`)) o[el.name.slice(prefix.length)] = el.type === "checkbox" ? el.checked : el.value;
+        return o;
+      };
+      let queued = 0;
+      const onEdit = () => {
+        if (queued) return;
+        queued = requestAnimationFrame(() => {
+          queued = 0;
+          try { setPreview?.(scene, values()); } catch (e) { console.warn(`${MODULE_ID} | preview`, e); }
+        });
+      };
+      wrap.addEventListener("input", onEdit);
+      wrap.addEventListener("change", onEdit);
+      unpreview(scene);   // drawn from the saved scene: drop a preview of an earlier drawing
+      wrap.querySelector(".mmpx-realign")?.addEventListener("click", async (ev) => {
         ev.preventDefault();
         // the button before the await: currentTarget is null once the click has finished dispatching (bughunt r3)
         const btn = ev.currentTarget;
@@ -101,10 +182,10 @@ export function registerSceneConfig(MODULE_ID) {
         // every map's alignment and auto-found depth (per map) and the older scene-wide alignment, in one update
         try { await scene.update({ flags: { [MODULE_ID]: { align: _del, auto: _del } } }); }
         catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | realign`, e); return; }
-        fs.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
+        wrap.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));
       });
-      tab.append(fs);
+      tab.append(wrap);
     } catch (e) { console.warn(`${MODULE_ID} | scene config`, e); }
   });
 }

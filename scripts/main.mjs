@@ -17,8 +17,8 @@ import {
 } from "./core.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep } from "./filter.mjs";
 import { tileOptedOut, tileSceneRect, tileWanted, screenToUv, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
-import { lightUniforms, follow } from "./light.mjs";
-import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS } from "./tokens.mjs";
+import { lightUniforms, follow, cleanLight } from "./light.mjs";
+import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS, leanUnit } from "./tokens.mjs";
 import { warmProgram } from "./gl-warm.mjs";
 import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
@@ -109,7 +109,17 @@ function registerSettings() {
 
 // ------------------------------------------------------------------ scene inputs
 
-const flagOf = (scene) => cleanFlag(scene?.flags?.[MODULE_ID]);
+/**
+ * The unsaved values of the scene configuration's Parallax tab, shown on this client only (live preview): {id, flag} or null.
+ * They stand in for the scene's saved flag keys until the window closes; nothing is written while they last.
+ */
+let preview = null;
+/** The scene's flag of this module as this client uses it now: the saved one with the previewed keys on top. */
+function rawFlag(scene) {
+  const raw = scene?.flags?.[MODULE_ID];
+  return preview && scene && preview.id === scene.id ? { ...(raw && typeof raw === "object" ? raw : {}), ...preview.flag } : raw;
+}
+const flagOf = (scene) => cleanFlag(rawFlag(scene));
 const background = () => canvas?.primary?.background ?? null;
 function mapSrc() {
   const lv = canvas?.level?.background?.src;
@@ -124,7 +134,7 @@ function decision(scene = canvas?.scene, { shared = false } = {}) {
   const mesh = background();
   const hasBg = !!mesh && !mesh.destroyed && !!mesh.texture?.valid && mesh.texture !== PIXI.Texture.EMPTY && mesh.texture !== PIXI.Texture.WHITE;
   return decide({
-    world: get(S.enabled, true) !== false, worldLight: worldLight(), flag: scene?.flags?.[MODULE_ID], clientOff: !shared && get(S.clientOff, false) === true,
+    world: get(S.enabled, true) !== false, worldLight: worldLight(), flag: rawFlag(scene), clientOff: !shared && get(S.clientOff, false) === true,
     lightOff: !shared && get(S.lightOff, false) === true,
     reducedMotion: !shared && reducedMotion(), hasBackground: hasBg, video: hasBg && isVideo(mesh),
     worldStrength: get(S.strength, STRENGTH_DEFAULT), worldCap: get(S.cap, CAP_DEFAULT)
@@ -144,6 +154,8 @@ function decodeURIComponentSafe(s) { try { return decodeURIComponent(s); } catch
 
 /** GM: store auto values of one map (leaf paths, so the depth and the alignment never overwrite each other). */
 function writeAuto(scene, src, values) {
+  // a preview never writes: what it found / measured is used now and found again once the values are saved
+  if (preview && preview.id === scene?.id) return Promise.resolve();
   const base = `flags.${MODULE_ID}.auto.${mapKey(src)}`;
   const upd = { [`${base}.map`]: String(src ?? "").split(/[?#]/)[0] };
   for (const [k, v] of Object.entries(values)) upd[`${base}.${k}`] = v;
@@ -735,6 +747,36 @@ function resetTokens(v) {
   v.tokMoved = 0;
 }
 
+/** Scene flag keys the preview takes live: uniforms and the parallax ramp (`light` restarts with the other program). */
+const LIVE_KEYS = new Set(["enabled", "light", "strength", "cap", ...LIGHT_LOOK_KEYS]);
+let previewTimer = 0;
+
+/**
+ * Live preview of the scene configuration (scene-config.mjs): `flag` = the tab's unsaved values (keys of the scene flag), null =
+ * back to the saved ones (the window closed, saved or rendered again). Only this client, only the scene on the canvas; nothing
+ * is written. Strength, lean cap, the light's look and the parallax switch are taken by the live view at once (uniforms); the
+ * light switch restarts the view (another program); depth map, ground and clean-up load the depth again, after a pause in typing.
+ */
+function setPreview(scene, flag) {
+  if (!scene || (!flag && preview?.id !== scene.id)) return;
+  const before = shownFlag(scene);
+  preview = flag ? { id: scene.id, flag: { ...flag } } : null;
+  if (scene !== canvas?.scene) return;
+  const after = shownFlag(scene);
+  const keys = Object.keys(after).filter((k) => after[k] !== before[k]);
+  if (!keys.length) return;
+  clearTimeout(previewTimer);
+  if (keys.every((k) => LIVE_KEYS.has(k))) { updateLook(); return; }
+  previewTimer = setTimeout(() => refresh("preview"), 350);
+}
+
+/** The scene's settings as this client uses them now, by flag key (cleaned: equal values compare equal). */
+function shownFlag(scene) {
+  const r = rawFlag(scene), f = cleanFlag(r), l = cleanLight(r);
+  return { enabled: f.enabled, depth: f.depth, ground: f.ground, strength: f.strength, cap: f.cap, clean: f.clean,
+    light: l.on, lightStrength: l.strength, lightRadius: l.radius, lightShade: l.shade, lightColor: l.color };
+}
+
 function refresh(why = "") {
   if (!canvas?.ready) return;
   start(false);
@@ -745,7 +787,7 @@ function refresh(why = "") {
 
 Hooks.once("init", () => {
   registerSettings();
-  registerSceneConfig(MODULE_ID);
+  registerSceneConfig(MODULE_ID, { setPreview });
   registerTileConfig(MODULE_ID);
   try {
     rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
@@ -776,6 +818,20 @@ Hooks.once("init", () => {
       const t = typeof token === "string" ? canvas.tokens?.get(token) : token?.object ?? token;
       const e = view?.tokSt?.get(t);
       return e ? { x: e.sx, y: e.sy } : { x: 0, y: 0 };
+    },
+    /**
+     * The camera's lean at the token as drawn now (screen space, unit disc: 0 at the screen centre, 1 where the map's lean is
+     * capped; it grows with the fade-in), or null when this client shows no parallax here. For modules that draw a token's
+     * sides (ai-gen's thick tokens show them on the side opposite to this). Read it while rendering (the drawn place).
+     */
+    tokenLean(token) {
+      const t = typeof token === "string" ? canvas.tokens?.get(token) : token?.object ?? token;
+      const v = view, mesh = t?.mesh;
+      if (!mesh || mesh.destroyed || !v || v.phase !== "live" || !v.filter || v.hold || !(v.d?.parallax || v.parLin > 0)) return null;
+      const fs = frameState();
+      if (!fs) return null;
+      const r = canvas.app.renderer, wt = mesh.worldTransform;
+      return leanUnit({ x: wt.tx, y: wt.ty }, { x: fs.cx, y: fs.cy }, fs.kz, fs.cap, capPx(v.d.cap, r.screen.width, r.screen.height));
     },
     /** Read settings and flags again and restart on the current scene. */
     refresh: () => refresh("api"),

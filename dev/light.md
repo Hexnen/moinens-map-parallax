@@ -444,3 +444,48 @@ z powrotem włączony w `core.moduleConfiguration` lane 3, ustawienia świata ob
 i głębi Piotra usunięte z lane 3, serwer lane 3 zatrzymany, lock usunięty, przeglądarka zamknięta, slot oddany. Przy
 starcie lane 3 `lane-isolate.ps1 -apply` zamienił obcy junction na kopię (`moinens-sound-filters`) i usunął junction
 `tabletop-audio-soundpads` (duży, wyłączony w świecie testowym).
+
+## Własna zakładka „Paralaksa” w konfiguracji sceny + podgląd na żywo (2026-11-29, prośba właściciela)
+
+Prośby: „menu paralaksy dla mapy trzeba przebudować we własną zakładkę, a nie w tej pierwszej” oraz „im więcej rzeczy będzie
+miało tam podgląd live, tym lepiej”.
+
+- Zakładka po v14: wpis w `SceneConfig.TABS.sheet.tabs` (id `mmpx`, ikona `fa-mountain-sun`, `MMPX.Scene.Tab`) wstawiony zaraz
+  po „Różne” (przed zakładkami innych modułów) i część w `SceneConfig.PARTS` (pusty szablon `templates/scene-tab.hbs`) przed
+  stopką. Hook `renderSceneConfig` wypełnia ją, gdy jest pusta (częściowy render jej nie rusza, pełny rysuje od nowa). Pola
+  bez zmian (`flags.<moduł>.<klucz>`), zapisuje zwykły „Zapisz zmiany”. Gracz-właściciel sceny nie widzi pustej zakładki.
+  Gdy klasa arkusza nie ma naszej części: stara droga (koniec pierwszej zakładki).
+- Układ: krótki wstęp; „Na tej scenie” (paralaksa, światło z kursora i linia „Teraz: …” z trybem: oba / sama paralaksa /
+  samo światło / wyłączone, odświeżana przy klikaniu); „Mapa głębi” (plik, grunt, czyszczenie, dopasowanie + przycisk);
+  „Wychylenie” (siła, największe wychylenie); „Wygląd światła” (jasność, zasięg, przyciemnienie, kolor); „Kafle i tokeny”
+  (sam opis: kafel wyłącza się w jego oknie, tokeny to ustawienie świata). Stary napis „samo światło” z podpowiedzi
+  przeniesiony do linii trybu.
+- [Z, lane 8] Rząd zakładek ma 600 px i przewija się w bok; w świecie testowym (Reveal, Lock View) „Paralaksa” jest za
+  krawędzią przy otwarciu: tak samo jak zakładki innych modułów. Nie skracałem etykiety do samej ikony (spójność z Foundry).
+
+Podgląd na żywo [Z, lane 8, The Warehouse, głębia DP2]:
+- Każda zmiana pola w zakładce (`input` / `change`, najwyżej raz na klatkę) idzie do `setPreview(scene, wartości)` w main.mjs:
+  te wartości zastępują zapisane klucze flagi tylko u tego klienta i tylko dla sceny na planszy. Nic się nie zapisuje
+  (flagi sceny `null` przez cały podgląd); w trakcie podglądu `writeAuto` (znaleziona głębia, auto-dopasowanie) też nic nie
+  zapisuje: wynik działa teraz, a po zapisie zostanie policzony i zapisany jeszcze raz (jedno dodatkowe dopasowanie).
+- Zamknięcie okna bez zapisu: wracają zapisane wartości (sprawdzone: widok wrócił do `off:scene`, zasięg 15 → 4, siła 0,2 →
+  0,8, bez przeładowania głębi). Po zapisie wartości są te same, więc zamknięcie nic nie zmienia. Pełny render zakładki
+  (np. po „Dopasuj ponownie”) rysuje ją z zapisanej sceny i kasuje podgląd.
+- Na żywo, bez przeładowania głębi (same uniformy / rampa): przełącznik paralaksy, siła, największe wychylenie, jasność,
+  zasięg, przyciemnienie, kolor światła (sprawdzone: `loads` bez zmian).
+- Na żywo z restartem widoku (raz na kliknięcie, bo inny program i mapa nachyleń): przełącznik światła.
+- Na żywo z ponownym wczytaniem głębi w workerze, 350 ms po ostatniej zmianie (nie na każdy znak): plik mapy głębi, poziom
+  gruntu, czyszczenie. Nowy plik głębi jest przy tym dopasowany w pamięci, bez zapisu.
+- Bez podglądu: „Dopasuj ponownie” (to akcja, zapisuje od razu jak wcześniej). Ustawienia świata / klienta i opcja kafla są
+  w innych oknach.
+- Podgląd ma tylko klient, który edytuje; inni gracze widzą zmianę dopiero po zapisie.
+
+Niezweryfikowane: płynność przeciągania suwaków na żywo w widocznym oknie (panel przeglądarki był ukryty, ~1 kl./s; wartości
+dochodziły z opóźnieniem); gracz nie-MG z prawem do sceny (zakładka ukryta, logika prosta); inne klasy arkusza sceny.
+
+Pliki: `scripts/scene-config.mjs`, `scripts/main.mjs` (`preview`, `rawFlag`, `setPreview`, `shownFlag`, `writeAuto`),
+`templates/scene-tab.hbs` (nowy), `lang/en.json`, `lang/pl.json`. Zrzuty: `dev/videos/scene-tab/` (pierwsza zakładka bez
+naszej sekcji i nowa zakładka, en + pl).
+
+Sprzątanie: flagi modułu na The Warehouse usunięte, moduł wyłączony w `core.moduleConfiguration` lane 8, junction modułu
+usunięty, serwer lane 8 zatrzymany, lock usunięty, przeglądarki zamknięte, slot oddany.
