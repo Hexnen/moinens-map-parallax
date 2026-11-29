@@ -425,3 +425,13 @@ zanim powstanie pędzel.
 - **P10. Wersje:** 5 ostatnich zapisów na mapę wystarczy?
 - **P11. Wypalanie:** potrzebne w ogóle, czy warstwa edycji na zawsze wystarczy? (Wypalenie przydaje się, gdy ta sama mapa
   idzie na wiele scen.)
+
+## 10. Odpowiedzi właściciela (2026-11-29)
+
+- **Powrót do wygenerowanej:** potwierdzone pytanie właściciela „czy możemy cofnąć do wygenerowanej”. Projekt to już daje:
+  gumka „do wygenerowanej” (miejscowo), „Wyczyść wszystkie poprawki tej mapy” (całość) i wersje zapisów. Wygenerowany plik
+  nigdy nie jest nadpisywany.
+- **Własne kształty:** użytkownik może **wgrać własne kształty** (obraz w skali szarości jako stempel wysokości / kształt
+  pędzla), obok wbudowanych prostokąta i wielokąta. [interpretacja orkiestratora: wgrywa MG; czy także gracze — do ustalenia
+  przy fazie 3]
+- Zgoda na budowę MVP (fazy 0–2) jeszcze **nie padła**.
