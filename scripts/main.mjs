@@ -16,19 +16,20 @@ import {
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, registerEdgeSettings } from "./filter.mjs";
-import { tileOptedOut, tileSceneRect, tileWanted, screenToUv, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
-import { lightUniforms, follow, cleanLight, slopeSigma } from "./light.mjs";
-import { footHeight, elevHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS, leanUnit, cleanTokenHeight, heightFor, FOOT_SHARE, FOOT_BUDGET, TOP_SHARE, TOP_QUANT } from "./tokens.mjs";
-import { registerTokenConfig, heightRev } from "./token-config.mjs";
+import { screenToUv } from "./tiles.mjs";
+import { lightUniforms, follow, cleanLight } from "./light.mjs";
+import { leanUnit } from "./tokens.mjs";
+import { registerTokenConfig } from "./token-config.mjs";
 import { warmProgram } from "./gl-warm.mjs";
 import { createSurface } from "./surface.mjs";
 import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
-import { writeRect, updateBlocks, slopeReach, growRect } from "./drape-core.mjs";
-import { cleanEntry } from "./depth-edit-core.mjs";
 import { bakedOf } from "./depth-shape-core.mjs";
 import { settingGet } from "./sync/settings.mjs";
+import { createEditsLive } from "./edits-live.mjs";
+import { createTilesLive } from "./tiles-live.mjs";
+import { createTokensLive } from "./tokens-live.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const AIGEN_ID = "moinens-ai-gen";
@@ -589,106 +590,13 @@ function tick(v) {
 
 // ------------------------------------------------------------------ the hand-painted depth (dev/depth-paint.md §3, §5)
 
-/** The scene's saved edit layer of map key `key` (clean), or null. */
-const editsEntry = (scene, key) => cleanEntry(scene?.flags?.[MODULE_ID]?.edits?.[key]);
-/** What the worker reads: the entry's file at the canonical size, else nothing (a resized map: the edits no longer fit). */
-function editsJob(entry, canon) {
-  if (!entry || entry.empty) return null;   // (phase 3: every edit cleared, the history kept)
-  if (entry.w !== canon.w || entry.h !== canon.h) {
-    console.warn(`${MODULE_ID} | depth edits of ${entry.w}x${entry.h} do not fit this map's ${canon.w}x${canon.h}: not shown`);
-    return null;
-  }
-  return { url: urlOf(entry.path, entry.rev), w: entry.w, h: entry.h };
-}
-
-/** The base bytes (B in 8 bits, before craters): drape.mjs' untouched copy while moinen-maps' craters are on the depth, else the live ones. */
-const baseQ = (v) => v.drape?.pristine?.()?.q ?? v.base.resource.data;
-function copyRect(src, dst, w, r, ch) {
-  for (let y = 0; y < r.h; y++) { const a = ((r.y + y) * w + r.x) * ch; dst.set(src.subarray(a, a + r.w * ch), a); }
-}
-
-/**
- * The tower's only writer of the live depth (design §3.1, risk 6): texel rect `r` of the base bytes changed (`q` = its new
- * bytes, or null when they already are in baseQ). Craters in the rect: drape.mjs patches it from the base (its worker job);
- * otherwise the base bytes go live. Then the GPU, the flat-ground grid of the tiles, raised tiles and tokens (depthRev).
- */
-function writeBase(v, r, q = null) {
-  const tw = v.info.w, live = v.base.resource.data, pr = v.drape?.pristine?.() ?? null, src = pr?.q ?? live;
-  if (q) writeRect(src, tw, r, q);
-  if (pr && v.drape.holesIn(r)) { v.drape.repatch(r); return; }
-  // a patch in flight was made from the base before this write and lands over its whole (grown) rect: patch this rect again
-  // after it (live 2026-11-29: the last rows of a stroke next to a crater came back 1-5 bytes stale until the next load)
-  if (pr && v.drape.inFlight()) v.drape.repatch(r);
-  if (src !== live) copyRect(src, live, tw, r, 1);
-  uploadRect(canvas.app.renderer, v.base, r);
-  updateBlocks(v.blocks, live, tw, v.info.h, r);
-  for (const e of v.tiles?.values() ?? []) e.key = "";   // (raised tiles read their height again)
-  v.depthRev = (v.depthRev | 0) + 1;                     // (tokens read the height under them again)
-}
-/** The light's slopes of texel rect `r` (RG bytes `g`), like writeBase. */
-function writeSlope(v, r, g) {
-  if (!v.slopeBase || !g) return;
-  const tw = v.info.w, live = v.slopeBase.resource.data, pr = v.drape?.pristine?.() ?? null, src = pr?.g ?? live;
-  writeRect(src, tw, r, g, 2);
-  // (a crater's slopes reach this far around it: such a rect is patched with them added)
-  if (pr?.g && v.drape.holesIn(growRect(r, slopeReach(slopeSigma(tw, v.info.h)), tw, v.info.h))) { v.drape.repatch(r); return; }
-  if (pr?.g && v.drape.inFlight()) v.drape.repatch(r);   // (as writeBase)
-  if (src !== live) copyRect(src, live, tw, r, 2);
-  uploadRect(canvas.app.renderer, v.slopeBase, r);
-}
-
-/**
- * A new save of the edit layer reached this client (updateScene; design §3.5 "hot swap"): the worker patches the changed tiles
- * into its kept depth and sends their bytes back; they go up in the next frames (at most UPLOAD_BYTES a frame). Nothing fades,
- * nothing reloads. A GM with unsaved strokes of their own reloads instead (their strokes cannot be merged; they were saved
- * first by the flush of the old view).
- */
-function editsChanged(scene) {
-  const v = view;
-  if (!v || v.scene !== scene || !v.mapKey) return;   // (still finding / loading the depth: the load reads the flag)
-  const entry = editsEntry(scene, v.mapKey), rev = entry?.rev ?? 0;
-  if (rev === v.editsRev) return;                     // this client's own save, or another map's entry
-  v.editsRev = rev;
-  if (v.paint?.unsaved) { ui.notifications?.warn(game.i18n.localize("MMPX.Depth.ForeignSave")); refresh("edits"); return; }
-  if (v.phase !== "live" || !v.cacheKey) { if (v.phase !== "off") refresh("edits"); return; }
-  if (v.paint) { try { v.paint.destroy(); } catch { /* gone */ } v.paint = null; }
-  const edits = editsJob(entry, v.canon);
-  // (one re-edit at a time, in order: each one is the difference to the one before in the worker)
-  v.swapP = (v.swapP ?? Promise.resolve()).then(() => runJob("reedit", { key: v.cacheKey, edits })).then((r) => {
-    if (view !== v) return;
-    if (r.miss) { refresh("edits"); return; }
-    (v.swapQ ??= []).push(...r.rects);
-    v.swapRange = { hMin: r.hMin, hMax: r.hMax };
-    // the range grows at once (nothing is cut off while the new bytes go up); it shrinks once they are all up
-    v.info.hMin = Math.min(v.info.hMin, r.hMin); v.info.hMax = Math.max(v.info.hMax, r.hMax);
-    v.swaps = (v.swaps | 0) + 1;
-    v.lastSwap = { tiles: r.tiles, rects: r.rects.length, at: Date.now() };
-    depth?.apply();
-  }).catch((e) => { console.warn(`${MODULE_ID} | depth edits`, e); if (view === v) refresh("edits"); });
-}
-
-/** Before each render while a hot swap has bytes to send: a few rects (<= UPLOAD_BYTES), then the final range. */
-function swapStep(v) {
-  if (v.phase !== "live") return;
-  let bytes = 0;
-  while (v.swapQ.length && bytes < UPLOAD_BYTES) {
-    const e = v.swapQ.shift();
-    writeBase(v, e.rect, e.q);
-    if (e.g) writeSlope(v, e.grect, e.g);
-    bytes += e.q.length + (e.g?.length ?? 0);
-  }
-  if (!v.swapQ.length && v.swapRange) { v.info.hMin = Math.min(v.swapRange.hMin, v.pitLow ?? 1); v.info.hMax = v.swapRange.hMax; v.swapRange = null; }
-}
+// C7 (2026-11-30): the edit layer's reads, the live depth's only writer (writeBase / writeSlope) and the hot swap live in
+// edits-live.mjs
+const { editsEntry, editsJob, baseQ, writeBase, writeSlope, editsChanged, swapStep } = createEditsLive({
+  view: () => view, depth: () => depth, urlOf, refresh, runJob, uploadBytes: UPLOAD_BYTES
+});
 
 // ------------------------------------------------------------------ tiles (tiles.mjs)
-
-/** Link the tile program in the background (once per view); tile filters wait for it. */
-function warmTiles(v) {
-  if (v.tileLinkP) return;
-  const live = () => job === v.my && view === v, t0 = performance.now();
-  v.tileLinkP = warmProgram(canvas.app.renderer, program(v.d.light, true), live).catch(() => false)
-    .finally(() => { v.tileLinked = true; v.times.tileLink = performance.now() - t0; });
-}
 
 function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
@@ -699,8 +607,6 @@ function tilesListen(v, on) {
   }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
 }
-
-const isTileOff = (tile) => tileOptedOut(tile?.document?.flags?.[MODULE_ID]);
 
 /** The scene's map rect (scene px) that the depth covers. */
 function mapRect() {
@@ -717,204 +623,15 @@ function mmLink() {
 }
 let mmLinkWarned = false;
 
-/**
- * Before each render: tiles that are visible, not opted out, over the map and on screen carry their own tile filter; the rest
- * have none (a tile off screen or opted out costs nothing). The tile filters read the frame's shared state (frameState).
- */
-function syncTiles(v) {
-  if (view !== v || v.phase !== "live" || !v.filter || v.hold) return;
-  const placeables = canvas.tiles?.placeables ?? [];
-  const tiles = v.tiles;
-  if (!placeables.length && !tiles.size) return;
-  if (!v.tileLinked) { warmTiles(v); return; }
-  const t0 = performance.now();
-  const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height, st = canvas.stage;
-  const viewT = { pivotX: st.pivot.x, pivotY: st.pivot.y, zoom: st.scale.x, posX: st.position.x, posY: st.position.y };
-  const dims = canvas.dimensions, map = dims?.sceneRect ?? { x: 0, y: 0, width: dims?.width ?? 0, height: dims?.height ?? 0 };
-  const mapR = { x: map.x, y: map.y, w: map.width, h: map.height };
-  // (padding from the settings, not frameState: that is read in the filters' apply, after the transforms of this frame)
-  const cap = v.d.parallax || v.parLin > 0 ? capPx(v.d.cap, sw, sh) : 0, pad = tilePadding(cap);
-  // parallax only: a tile on flat ground (and that far around) would not change at all; it gets no filter
-  const flatSkip = !v.d.light && v.blocks, margin = cap / Math.max(1e-3, viewT.zoom) + 2, groundQ = Math.round(v.info.ground * 255);
-  const seen = v.tileSeen ??= new Set(), present = v.tilePresent ??= new Set();
-  seen.clear(); present.clear();
-  let n = 0;
-  for (const tile of placeables) {
-    const mesh = tile.mesh;
-    if (!mesh || mesh.destroyed) { present.add(tile.document?.id ?? tile.id); continue; }
-    const vis = mesh.visible && mesh.renderable !== false && tile.visible !== false;
-    const doc = tile.document, rect = tileSceneRect(doc);
-    const want = tileWanted({ visible: vis, optOut: isTileOff(tile), sceneRect: rect }, mapR, { w: sw, h: sh }, viewT)
-      && !(flatSkip && !isRaised(doc?.elevation, canvas.level?.elevation?.bottom ?? 0) && flatUnder(v.blocks, v.info.w, v.info.h, rect, mapR, margin, groundQ));
-    const id = tile.document?.id ?? tile.id;
-    present.add(id);
-    let e = tiles.get(id);
-    if (!want) { if (e?.mesh) detachTile(e); continue; }
-    if (!e) { e = { filter: new (tileFilterClass())(v.depthTex, v.info, frameState, v.slopeTex), mesh: null }; tiles.set(id, e); }
-    seen.add(id);
-    e.filter.padding = pad;
-    // raised tiles (above the level's floor, e.g. roofs) move as one rigid plane at the highest map point under them
-    const key = `${rect.x},${rect.y},${rect.w},${rect.h},${doc?.elevation}`;
-    if (e.key !== key) {
-      e.key = key;
-      e.filter.tileH = isRaised(doc?.elevation, canvas.level?.elevation?.bottom ?? 0)
-        ? raisedHeight(v.base.resource.data, v.info.w, v.info.h, rect, mapR, v.info.ground) : -1;
-    }
-    if (e.mesh !== mesh || !mesh.filters?.includes(e.filter)) attachTile(e, mesh);
-    n++;
-  }
-  // tiles that went away (deleted, or no longer in the list)
-  if (tiles.size > n) {
-    for (const [id, e] of tiles) {
-      if (seen.has(id)) continue;
-      if (e.mesh) detachTile(e);
-      if (!present.has(id)) { try { e.filter.destroy(); } catch { /* gone */ } tiles.delete(id); }
-    }
-  }
-  v.tileCount = n;
-  v.tileCpuMs = (v.tileCpuMs ?? 0) + performance.now() - t0;
-}
-
-function attachTile(e, mesh) {
-  if (e.mesh && e.mesh !== mesh) detachTile(e);
-  e.mesh = mesh;
-  e.filter.mesh = mesh;
-  const list = (mesh.filters ?? []).filter((f) => f !== e.filter);
-  mesh.filters = [e.filter, ...list];
-}
-
-function detachTile(e) {
-  const mesh = e.mesh;
-  if (mesh && !mesh.destroyed && mesh.filters?.includes(e.filter)) {
-    const rest = mesh.filters.filter((f) => f !== e.filter);
-    mesh.filters = rest.length ? rest : null;
-  }
-  e.mesh = null;
-  e.filter.mesh = null;
-}
-
-function detachTiles(v) {
-  if (!v?.tiles) return;
-  for (const e of v.tiles.values()) { detachTile(e); try { e.filter.destroy(); } catch { /* gone */ } }
-  v.tiles.clear();
-}
+// C7 (2026-11-30): the tiles' own filters live in tiles-live.mjs
+const { warmTiles, syncTiles, detachTile, detachTiles } = createTilesLive({
+  current: (v) => view === v, live: (v) => job === v.my && view === v, frameState
+});
 
 // ------------------------------------------------------------------ tokens (tokens.mjs)
 
-/** Tokens on this canvas plus the drag / movement preview clones (a dragged ghost rides the height under it too). */
-function tokenList() {
-  const L = canvas.tokens, out = L?.placeables ? [...L.placeables] : [];
-  for (const c of L?.preview?.children ?? []) if (c?.document && c.mesh && !out.includes(c)) out.push(c);
-  // the token configuration's live preview clone (token-config.mjs): it shows the unsaved height settings
-  for (const c of L?._configPreview?.children ?? []) if (c?.document && c.mesh && !out.includes(c)) out.push(c);
-  return out;
-}
-
-/** Set a point only when it changes (each write invalidates the object's transform). */
-function setPt(pt, x, y) { if (pt.x !== x || pt.y !== y) pt.set(x, y); }
-
-/**
- * Before each render: every token moves as one rigid piece by the shift the background gives the map surface it stands on
- * (tokens.mjs). The token's container (border, bars, nameplate, effects, target arrows, hit area) and its picture in the
- * primary group get a pivot; the document, token.x / token.y, the centre, vision, the ruler and the grid stay on the ground.
- */
-function syncTokens(v) {
-  if (view !== v || v.phase !== "live" || !v.filter || !v.info) return;
-  const st = v.tokSt ??= new Map();
-  const on = !v.hold && tokensOn();
-  const fs = on ? frameState() : null;
-  if (!fs || !(fs.kz > 0)) { if (st.size) resetTokens(v); return; }
-  const t0 = performance.now(), now = t0;
-  const stage = canvas.stage, zoom = stage.scale.x || 1, px = stage.pivot.x, py = stage.pivot.y, ox = stage.position.x, oy = stage.position.y;
-  const c = { x: fs.cx, y: fs.cy }, ground = v.info.ground, mapR = mapRect(), q = v.base?.resource?.data;
-  const bottom = canvas.level?.elevation?.bottom ?? 0, distance = canvas.dimensions?.distance ?? 5;
-  const seen = v.tokSeen ??= new Set();
-  seen.clear();
-  const halos = haloMap(v);
-  let n = 0, moved = 0;
-  const hRev = heightRev();
-  for (const t of tokenList()) {
-    const mesh = t.mesh, doc = t.document;
-    if (t.destroyed || !mesh || mesh.destroyed || !doc) continue;
-    let e = st.get(t);
-    if (!e) { e = { key: "", mapH: ground, h: NaN, tH: 0, sx: 0, sy: 0 }; st.set(t, e); }
-    seen.add(t);
-    const ctr = doc.getCenterPoint(), size = doc.getSize?.() ?? { width: t.w, height: t.h };
-    const key = footKey(ctr.x, ctr.y, size.width, size.height, doc.elevation, bottom);
-    // (depthRev: the depth under a token that stands still changed: painted, a new save, a crater; depth-paint.md §5.1)
-    // the token's height settings (token-config.mjs): read again only when one may have changed, never per frame
-    let fresh = e.key !== key || e.rev !== v.depthRev;
-    if (e.hRev !== hRev) {
-      e.hRev = hRev;
-      const cfg = cleanTokenHeight(doc.flags?.[MODULE_ID]);
-      if (!e.cfg || e.cfg.mode !== cfg.mode) fresh = true;
-      e.cfg = cfg;
-    }
-    if (fresh) {
-      e.key = key; e.rev = v.depthRev;
-      const top = e.cfg.mode === "top";
-      e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground, top ? TOP_SHARE : FOOT_SHARE, FOOT_BUDGET, top ? TOP_QUANT : 0.5);
-      e.elevH = elevHeight(doc.elevation, bottom, distance, ground);
-    }
-    e.h = easeHeight(e.h, heightFor(e.cfg, e.mapH, e.elevH, ground, distance), e.tH ? now - e.tH : 0);
-    e.tH = now;
-    const p = { x: (ctr.x - px) * zoom + ox, y: (ctr.y - py) * zoom + oy };
-    const s = rigidShift(p, c, fs.kz, fs.cap, e.h, ground);
-    let dx = s.x / zoom, dy = s.y / zoom;
-    if (Math.abs(dx) < SHIFT_EPS && Math.abs(dy) < SHIFT_EPS) dx = dy = 0;
-    e.sx = dx; e.sy = dy;
-    setPt(t.pivot, -dx, -dy);
-    const mp = (dx || dy) ? pivotFor({ x: dx, y: dy }, mesh.rotation, mesh.scale.x, mesh.scale.y) : { x: 0, y: 0 };
-    setPt(mesh.pivot, mp.x, mp.y);
-    const halo = halos?.get(doc.id);
-    if (halo) { e.halo = halo; rideAlong(halo, dx, dy); }
-    else if (e.halo) { unfollow(e.halo); e.halo = null; }
-    n++;
-    if (dx || dy) moved++;
-  }
-  // tokens that went away: forget them (a destroyed one needs no reset)
-  if (st.size > n) for (const [t, e] of st) if (!seen.has(t)) { unshift(t, e); st.delete(t); }
-  v.tokCount = n; v.tokMoved = moved;
-  v.tokCpuMs = (v.tokCpuMs ?? 0) + performance.now() - t0;
-}
-
-/**
- * Things other modules draw for a token in the primary group at its ground centre, which must ride with it: invincible-plus-ultra's
- * token halo (`isp-halo-<token id>`, placed on refreshToken only, so the pivot set here each frame stays). id -> container, or null.
- */
-const HALO = "isp-halo-";
-function haloMap(v) {
-  let m = null;
-  for (const c of canvas.primary?.children ?? []) {
-    const nm = c?.name;
-    if (typeof nm === "string" && nm.startsWith(HALO) && !c.destroyed) (m ??= v.haloM ??= new Map()).set(nm.slice(HALO.length), c);
-  }
-  if (!m && v.haloM?.size) v.haloM.clear();
-  else if (m) for (const [id, c] of m) if (c.destroyed || c.parent !== canvas.primary) m.delete(id);
-  return m;
-}
-function rideAlong(o, dx, dy) {
-  const p = (dx || dy) ? pivotFor({ x: dx, y: dy }, o.rotation ?? 0, o.scale?.x ?? 1, o.scale?.y ?? 1) : { x: 0, y: 0 };
-  setPt(o.pivot, p.x, p.y);
-}
-function unfollow(o) { try { if (!o.destroyed) setPt(o.pivot, 0, 0); } catch { /* gone */ } }
-
-/** One token back where Foundry put it. */
-function unshift(t, e = null) {
-  try {
-    if (!t.destroyed && t.pivot) setPt(t.pivot, 0, 0);
-    if (t.mesh && !t.mesh.destroyed) setPt(t.mesh.pivot, 0, 0);
-    if (e?.halo) unfollow(e.halo);
-  } catch { /* gone */ }
-}
-
-/** Every token of view `v` back where Foundry put it (off, light only, the view stops). */
-function resetTokens(v) {
-  if (!v?.tokSt) return;
-  for (const [t, e] of v.tokSt) unshift(t, e);
-  v.tokSt.clear();
-  v.tokMoved = 0;
-}
+// C7 (2026-11-30): the tokens riding the map surface live in tokens-live.mjs
+const { syncTokens, resetTokens } = createTokensLive({ current: (v) => view === v, tokensOn, frameState, mapRect });
 
 /** Scene flag keys the preview takes live: uniforms and the parallax ramp (`light` restarts with the other program). */
 const LIVE_KEYS = new Set(["enabled", "light", "strength", "cap", ...LIGHT_LOOK_KEYS]);

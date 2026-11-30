@@ -30,7 +30,7 @@ t("en and pl have the same keys, all non-empty strings", () => {
   for (const o of [en, pl]) for (const [k, v] of Object.entries(o)) assert.ok(typeof v === "string" && v.trim(), k);
 });
 t("every MMPX key the scripts use exists", () => {
-  const src = ["main.mjs", "scene-config.mjs", "depth-layer.mjs", "depth-bar.mjs", "depth-paint.mjs", "filter.mjs"].map((f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8")).join("\n");
+  const src = ["main.mjs", "edits-live.mjs", "tiles-live.mjs", "tokens-live.mjs", "scene-config.mjs", "depth-layer.mjs", "depth-bar.mjs", "depth-paint.mjs", "filter.mjs"].map((f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8")).join("\n");
   for (const m of src.matchAll(/"(MMPX\.[A-Za-z.]+[A-Za-z])"/g)) assert.ok(m[1] in en, m[1]);
   // the bar's short keys (L("X") = MMPX.Depth.X), the scene tab's (L("X") = MMPX.Scene.X) and the mode / ramp / status lists
   const bar = readFileSync(new URL("../scripts/depth-bar.mjs", import.meta.url), "utf8");
