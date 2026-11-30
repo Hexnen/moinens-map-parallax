@@ -11,6 +11,7 @@
 //     screen; the output alpha is the input's alpha (the background's silhouette never changes).
 // GLSL ES 3.00 (PIXI 7 compiles `#version 300 es` programs as they are on WebGL2).
 import { MAX_STEPS, BISECT } from "./core.mjs";
+import { settingGet, UNSET } from "./sync/settings.mjs";
 import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1 } from "./light.mjs";
 import {
   PROBE_TEXELS, WALL_PX, STRETCH, WALL_TOP, WALL_FOOT, GROUND_SHADE, GROUND_TAPS, SAME_AS_GROUND, WALL_CONTRAST,
@@ -475,7 +476,7 @@ export function tileFilterClass() {
  * owner wants one look, on). Called from main.mjs registerSettings (init).
  */
 export function registerEdgeSettings(moduleId) {
-  const read = () => { try { edgeLook.on = game.settings.get(moduleId, EDGES_KEY) !== false; } catch { /* default */ } };
+  const read = () => { const v = settingGet(EDGES_KEY, UNSET, moduleId); if (v !== UNSET) edgeLook.on = v !== false; };   // unreadable: default
   game.settings.register(moduleId, EDGES_KEY, {
     name: "MMPX.Settings.Edges.Name", hint: "MMPX.Settings.Edges.Hint", scope: "client", config: true,
     type: new foundry.data.fields.BooleanField({ initial: EDGES_DEFAULT }), onChange: read

@@ -25,6 +25,7 @@ import { cleanView, toggleView, withMode, keyClashes, DEPTH_LAYER_Z } from "./de
 import { cleanBrush, sizeStep, strengthStep, BRUSHES, SHAPES } from "./depth-edit-core.mjs";
 import { lockState, LOCK_REFRESH_MS, versionList, genChanged, mergeStamps, stampUpdate, stampDir, bakedOf } from "./depth-shape-core.mjs";
 import { esc, textOf } from "./util.mjs";
+import { settingGet } from "./sync/settings.mjs";
 
 export const LAYER = "mmpxDepth";
 const KEY = "depthPreview";
@@ -102,7 +103,7 @@ export function registerDepthLayer(MODULE_ID, host) {
     });
   }
 
-  const read = (k) => { try { return game.settings.get(MODULE_ID, k); } catch { return null; } };
+  const read = (k) => settingGet(k, null, MODULE_ID);
   const options = () => (opts ??= cleanView(read(SETTING)));
   const brushOpts = () => (brush ??= cleanBrush(read(BRUSH_SETTING)));
   const isGM = () => !!game.user?.isGM;

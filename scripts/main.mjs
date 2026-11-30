@@ -28,6 +28,7 @@ import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 import { writeRect, updateBlocks, slopeReach, growRect } from "./drape-core.mjs";
 import { cleanEntry } from "./depth-edit-core.mjs";
 import { bakedOf } from "./depth-shape-core.mjs";
+import { settingGet } from "./sync/settings.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const AIGEN_ID = "moinens-ai-gen";
@@ -58,7 +59,7 @@ let boardRect = null;
 const onPointer = (ev) => { ptr.x = ev.clientX; ptr.y = ev.clientY; ptr.has = true; };
 const onResize = () => { boardRect = null; };
 
-const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
+const get = (k, d) => settingGet(k, d, MODULE_ID);
 const reducedMotion = () => !!rmq?.matches;
 // PERF (yard-perf 2026-11-29): syncTokens runs before every render; game.settings.get builds a setting document each call (CPU and
 // ~2.5 MB/s of garbage at 165 fps). The tokens switch is kept here once the game is ready; its onChange clears it.
