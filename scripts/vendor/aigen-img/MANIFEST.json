@@ -1,0 +1,7 @@
+{
+  "source": "moinens-ai-gen/scripts/img",
+  "note": "vendored copy, do not edit here: node dev/sync-aigen-img.mjs",
+  "files": {
+    "png.mjs": "8667ee1ad088e3646941fb77bc51c139c2ab8646a9c21ea1fcadcbc16cf5eb3b"
+  }
+}

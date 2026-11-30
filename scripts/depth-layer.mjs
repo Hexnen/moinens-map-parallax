@@ -24,6 +24,7 @@
 import { cleanView, toggleView, withMode, keyClashes, DEPTH_LAYER_Z } from "./depth-view-core.mjs";
 import { cleanBrush, sizeStep, strengthStep, BRUSHES, SHAPES } from "./depth-edit-core.mjs";
 import { lockState, LOCK_REFRESH_MS, versionList, genChanged, mergeStamps, stampUpdate, stampDir, bakedOf } from "./depth-shape-core.mjs";
+import { esc, textOf } from "./util.mjs";
 
 export const LAYER = "mmpxDepth";
 const KEY = "depthPreview";
@@ -424,8 +425,7 @@ export function registerDepthLayer(MODULE_ID, host) {
   async function versionsDialog() {
     const list = versions(), D = foundry.applications?.api?.DialogV2;
     if (!D) return;
-    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-    const L = (k) => game.i18n.localize(`MMPX.Depth.${k}`);
+    const L = textOf("Depth");
     const row = (x, i) => {
       const what = `${new Date(x.at || x.rev).toLocaleString()} · ${esc(game.users?.get(x.by)?.name ?? "?")}${x.empty ? ` · ${esc(L("VersionEmpty"))}` : ""}`;
       return `<label class="mmpx-ver"><input type="radio" name="ver" value="${i}"${x.current ? " disabled" : i === 1 ? " checked" : ""}> ${x.current ? `<b>${esc(L("VersionCurrent"))}</b> ` : ""}${what}</label>`;

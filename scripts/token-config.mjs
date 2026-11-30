@@ -10,8 +10,8 @@
 // token shows again. syncTokens never parses flags per frame: it re-reads a token's settings only when `heightRev()` changed
 // (a change here, a saved token update with our flags).
 import { HEIGHT_MODES, ELEV_MODES, cleanTokenHeight, offsetRange } from "./tokens.mjs";
+import { esc, escTextOf } from "./util.mjs";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** The id of our tab and part (namespaced; the same id as the scene's tab). */
 const TAB = "mmpx";
@@ -74,7 +74,7 @@ function fillTab(MODULE_ID, app, element, tokensOn) {
   const distance = doc?.parent?.grid?.distance ?? canvas?.scene?.grid?.distance ?? game.system?.grid?.distance ?? 5;
   const units = doc?.parent?.grid?.units ?? canvas?.scene?.grid?.units ?? "";
   const r = offsetRange(distance);
-  const L = (k) => esc(game.i18n.localize(`MMPX.Token.${k}`));
+  const L = escTextOf("Token");
   const n = (k) => `flags.${MODULE_ID}.${k}`;
   const opts = (keys, cur, pre) => keys.map((k) => `<option value="${k}"${k === cur ? " selected" : ""}>${L(`${pre}.${k}`)}</option>`).join("");
   const wrap = document.createElement("div");

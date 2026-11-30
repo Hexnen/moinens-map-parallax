@@ -3,23 +3,12 @@
 // then loads with exactly the heights the GM painted. zlib through the platform's (De)CompressionStream("deflate") (browsers,
 // workers, Node 18+). Pure, no DOM: tested in Node (dev/test-depth-shape.mjs).
 
-const CRC = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
-  return t;
-})();
-export function crc32(bytes, crc = 0xffffffff) {
-  for (let i = 0; i < bytes.length; i++) crc = CRC[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
-  return crc;
-}
+// CRC-32 and zlib (de)compression: moinens-ai-gen's scripts/img/png.mjs, vendored byte-identical (cleanup MPX-2,
+// dev/sync-aigen-img.mjs --check). The 16-bit writer / reader below stay ours (filter "Sub", greyscale 16 only).
+import { crc32, deflateZlib as deflate, inflateZlib } from "./vendor/aigen-img/png.mjs";
+export { crc32 };
 const SIG = [137, 80, 78, 71, 13, 10, 26, 10];
-
-async function pump(stream, bytes) {
-  const out = new Response(new Blob([bytes]).stream().pipeThrough(stream));
-  return new Uint8Array(await out.arrayBuffer());
-}
-const deflate = (b) => pump(new CompressionStream("deflate"), b);
-const inflate = (b) => pump(new DecompressionStream("deflate"), b);
+const inflate = (b) => inflateZlib(b);
 
 function chunk(type, data) {
   const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);

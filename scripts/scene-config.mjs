@@ -10,8 +10,8 @@
 import { cleanFlag, autoEntryOf, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
 import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
 import { VIEW_MODES } from "./depth-view-core.mjs";
+import { esc, escTextOf } from "./util.mjs";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** The id of our tab and part in the scene configuration (namespaced: other modules add tabs too). */
 const TAB = "mmpx";
@@ -71,7 +71,7 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
       const onCanvas = !!canvas?.ready && canvas.scene?.id === scene.id;
       const range = (k, [min, max, step], v) => `<range-picker name="${n(k)}" min="${min}" max="${max}" step="${step}" value="${v}"></range-picker>`;
       const raw = scene.flags?.[MODULE_ID] ?? {};
-      const L = (k) => esc(game.i18n.localize(`MMPX.Scene.${k}`));
+      const L = escTextOf("Scene");
       const n = (k) => `flags.${MODULE_ID}.${k}`;
       // the alignment of the scene's map (stored per map since bughunt r4), else the older scene-wide one
       const a = autoEntryOf(raw, scene.background?.src).align ?? f.align;
@@ -241,7 +241,7 @@ export function registerTileConfig(MODULE_ID) {
       if (!root || !tile || root.querySelector(".mmpx-tile")) return;
       const tab = root.querySelector('[data-application-part="appearance"]') ?? root.querySelector('.tab[data-tab="appearance"]');
       if (!tab) return;
-      const L = (k) => esc(game.i18n.localize(`MMPX.Tile.${k}`));
+      const L = escTextOf("Tile");
       const fs = document.createElement("fieldset");
       fs.className = "mmpx-tile";
       fs.innerHTML = `

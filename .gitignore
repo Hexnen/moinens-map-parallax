@@ -1,3 +1,7 @@
 dev/videos/
 __pycache__/
 *.pyc
+
+# dev media stays local, not in the repo (cleanup MPX-1, 2026-11-30); notes, JSON and tool scripts stay tracked
+dev/depth-compare/**/*.png
+dev/proto/*.png

@@ -13,12 +13,12 @@ import {
 import { BRUSHES, SHAPES, SIZE_RANGE, ROOFS, CURVES, BUILTIN_STAMPS, BUILTIN, RISE_RANGE, EDGE_RANGE } from "./depth-edit-core.mjs";
 import { stampLabel } from "./depth-shape-core.mjs";
 import { screenToUv, applyMat } from "./tiles.mjs";
+import { esc, textOrFormatOf } from "./util.mjs";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const STATUS_MS = 400;
 
 export function createBar(MODULE_ID, ctl, host) {
-  const L = (k, d) => (d ? game.i18n.format(`MMPX.Depth.${k}`, d) : game.i18n.localize(`MMPX.Depth.${k}`));
+  const L = textOrFormatOf("Depth");
   const units = () => canvas?.scene?.grid?.units || canvas?.dimensions?.units || "";
   const btn = (k, icon, tip) => `<button type="button" class="mmpx-db-btn" data-act="${k}" data-tooltip="${esc(L(tip))}" aria-label="${esc(L(tip))}"><i class="${icon}" inert></i></button>`;
   const el = document.createElement("div");

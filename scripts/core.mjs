@@ -133,7 +133,6 @@ export function snapFloor(d, ground, lo = 0.03, hi = 0.10) {
 
 /** 8-bit storage of a height (the shader's ground uses the same quantised value, so ground texels are exactly the ground). */
 export const quantize = (v) => Math.round(clamp(v, 0, 1) * 255);
-export const dequantize = (q) => q / 255;
 
 /**
  * Size of the depth texture for a map of mapW x mapH px. "full": small maps (longer side <= FULL_RES_UP_TO) at their own size,

@@ -1,7 +1,8 @@
 // The map parallax filter on the scene background (canvas.primary.background), in Foundry's own PIXI 7 context, and the depth
 // texture uploaded in strips. The pattern is ai-gen's token parallax filter (token-parallax.mjs: a filter on a PrimarySpriteMesh,
 // calculateSpriteMatrix for the texture uv); the shader is ai-gen's ray search (parallax-gl / token-core TOKEN_FS: linear steps
-// from the top + bisections), reworked for a whole map driven by the camera (core.mjs, proposal §2 A):
+// from the top + bisections), reworked for a whole map driven by the camera (core.mjs, proposal §2 A). A DELIBERATE FORK, not
+// vendored (cleanup MPX-2, 2026-11-30; ai-gen at d29df45 then): fixes to ai-gen's shader are not copied here by any sync.
 //   - the lean L(s) = k zoom (s - c), capped, is per screen pixel; ground pixels never move (focus = ground);
 //   - the march runs only over the map's own height range [hMin, hMax] and its step count is per pixel (pixels near the
 //     screen centre barely move and take few steps);
