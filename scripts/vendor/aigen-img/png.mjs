@@ -27,24 +27,37 @@ export async function deflateZlib(bytes) {
 const paeth = (a, b, c) => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
 
 /**
- * Minimal PNG writer. `raw` = unfiltered pixel bytes (big-endian for 16 bit), rows top to bottom. Every row uses the Paeth
- * filter. colorType 0 = grey, 2 = RGB, 4 = grey + alpha, 6 = RGBA (straight, not premultiplied: a pixel with alpha 0
+ * Minimal PNG writer. `raw` = unfiltered pixel bytes (big-endian for 16 bit), rows top to bottom. Every row uses the same
+ * filter: `filter` (third argument) = PNG_FILTER.paeth by default (every caller before D230 gets the very same bytes),
+ * PNG_FILTER.up for depth maps (D230: 12-bit depth in a 16-bit file packs ~10 % smaller with "Up" than with Paeth).
+ * colorType 0 = grey, 2 = RGB, 4 = grey + alpha, 6 = RGBA (straight, not premultiplied: a pixel with alpha 0
  * keeps its RGB, which canvas 2D cannot promise; used by Talking Heads for lossless cutouts). @returns {Promise<Uint8Array>}
  */
 export const PNG_CHANNELS = Object.freeze({ 0: 1, 2: 3, 4: 2, 6: 4 });
-export async function encodePng({ width, height, colorType, bitDepth, raw }, deflate = deflateZlib) {
+/** PNG row filter types (spec §9.2). */
+export const PNG_FILTER = Object.freeze({ none: 0, sub: 1, up: 2, average: 3, paeth: 4 });
+export async function encodePng({ width, height, colorType, bitDepth, raw }, deflate = deflateZlib, { filter = PNG_FILTER.paeth } = {}) {
   const ch = PNG_CHANNELS[colorType];
   if (!ch) throw new Error(`PNG: colour type ${colorType} is not supported`);
+  if (![0, 1, 2, 3, 4].includes(filter)) throw new Error(`PNG: filter ${filter} is not supported`);
   const bpp = ch * (bitDepth / 8);
   const stride = width * bpp;
   if (raw.length !== stride * height) throw new Error(`PNG: ${raw.length} bytes for ${width}×${height}×${bpp}`);
   const filtered = new Uint8Array((stride + 1) * height);
   for (let y = 0; y < height; y++) {
     const o = y * (stride + 1), r = y * stride;
-    filtered[o] = 4;
-    for (let x = 0; x < stride; x++) {
-      const a = x >= bpp ? raw[r + x - bpp] : 0, b = y ? raw[r - stride + x] : 0, c = x >= bpp && y ? raw[r - stride + x - bpp] : 0;
-      filtered[o + 1 + x] = (raw[r + x] - paeth(a, b, c)) & 0xff;
+    filtered[o] = filter;
+    if (filter === 4) {
+      for (let x = 0; x < stride; x++) {
+        const a = x >= bpp ? raw[r + x - bpp] : 0, b = y ? raw[r - stride + x] : 0, c = x >= bpp && y ? raw[r - stride + x - bpp] : 0;
+        filtered[o + 1 + x] = (raw[r + x] - paeth(a, b, c)) & 0xff;
+      }
+    } else {
+      for (let x = 0; x < stride; x++) {
+        const a = x >= bpp ? raw[r + x - bpp] : 0, b = y ? raw[r - stride + x] : 0;
+        const p = filter === 0 ? 0 : filter === 1 ? a : filter === 2 ? b : (a + b) >> 1;
+        filtered[o + 1 + x] = (raw[r + x] - p) & 0xff;
+      }
     }
   }
   const idat = await deflate(filtered);
