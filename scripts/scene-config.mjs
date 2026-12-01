@@ -7,7 +7,7 @@
 // `flags.<module>.<key>` and sit inside the window's form, so the window's own Save writes them; nothing else is touched.
 // Every change is also shown at once on this client only (live preview, main.mjs setPreview); closing without Save puts the
 // saved values back. The preview writes nothing.
-import { cleanFlag, autoEntryOf, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
+import { cleanFlag, autoEntryOf, sceneMapSrc, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
 import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
 import { VIEW_MODES } from "./depth-view-core.mjs";
 import { esc, escTextOf } from "./util.mjs";
@@ -73,8 +73,9 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
       const raw = scene.flags?.[MODULE_ID] ?? {};
       const L = escTextOf("Scene");
       const n = (k) => `flags.${MODULE_ID}.${k}`;
-      // the alignment of the scene's map (stored per map since bughunt r4), else the older scene-wide one
-      const a = autoEntryOf(raw, scene.background?.src).align ?? f.align;
+      // the alignment of the scene's map (stored per map since bughunt r4), else the older scene-wide one; the map is the
+      // level on the board when this scene is, else the initial level's (v14 has no Scene#background)
+      const a = autoEntryOf(raw, sceneMapSrc(scene, onCanvas ? canvas.level : null)).align ?? f.align;
       const stored = raw.align !== undefined || (raw.auto && typeof raw.auto === "object" && Object.keys(raw.auto).length > 0);
       const alignText = a
         ? game.i18n.format("MMPX.Scene.AlignStored", { sx: a.sx.toFixed(4), sy: a.sy.toFixed(4), tx: a.tx.toFixed(1), ty: a.ty.toFixed(1) })

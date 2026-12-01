@@ -12,7 +12,7 @@
 // and fades in over FADE_MS. Until then the map is simply flat.
 import {
   decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
-  mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign,
+  mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, registerEdgeSettings } from "./filter.mjs";
@@ -146,7 +146,7 @@ function mapSrc() {
   const lv = canvas?.level?.background?.src;
   if (lv) return lv;
   const mesh = background();
-  return mesh?.texture?.baseTexture?.resource?.src ?? canvas?.scene?.background?.src ?? "";
+  return mesh?.texture?.baseTexture?.resource?.src ?? sceneMapSrc(canvas?.scene);
 }
 function isVideo(mesh) { try { return !!game.video?.getVideoSource?.(mesh); } catch { return false; } }
 

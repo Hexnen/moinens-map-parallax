@@ -278,6 +278,16 @@ export function mapKey(src) {
   return `m${h.toString(36)}`;
 }
 
+/**
+ * The map path of a scene without Scene#background (deprecated in v14, warns): in v14 every Level has its own background,
+ * so the given level (the one on the board), else the scene's initial level, else its first; v13 (no levels) the scene's own.
+ */
+export function sceneMapSrc(scene, level = null) {
+  if (!scene) return "";
+  if (scene.levels !== undefined) return (level ?? scene.initialLevel ?? scene.firstLevel)?.background?.src ?? "";
+  return scene.background?.src ?? "";
+}
+
 /** The stored auto values of one map: {depth, align, alignDepth} (align: measured for the depth file alignDepth). */
 export function autoEntryOf(raw, src) {
   const none = { depth: "", align: null, alignDepth: "" };

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   leanAt, sourceAt, shiftOf, kFor, capPx, stepsFor, marchHeight, groundMode, snapFloor, quantize, depthSize, cleanAlign,
   drawTransform, mapToDepth, cornerError, fadeAt, cleanFlag, decide, depthCandidates, cleanNumber, K_PER_STRENGTH, MAX_STEPS, MIN_STEPS,
-  STRENGTH_RANGE, mapKey, autoEntryOf, pickAlign, foreignSidecar
+  STRENGTH_RANGE, mapKey, autoEntryOf, pickAlign, foreignSidecar, sceneMapSrc
 } from "../scripts/core.mjs";
 
 let n = 0;
@@ -158,6 +158,28 @@ t("bughunt r4: auto depth and alignment are per map (levels, a swapped backgroun
   assert.equal(foreignSidecar("maps/floor2_depth.png", "maps/floor2.webp"), false);
   assert.equal(foreignSidecar("depth/floor2_moge3.png", "maps/floor2.webp"), false);
   assert.equal(foreignSidecar("", "maps/floor2.webp"), false);
+});
+
+t("scene map path: v14 reads the level, never the deprecated Scene#background; v13 the scene's own", () => {
+  // a v14 scene: Scene#background is a deprecated shim (warns), so reading it fails here
+  const lv = (src) => ({ background: { src } });
+  const v14 = (levels, initial) => {
+    const s = { levels: new Map(levels.map((l, i) => [`L${i}`, l])) };
+    Object.defineProperty(s, "firstLevel", { get() { return this.levels.values().next()?.value; } });
+    Object.defineProperty(s, "initialLevel", { get() { return initial ?? this.firstLevel; } });
+    Object.defineProperty(s, "background", { get() { throw new Error("Scene#background read"); } });
+    return s;
+  };
+  const a = lv("maps/a.webp"), b = lv("maps/b.webp");
+  assert.equal(sceneMapSrc(v14([a, b])), "maps/a.webp", "the first level when no initial one is set");
+  assert.equal(sceneMapSrc(v14([a, b], b)), "maps/b.webp", "the initial level");
+  assert.equal(sceneMapSrc(v14([a, b], b), a), "maps/a.webp", "the level on the board wins");
+  assert.equal(sceneMapSrc(v14([lv(undefined)])), "", "a level without a map");
+  assert.equal(sceneMapSrc(v14([])), "", "no levels");
+  // v13: no levels, the scene's own background
+  assert.equal(sceneMapSrc({ background: { src: "maps/old.webp" } }), "maps/old.webp");
+  assert.equal(sceneMapSrc({}), "");
+  assert.equal(sceneMapSrc(null), "");
 });
 
 console.log(`test-core: ${n} passed`);
