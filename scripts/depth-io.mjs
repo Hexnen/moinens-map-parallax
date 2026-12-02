@@ -281,7 +281,8 @@ export function transferables(r) {
 }
 
 /**
- * The holes of `job.holes` ({cells, mw, mh, geo, map, sigma, rim}) applied in place in r.q / r.g (flat ground / pits).
+ * The holes of `job.holes` ({cells, mw, mh, geo, map, sigma, rim, reach, shape: the drawn shape over the patch's read rect or null})
+ * applied in place in r.q / r.g (flat ground / pits).
  * @returns {{pristine?, holeMs?, holeTexels?, pitLow?}} pitLow = the lowest byte the holes left (the march range must reach it)
  */
 function flattenAll(r, job) {
@@ -289,7 +290,8 @@ function flattenAll(r, job) {
   if (!change) return {};
   const t0 = performance.now(), groundQ = Math.round(r.ground * 255);
   const pristine = { q: r.q.slice(), g: r.g ? r.g.slice() : null };
-  const P = patchJob({ q: pristine.q, g: pristine.g, tw: job.w, th: job.h, cells: H.cells, mw: H.mw, mh: H.mh, geo: H.geo, map: H.map, change, groundQ, sigma: H.sigma, rim: H.rim ?? 0 });
+  const P = patchJob({ q: pristine.q, g: pristine.g, tw: job.w, th: job.h, cells: H.cells, mw: H.mw, mh: H.mh, geo: H.geo, map: H.map, change, groundQ,
+    hiQ: Number.isFinite(r.hMax) ? Math.round(r.hMax * 255) : 255, sigma: H.sigma, rim: H.rim ?? 0, reach: H.reach ?? 0, shape: H.shape ?? null });
   const out = patchRegion(P.job);
   writeRect(r.q, job.w, P.write, out.q);
   if (out.g) writeRect(r.g, job.w, P.write, out.g, 2);

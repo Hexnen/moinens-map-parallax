@@ -23,8 +23,12 @@
 //   (host.hidden()): the depth shows no craters / pits (patched back to the base, as an undone crater; a load skips them) and the
 //   two containers depthLink v1 layers() hands out are set invisible (moinen-maps itself never touches their `visible`). Leaving
 //   the layer or the toggle shows everything again. Nothing is written; other clients and the saved data never change.
+// - The shape (owner 2026-12-02): with depthLink.shape (optional in v1) a patch takes its hole kinds from the damage as drawn
+//   (drape-core.mjs shapeTexels: the torn outline, plates that stay at the surface, the crater's heaved lip), asked for once per
+//   patch over its read rect; the write rect grows by holes().reach (how far an outline leaves its cells). An area whose outline
+//   becomes known later ("shaped") is patched again. Nothing per frame.
 import {
-  linkUsable, holeCells, holeDiff, holesBoth, patchJob, writeRect, updateBlocks, screenArea, viewScene, rimTexels
+  linkUsable, holeCells, holeDiff, holesBoth, patchJob, patchRects, texelsToScene, writeRect, updateBlocks, screenArea, viewScene, rimTexels
 } from "./drape-core.mjs";
 import { capPx } from "./core.mjs";
 import { tilePadding, flatUnder } from "./tiles.mjs";
@@ -36,7 +40,7 @@ const FX_TAIL_MS = 600;
 
 let current = null;
 // (moinen-maps tells a change of what is on screen on its own hook, so its other listeners see no new calls)
-Hooks.on("moinenMapsDepthLink", (kind) => { if (kind === "shown") current?.changed(); });
+Hooks.on("moinenMapsDepthLink", (kind, rect) => { if (kind === "shown") current?.changed(); else if (kind === "shaped") current?.shaped(rect); });
 Hooks.on("moinenMapsDestruction", (kind) => { if (kind === "loaded" || kind === "gone") current?.changed(); });
 
 export const linkOf = () => {
@@ -58,9 +62,13 @@ export function createDrape(host) {
   let applied = null, geo = null, pristine = null, busy = false, again = false, timer = 0, patches = 0, patchMs = 0, lastPatch = null;
   let pending = null;   // a texel rect whose base changed under craters (main.mjs writeBase), patched after the current job
   let hid = null;       // the containers this client made invisible ({objs, fx}) while the destruction is hidden
+  let reach = 0;        // scene px a drawn outline may reach past its painted cells (holes().reach; only grows)
   const hidden = () => !!host.hidden?.();
   const live = () => current === api && v.phase === "live" && !!v.filter;
   const rimOf = (tw) => rimTexels(canvas?.dimensions?.size ?? canvas?.scene?.grid?.size, host.mapRect().w, tw);
+  /** The drawn shape of a scene px rect (depthLink.shape), or null (an older moinen-maps, or CONFIG.moinensMapParallax.noShape for A/B: the cells). */
+  const shapeOf = (r) => (typeof link.shape === "function" && !globalThis.CONFIG?.moinensMapParallax?.noShape ? link.shape(r) : null);
+  const reachOf = (H) => (reach = Math.max(reach, Number(H?.reach) || 0));
 
   function filterOf(slot) {
     if (!slot.filter) {
@@ -148,14 +156,21 @@ export function createDrape(host) {
     if (!H?.mask?.length) return null;
     const cells = holeCells(H.mask);
     if (!cells.some((x) => x)) return null;
-    return { cells, mw: H.mw, mh: H.mh, geo: { mpx: H.mpx, ox: H.ox, oy: H.oy }, map: host.mapRect(), sigma: slopeSigma(w, h), rim: rimOf(w) };
+    const geo = { mpx: H.mpx, ox: H.ox, oy: H.oy }, map = host.mapRect(), sigma = slopeSigma(w, h), rim = rimOf(w), rch = reachOf(H);
+    // the drawn shape over the rect the worker's patch reads (with the slope's reach: the light may be on)
+    const t0 = performance.now();
+    const { read } = patchRects({ tw: w, th: h, geo, map, change: holeDiff(null, cells, H.mw), sigma, rim, slope: true, reach: rch });
+    const shape = read.w > 0 && read.h > 0 ? shapeOf(texelsToScene(read, map, w, h)) : null;
+    loadShapeMs = performance.now() - t0;
+    return { cells, mw: H.mw, mh: H.mh, geo, map, sigma, rim, reach: rch, shape };
   }
+  let loadShapeMs = 0;
   /** The load job came back (main.mjs load): what it flattened is what the depth holds. */
   function loaded(job, r) {
     pristine = r.pristine ?? null;
     applied = job ? job.cells : null;
     geo = job ? { mw: job.mw, mh: job.mh, ...job.geo } : null;
-    lastPatch = r.holeMs !== undefined ? { ms: r.holeMs, texels: r.holeTexels ?? 0, at: "load" } : null;
+    lastPatch = r.holeMs !== undefined ? { ms: r.holeMs, texels: r.holeTexels ?? 0, at: "load", shapeMs: loadShapeMs, shape: !!job?.shape } : null;
   }
 
   function changed() {
@@ -169,6 +184,7 @@ export function createDrape(host) {
     if (busy) { again = true; return; }
     clearTimeout(timer); timer = 0;
     const H = link.holes?.();
+    reachOf(H);
     const target = H?.mask?.length && !hidden() ? holeCells(H.mask) : null;
     const g2 = H ? { mw: H.mw, mh: H.mh, mpx: H.mpx, ox: H.ox, oy: H.oy } : geo;
     const sameGeo = !geo || !g2 || (geo.mw === g2.mw && geo.mh === g2.mh && geo.mpx === g2.mpx && geo.ox === g2.ox && geo.oy === g2.oy);
@@ -199,7 +215,8 @@ export function createDrape(host) {
       pristine ??= { q: base.resource.data.slice(), g: slope ? slope.resource.data.slice() : null };
       const P = patchJob({
         q: pristine.q, g: slope ? pristine.g : null, tw, th, cells, mw: g.mw, mh: g.mh, geo: g, map: host.mapRect(), change,
-        groundQ: Math.round(v.info.ground * 255), sigma: slopeSigma(tw, th), rim: rimOf(tw)
+        groundQ: Math.round(v.info.ground * 255), hiQ: Math.round((v.info.hMax ?? 1) * 255), sigma: slopeSigma(tw, th), rim: rimOf(tw), reach,
+        shapeOf: cells ? shapeOf : null
       });
       if (!(P.write.w > 0 && P.write.h > 0)) { applied = cells; geo = g; return; }
       const r = await host.runJob("patch", P.job);
@@ -214,7 +231,7 @@ export function createDrape(host) {
       v.depthRev = (v.depthRev | 0) + 1;                     // (tokens standing still: the height under them is read again)
       applied = cells; geo = g;
       patches++; patchMs += performance.now() - t0;
-      lastPatch = { ms: performance.now() - t0, texels: r.holes, rect: P.write, at: "live" };
+      lastPatch = { ms: performance.now() - t0, texels: r.holes, rect: P.write, at: "live", shapeMs: P.shapeMs, shape: !!cells && typeof link.shape === "function" && !globalThis.CONFIG?.moinensMapParallax?.noShape };
     } catch (e) {
       console.warn("moinens-map-parallax | flatten", e);
     } finally {
@@ -257,6 +274,16 @@ export function createDrape(host) {
     if (c && applied && geo) apply(applied, c, { mw: geo.mw, mh: geo.mh, mpx: geo.mpx, ox: geo.ox, oy: geo.oy });
   }
 
+  /** An area's drawn outline became known after it was patched (moinen-maps "shaped", scene px rect): patch it again. */
+  function shaped(rect) {
+    if (!live() || !rect || !applied) return;
+    const map = host.mapRect(), tw = v.info.w, th = v.info.h, kx = tw / map.w, ky = th / map.h;
+    const x0 = Math.max(0, Math.floor((rect.x - map.x) * kx)), y0 = Math.max(0, Math.floor((rect.y - map.y) * ky));
+    const x1 = Math.min(tw, Math.ceil((rect.x + rect.w - map.x) * kx)), y1 = Math.min(th, Math.ceil((rect.y + rect.h - map.y) * ky));
+    const r = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    if (r.w > 0 && r.h > 0 && holesIn(r)) repatch(r);
+  }
+
   /** The view went live: holes that changed while the depth was loading. */
   function wentLive() { check(); }
 
@@ -280,7 +307,7 @@ export function createDrape(host) {
 
   /** A patch job is in flight: its result (from the base as it was) lands over its whole rect later (main.mjs writeBase). */
   const inFlight = () => busy;
-  const api = { sync, holesForLoad, loaded, changed, wentLive, detachAll, destroy, status, pristine: pristineOf, holesIn, repatch, inFlight };
+  const api = { sync, holesForLoad, loaded, changed, shaped, wentLive, detachAll, destroy, status, pristine: pristineOf, holesIn, repatch, inFlight };
   current = api;
   return api;
 }

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import {
   isHoleByte, holeCells, holeDiff, holesBoth, cellsToTexels, holeTexels, growRect, patchRegion, patchJob, readRect, writeRect, updateBlocks,
-  screenArea, viewScene, linkUsable, slopeReach, blurRadius, FLAT_TYPES, HOLE, PIT_DEPTH, holeKind, holeByte, pitDistance, rimTexels
+  screenArea, viewScene, linkUsable, slopeReach, blurRadius, FLAT_TYPES, HOLE, PIT_DEPTH, holeKind, holeByte, pitDistance, rimTexels,
+  shapeKind, shapeTexels, patchRects, texelsToScene, isPit, LIP_RISE, SHAPE_BITS
 } from "../scripts/drape-core.mjs";
 import { slopeMap, slopeSigma, decodeSlope } from "../scripts/light.mjs";
 import { blockMax, flatUnder, sceneToScreenRect } from "../scripts/tiles.mjs";
@@ -256,6 +257,87 @@ t("filter area: screen rect of the damage, padded, clipped; off screen = none", 
   for (const [k, e] of [["x", 0], ["y", 0], ["w", 1920], ["h", 1080]]) assert.ok(Math.abs(back[k] - e) < 1e-9, k);
   const vm = viewScene(v, screen, 20);
   assert.ok(Math.abs(vm.w - (vs.w + 40)) < 1e-9);
+});
+
+t("shape bytes (owner 2026-12-02): the mask kind; a plate over a hole stays at the ground; a heaved plate is the lip / a ridge", () => {
+  const P = SHAPE_BITS.PLATE, L = SHAPE_BITS.LIP;
+  assert.equal(shapeKind(byte(3, "blast")), HOLE.BLAST); assert.equal(shapeKind(byte(2, "collapse")), HOLE.FLAT);
+  assert.equal(shapeKind(byte(3, "blast") | P), HOLE.FLAT, "plate over a pit: flat ground");
+  assert.equal(shapeKind(byte(3, "scorch") | P), HOLE.NONE, "plate over no hole: nothing");
+  assert.equal(shapeKind(byte(3, "blast") | P | L), HOLE.LIP); assert.equal(shapeKind(L), HOLE.RIDGE);
+  assert.equal(shapeKind(0), HOLE.NONE);
+  assert.ok(isPit(HOLE.BLAST) && isPit(HOLE.FLOOD) && !isPit(HOLE.LIP) && !isPit(HOLE.RIDGE) && !isPit(HOLE.FLAT));
+  const g = 100, up = g + Math.round(LIP_RISE * 255);
+  assert.equal(holeByte(HOLE.LIP, 200, g), up, "a roof in the hole falls to the lip");
+  assert.equal(holeByte(HOLE.LIP, g, g), up, "ground under the lip rises");
+  assert.equal(holeByte(HOLE.RIDGE, 200, g), 200, "a ridge keeps a higher roof");
+  assert.equal(holeByte(HOLE.RIDGE, g, g), up);
+  assert.equal(holeByte(HOLE.LIP, 20, g), 20, "a painted canal is never raised");
+  assert.equal(holeByte(HOLE.LIP, g, g, 1, g + 2), g + 2, "never above the depth's top");
+  assert.equal(holeByte(HOLE.RIDGE, g, g, 1, g - 5), g, "a top under the ground: the ground");
+});
+
+t("shape: the dent follows the drawn outline (lobes past the cells, inlets kept), plates flat, lip raised; in pieces = in one", () => {
+  const w = TW, h = TH, sigma = slopeSigma(w, h), groundQ = 77, rim = 10, hiQ = 250;
+  const S = new Float32Array(w * h).fill(groundQ / 255);
+  for (let y = 20; y < 130; y++) for (let x = 20; x < 280; x++) S[y * w + x] = 0.45 + 0.2 * Math.sin(x / 17) * Math.cos(y / 13) ** 2;
+  const q = Uint8Array.from(S, (v) => Math.round(v * 255)), g = slopeMap(S, w, h, sigma);
+  const disc = (cells, cx, cy, rr, k) => { for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 < rr * rr) cells[y * MW + x] = k; return cells; };
+  const cells = disc(new Uint8Array(MW * MH), 40, 24, 6, HOLE.BLAST);
+  // the drawn shape at art px (ap 3 = half a cell): a disc 7 cells round (a lobe past the brush), an inlet wedge cut into it on the
+  // right, a ring of plates on the left, a heaved plate across the rim at the top
+  const ap = 3, AW = 200, AH = 100, data = new Uint8Array(AW * AH), CX = 80, CY = 48;   // (cell 40, 24 = art 80, 48)
+  const B3 = byte(3, "blast");
+  for (let y = 0; y < AH; y++) for (let x = 0; x < AW; x++) {
+    const dx = x + 0.5 - CX, dy = y + 0.5 - CY, r = Math.hypot(dx, dy), i = y * AW + x;
+    if (r < 14 && !(dx > 4 && Math.abs(dy) < 3)) data[i] = B3;
+    if (data[i] && dx < -8 && r > 9) data[i] |= SHAPE_BITS.PLATE;
+    if (dy < -10 && dy > -16 && Math.abs(dx) < 3) data[i] |= SHAPE_BITS.LIP | SHAPE_BITS.PLATE;
+  }
+  const shape = { data, x: 0, y: 0, w: AW, h: AH, ap, ox: geo.ox, oy: geo.oy };
+  const reach = 2 * geo.mpx;   // (the outline leaves the cells by a cell; the lip a little more)
+  const change = holeDiff(null, cells, MW);
+  let asked = null;
+  const P = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, groundQ, hiQ, sigma, rim, reach, shapeOf: (r) => { asked = r; return shape; } });
+  const rs = patchRects({ tw: w, th: h, geo, map, change, sigma, rim, slope: true, reach });
+  assert.deepEqual(P.read, rs.read); assert.deepEqual(asked, texelsToScene(P.read, map, w, h), "the shape is asked for over the read rect");
+  const out = patchRegion(P.job), live = q.slice();
+  writeRect(live, w, P.write, out.q);
+  const T = (ax, ay) => Math.floor(((ay + 0.5) * ap) / 2) * w + Math.floor(((ax + 0.5) * ap) / 2);   // art px -> its texel (map = scene origin)
+  assert.ok(live[T(CX - 13, CY)] < q[T(CX - 13, CY)] && live[T(CX, CY + 13)] < groundQ, "a lobe past the brush cells is dented");
+  assert.equal(live[T(CX + 9, CY)], q[T(CX + 9, CY)], "an inlet of the outline inside the brush cells is not");
+  assert.equal(live[T(CX - 11, CY)], groundQ, "a plate that stays: at the ground, not sunk");
+  assert.equal(live[T(CX, CY - 12)], groundQ + Math.round(LIP_RISE * 255), "the heaved lip over the hole: raised");
+  assert.equal(live[T(CX, CY - 15)], q[T(CX, CY - 15)], "the lip on a roof outside the hole: the roof");
+  assert.equal(live[T(CX - 2, CY + 6)], Math.max(0, groundQ - Math.round(PIT_DEPTH[HOLE.BLAST] * 255)), "the floor: full depth");
+  // the bowl's slope runs to the drawn rim (here the inlet), not to the brush cells: shallower next to the inlet
+  assert.ok(live[T(CX + 2, CY + 2)] > live[T(CX - 2, CY + 6)] && live[T(CX + 2, CY + 2)] < groundQ);
+  // without a shape: the cells, as before (the same as no shapeOf)
+  const P0 = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, groundQ, sigma, rim, reach, shapeOf: () => null });
+  const P1 = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, groundQ, sigma, rim, reach });
+  assert.deepEqual(P0.job.flags, P1.job.flags);
+  assert.deepEqual(P1.job.flags, holeTexels(cells, MW, MH, geo, map, w, h, P1.read));
+  // a raster that covers only part of the rect: the rest takes the cells
+  const half = { ...shape, w: 80, data: new Uint8Array(80 * AH) };
+  for (let y = 0; y < AH; y++) half.data.set(data.subarray(y * AW, y * AW + 80), y * 80);
+  const fh = shapeTexels(half, map, w, h, P1.read, P1.job.flags), ff = shapeTexels(shape, map, w, h, P1.read, P1.job.flags);
+  let left = 0, right = 0;
+  for (let y = 0; y < P1.read.h; y++) for (let x = 0; x < P1.read.w; x++) {
+    const i = y * P1.read.w + x, ax = Math.floor(((P1.read.x + x + 0.5) * 2) / ap);
+    if (ax < 80) { assert.equal(fh[i], ff[i]); left++; } else { assert.equal(fh[i], P1.job.flags[i]); right++; }
+  }
+  assert.ok(left > 100 && right > 100);
+  // in pieces (the crater, then a second change next to it) = one patch of the whole map, with the same shape
+  const cells2 = disc(Uint8Array.from(cells), 60, 24, 3, HOLE.FLAT);
+  const pieces = q.slice();
+  let prev = null;
+  for (const c of [cells, cells2]) {
+    const Pc = patchJob({ q, g, tw: w, th: h, cells: c, mw: MW, mh: MH, geo, map, change: holeDiff(prev, c, MW), groundQ, hiQ, sigma, rim, reach, shape });
+    writeRect(pieces, w, Pc.write, patchRegion(Pc.job).q);
+    prev = c;
+  }
+  const Pf = patchJob({ q, g, tw: w, th: h, cells: cells2, mw: MW, mh: MH, geo, map, change: { x0: 0, y0: 0, x1: MW - 1, y1: MH - 1 }, groundQ, hiQ, sigma, rim, reach, shape });
+  assert.deepEqual(pieces, patchRegion(Pf.job).q);
 });
 
 t("link: only version 1 with its readers", () => {
