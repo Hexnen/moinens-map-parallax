@@ -136,14 +136,19 @@ await t("a field stamped into the tower: target exactly (weight 255) where cover
   near(P.B16[100] / H16, 0.2, 2 / H16);
 });
 
-await t("the painters' lock: free, mine, someone else's, stale or logged out = free", () => {
-  const now = 1e7;
-  assert.deepEqual(lockState(null, "me", now), { state: "free", user: "" });
-  assert.equal(lockState({ user: "me", at: 0 }, "me", now).state, "mine");
-  assert.deepEqual(lockState({ user: "you", at: now - 1000 }, "me", now), { state: "other", user: "you" });
-  assert.equal(lockState({ user: "you", at: now - LOCK_STALE_MS - 1 }, "me", now).state, "free");
-  assert.equal(lockState({ user: "you", at: now }, "me", now, () => false).state, "free");
-  assert.equal(lockState({ user: "", at: now }, "me", now).state, "free");
+await t("the painters' lock (MPX-3 lease view): free, mine (this page), another page's, lapsed = free, old {user, at} = free", () => {
+  const rec = (page, user = "u1") => ({ page, user, until: 1e7, gen: 1, born: 5 });
+  assert.deepEqual(lockState(null, "p1"), { state: "free", user: "" });
+  assert.deepEqual(lockState({ rec: null, live: false }, "p1"), { state: "free", user: "" });
+  assert.deepEqual(lockState({ rec: rec("p1"), live: true }, "p1"), { state: "mine", user: "u1" });
+  assert.deepEqual(lockState({ rec: rec("p2", "u2"), live: true }, "p1"), { state: "other", user: "u2" });
+  // a second tab of the same GM is another painter (P1: per page, not per user)
+  assert.deepEqual(lockState({ rec: rec("p2", "u1"), live: true }, "p1"), { state: "other", user: "u1" });
+  assert.equal(lockState({ rec: rec("p2", "u2"), live: false }, "p1").state, "free");
+  // the record of the old soft lock ({user, at}) is never live
+  assert.equal(lockState({ rec: { user: "u2", at: 1 }, live: false }, "p1").state, "free");
+  assert.equal(lockState({ rec: { user: "u2", at: 1 }, live: true }, "p1").state, "free");
+  assert.ok(LOCK_STALE_MS > 2 * 30000);
 });
 
 await t("versions, generated again, offsets", () => {

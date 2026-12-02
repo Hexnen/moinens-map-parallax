@@ -17,15 +17,16 @@
 // runs until a GM opens the layer or picks a preview in the tab. Layer closed = no listener, no per-frame work.
 //
 // Phase 3 (design §13): the shape tools (rect, polygon, ramp, stamp; drafted in the session, outlined on the ring), the multi-GM
-// soft lock (flags.<module>.editLock = {user, at}: taken by the first edit, written again every 30 s, let go when the layer
-// closes; another GM sees who paints and may take over), the versions dialog, "clear all", the "depth generated again" warning,
+// lock (flags.<module>.editLock: a moinen-sync S7 lease of one page, MPX-3: taken by the first edit, renewed every 30 s, let go
+// when the layer closes; another GM, or another tab, sees who paints and may take over), the versions dialog, "clear all", the "depth generated again" warning,
 // the bake / undo bake, the uploaded stamps (image paths: one flag key per stamp on the adding GM's User, merged with
 // the old world list) and "hide the destruction while painting" (this client only: main.mjs / drape.mjs).
 import { cleanView, toggleView, withMode, keyClashes, DEPTH_LAYER_Z } from "./depth-view-core.mjs";
 import { cleanBrush, sizeStep, strengthStep, BRUSHES, SHAPES } from "./depth-edit-core.mjs";
-import { lockState, LOCK_REFRESH_MS, versionList, genChanged, mergeStamps, stampUpdate, stampDir, bakedOf } from "./depth-shape-core.mjs";
+import { lockState, LOCK_REFRESH_MS, LOCK_STALE_MS, versionList, genChanged, mergeStamps, stampUpdate, stampDir, bakedOf } from "./depth-shape-core.mjs";
 import { esc, textOf } from "./util.mjs";
 import { settingGet } from "./sync/settings.mjs";
+import { flagPatch, leaseOf, pageId } from "./sync/lib.mjs";
 
 export const LAYER = "mmpxDepth";
 const KEY = "depthPreview";
@@ -315,33 +316,32 @@ export function registerDepthLayer(MODULE_ID, host) {
 
   // ---------------------------------------------------------------- phase 3: the painters' lock (design §3.5)
 
-  let lockTimer = 0, lockAt = 0, hadLock = false;
+  // MPX-3 (2026-12-02): a moinen-sync S7 lease per scene (sync/lib.mjs leaseOf): owned by this PAGE, server time, dead with its
+  // user or page; claimed with the first edit, renewed every LOCK_REFRESH_MS while the layer is open, released when it closes.
+  let lockTimer = 0, hadLock = false, claiming = null;
   const sceneFlag = () => canvas?.scene?.flags?.[MODULE_ID] ?? {};
+  const lockLease = (sc = canvas?.scene) => (sc && isGM() ? leaseOf(sc, "editLock", { ttl: LOCK_STALE_MS }) : null);
   /** Who may paint this scene now ({state: free / mine / other, user, name}). */
   function lockInfo() {
-    const l = lockState(sceneFlag().editLock, game.user?.id, Date.now(), (id) => !!game.users?.get(id)?.active);
+    const l = lockState(lockLease()?.current() ?? null, pageId());
     return { ...l, name: l.user ? game.users?.get(l.user)?.name ?? "?" : "" };
-  }
-  function writeLock(on) {
-    const sc = canvas?.scene;
-    if (!sc || !isGM()) return Promise.resolve();
-    lockAt = on ? Date.now() : 0;
-    const p = on ? sc.update({ [`flags.${MODULE_ID}.editLock`]: { user: game.user.id, at: lockAt } })
-      : sc.update({ flags: { [MODULE_ID]: { editLock: _del } } });
-    return p.catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
   }
   /** Take the lock with the first edit (and keep it fresh every LOCK_REFRESH_MS while the layer is open). */
   function claim() {
     hadLock = true;
-    if (lockInfo().state !== "mine" || Date.now() - lockAt > LOCK_REFRESH_MS) writeLock(true);
+    const lease = lockLease();
+    if (lease && !claiming && lockInfo().state !== "mine") {
+      claiming = lease.claim().catch((e) => { console.warn(`${MODULE_ID} | depth lock`, e); return false; }).finally(() => { claiming = null; bar?.refresh(); });
+    }
     if (!lockTimer) lockTimer = setInterval(() => {
       if (!onLayer || lockInfo().state !== "mine") { clearInterval(lockTimer); lockTimer = 0; return; }
-      writeLock(true);
+      lockLease()?.renew().catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
     }, LOCK_REFRESH_MS);
   }
   function release() {
     clearInterval(lockTimer); lockTimer = 0;
-    if (hadLock && lockInfo().state === "mine") writeLock(false);
+    const lease = lockLease();
+    if (hadLock && lease) Promise.resolve(claiming).then(() => lease.release()).catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
     hadLock = false;
   }
   /** Before an edit: free or mine = take it; another GM's = a warning, nothing painted. */
@@ -360,10 +360,17 @@ export function registerDepthLayer(MODULE_ID, host) {
     const l = lockInfo();
     if (l.state !== "other") return false;
     if (confirm && !(await ask("TakeTitle", "TakeText", { name: l.name }))) return false;
-    await writeLock(true);
+    // the other page's lease is ended (until = 0: lapsed, its gen kept so this page's claim gets a higher one; its client saves
+    // and stops once this page's claim lands: lockChanged there), then this page claims it like a free one
+    const sc = canvas?.scene, lease = lockLease(sc);
+    if (!sc || !lease) return false;
+    try { await flagPatch(sc, { "editLock.until": 0 }); } catch (e) { console.warn(`${MODULE_ID} | depth lock`, e); return false; }
+    await claiming;
+    hadLock = true;
+    const won = await lease.claim().catch(() => false);
     claim();
     bar?.refresh();
-    return true;
+    return won;
   }
   /** main.mjs: the scene's lock changed. Someone else took it from this GM: save, stop the stroke, say so. */
   function lockChanged() {
@@ -454,7 +461,7 @@ export function registerDepthLayer(MODULE_ID, host) {
     if (!v?.mapKey || !sc) return false;
     if (kind === "keep") {
       if (!mayPaint()) return false;
-      await sc.update({ [`flags.${MODULE_ID}.edits.${v.mapKey}.gen`]: { path: v.depth?.path ?? "", rev: v.depth?.rev ?? null } });
+      await flagPatch(sc, { [`edits.${v.mapKey}.gen`]: { path: v.depth?.path ?? "", rev: v.depth?.rev ?? null } });
       return true;
     }
     const s = await readySession();
@@ -474,9 +481,8 @@ export function registerDepthLayer(MODULE_ID, host) {
     if (!bk || !sc || !mayPaint()) return false;
     if (confirm && !(await ask("UnbakeTitle", "UnbakeText"))) return false;
     await session()?.save("unbake");
-    const f = { auto: { [v.mapKey]: { baked: bk.prev.baked ?? _del } }, edits: { [v.mapKey]: bk.prev.edits ?? _del } };
-    if (!bk.prev.edits && !sceneFlag().edits?.[v.mapKey]) delete f.edits;
-    await sc.update({ flags: { [MODULE_ID]: f } });
+    // one update: auto.<map>.baked with its edits entry (an absent value deletes the key; a key not stored writes nothing)
+    await flagPatch(sc, { [`auto.${v.mapKey}.baked`]: bk.prev.baked ?? undefined, [`edits.${v.mapKey}`]: bk.prev.edits ?? undefined });
     return true;
   }
 

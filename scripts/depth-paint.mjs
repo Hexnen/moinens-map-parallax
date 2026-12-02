@@ -27,6 +27,7 @@ import { screenToUv, applyMat } from "./tiles.mjs";
 import { slopeSigma } from "./light.mjs";
 import { slopeReach } from "./drape-core.mjs";
 import { stripResource, depthBaseTexture, uploadStep, uploadRect } from "./filter.mjs";
+import { flagPatch } from "./sync/lib.mjs";
 
 /** Stamp pictures read once per page (id -> Promise<{w, h, lum, alpha}>). */
 const stamps = new Map();
@@ -309,10 +310,10 @@ export function createSession(host, v, ctl) {
         path, ground, w, h, at, by: game.user.id, tag,
         prev: { edits: prevEdits ? foundry.utils.deepClone(prevEdits) : null, baked: prevBaked ? { ...foundry.utils.deepClone(prevBaked), prev: null } : null }
       };
-      const f = { auto: { [key]: { map: String(v.src ?? "").split(/[?#]/)[0], baked } } };
-      if (prevEdits) f.edits = { [key]: _del };
+      const f = { [`auto.${key}.map`]: String(v.src ?? "").split(/[?#]/)[0], [`auto.${key}.baked`]: baked };
+      if (prevEdits) f[`edits.${key}`] = undefined;   // (deleted, in the same update)
       lastSave = { why: "bake", bytes: png.byteLength, ms: performance.now() - ts, path, rev: at };
-      await scene.update({ flags: { [MODULE_ID]: f } });
+      await flagPatch(scene, f);
       return true;
     } catch (e) {
       console.warn(`${MODULE_ID} | depth bake`, e);
@@ -545,7 +546,7 @@ export function createSession(host, v, ctl) {
         if (prev) {
           const rev = Date.now(), entry = nextEntry(prev, { path: "", rev, slot: emptySlot(prev), w, h, gen, by: game.user.id, at: rev });
           v.editsRev = rev;
-          await scene.update({ [`flags.${MODULE_ID}.edits.${key}`]: entry });
+          await flagPatch(scene, { [`edits.${key}`]: entry });
           lastSave = { why, bytes: 0, tiles: 0, ms: performance.now() - ts, path: "", rev };
         } else v.editsRev = 0;
         await host.runJob("encodeEdits", { w, h, tiles: [], key: v.cacheKey }).catch(() => null);   // (the worker's kept layer)
@@ -555,7 +556,7 @@ export function createSession(host, v, ctl) {
         await upload(path, png);
         const entry = nextEntry(prev, { path, rev, slot, w, h, gen, by: game.user.id, at: rev });
         v.editsRev = rev;   // (our own update below is not another client's save)
-        await scene.update({ [`flags.${MODULE_ID}.edits.${key}`]: entry });
+        await flagPatch(scene, { [`edits.${key}`]: entry });
         lastSave = { why, bytes: png.byteLength, tiles: list.length, ms: performance.now() - ts, path, rev };
       }
       savedSeq = Math.max(savedSeq, seq);

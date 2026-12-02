@@ -11,6 +11,7 @@ import { cleanFlag, autoEntryOf, sceneMapSrc, STRENGTH_RANGE, CAP_RANGE } from "
 import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
 import { VIEW_MODES } from "./depth-view-core.mjs";
 import { esc, escTextOf } from "./util.mjs";
+import { flagPatch } from "./sync/lib.mjs";
 
 
 /** The id of our tab and part in the scene configuration (namespaced: other modules add tabs too). */
@@ -201,7 +202,7 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
         const btn = ev.currentTarget;
         btn.disabled = true;
         // every map's alignment and auto-found depth (per map) and the older scene-wide alignment, in one update
-        try { await scene.update({ flags: { [MODULE_ID]: { align: _del, auto: _del } } }); }
+        try { await flagPatch(scene, { align: undefined, auto: undefined }); }
         catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | realign`, e); return; }
         wrap.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));

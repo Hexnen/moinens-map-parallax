@@ -27,6 +27,8 @@ import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 import { bakedOf } from "./depth-shape-core.mjs";
 import { settingGet } from "./sync/settings.mjs";
+import { workerClient } from "./vendor/aigen-img/worker-client.mjs";
+import { initSync, flagPatch, isSceneWriter, sceneWriterNow, onSceneWriter } from "./sync/lib.mjs";
 import { createEditsLive } from "./edits-live.mjs";
 import { createTilesLive } from "./tiles-live.mjs";
 import { createTokensLive } from "./tokens-live.mjs";
@@ -50,8 +52,7 @@ let view = null;            // the live state of the current scene (see start())
 let damageHidden = false;   // a GM painting hides the destruction on this client (Depth layer toggle; depth-paint.md §13)
 let paintFull = false;      // a GM painted on this page: depth at the canonical size whatever the quality (depth-paint.md §3.2)
 let depth = null;           // the Depth layer's controller (depth-layer.mjs): the GM's depth preview
-let worker = null, workerBroken = false, workerSeq = 0;
-const workerJobs = new Map();
+let workerBroken = false;
 const stats = { loads: 0, aligns: 0, attached: 0, detached: 0, lastError: "" };
 let rmq = null;
 // the pointer in client px (window listener, only while a scene's light is live) and the board's position on the page
@@ -173,18 +174,50 @@ function urlOf(path, rev = null) {
 }
 function decodeURIComponentSafe(s) { try { return decodeURIComponent(s); } catch { return s; } }
 
-/** GM: store auto values of one map (leaf paths, so the depth and the alignment never overwrite each other). */
-function writeAuto(scene, src, values) {
+/**
+ * GM: store auto values of one map (leaf paths, so the depth and the alignment never overwrite each other). MPX-6 (S2): only the
+ * scene writer stores them (sync/lib.mjs: the active GM on this scene, else the lowest-id GM on it; its acting page). Another GM
+ * keeps what it found / measured for its own view and stores it only if it becomes the writer while nothing is stored yet.
+ */
+const pendingAuto = new Map();   // scene id -> {relPath: value} this page found but did not store (not the writer)
+async function writeAuto(scene, src, values) {
   // a preview never writes: what it found / measured is used now and found again once the values are saved
-  if (preview && preview.id === scene?.id) return Promise.resolve();
-  const base = `flags.${MODULE_ID}.auto.${mapKey(src)}`;
-  const upd = { [`${base}.map`]: String(src ?? "").split(/[?#]/)[0] };
-  for (const [k, v] of Object.entries(values)) upd[`${base}.${k}`] = v;
-  return scene.update(upd).catch((e) => console.warn(`${MODULE_ID} | store`, e));
+  if (preview && preview.id === scene?.id) return;
+  const base = `auto.${mapKey(src)}`;
+  const entries = { [`${base}.map`]: String(src ?? "").split(/[?#]/)[0] };
+  for (const [k, v] of Object.entries(values)) entries[`${base}.${k}`] = v;
+  if (!(await isSceneWriter())) {
+    const p = pendingAuto.get(scene.id) ?? {};
+    pendingAuto.clear();   // (one scene at a time: the one this page shows)
+    pendingAuto.set(scene.id, Object.assign(p, entries));
+    return;
+  }
+  return flagPatch(scene, entries).catch((e) => console.warn(`${MODULE_ID} | store`, e));
+}
+/** This page became the scene writer: store what it found / measured here and nobody stored meanwhile; start the shared jobs. */
+async function writerCatchUp() {
+  const scene = canvas?.scene;
+  if (!scene || !game.user?.isGM) return;
+  const p = pendingAuto.get(scene.id);
+  pendingAuto.delete(scene.id);
+  if (p) {
+    const raw = scene._source?.flags?.[MODULE_ID]?.auto ?? {};
+    const get = (rel) => rel.split(".").slice(1).reduce((o, k) => (o == null ? undefined : o[k]), raw);
+    // per map: its values only when that map has none of them stored (another writer's values are never overwritten)
+    const out = {};
+    for (const [rel, val] of Object.entries(p)) {
+      if (rel.endsWith(".map")) continue;
+      if (get(rel) == null) { out[rel] = val; const m = rel.replace(/\.[^.]+$/, ".map"); out[m] = p[m]; }
+    }
+    if (Object.keys(out).length) await flagPatch(scene, out).catch((e) => console.warn(`${MODULE_ID} | store`, e));
+  }
+  // a GM off only for personal reasons does the shared jobs (find, align, store) only as the writer: start them now
+  const v = view;
+  if (v && v.scene === scene && !v.d?.on && !v.chores && decision(scene, { shared: true }).on) start(false);
 }
 
-/** One update that forgets every stored alignment and auto-found depth (the per-map values and the older scene-wide one). */
-const forgetAuto = () => ({ flags: { [MODULE_ID]: { align: _del, auto: _del } } });
+/** Forget every stored alignment and auto-found depth (the per-map values and the older scene-wide one), in one update. */
+const forgetAuto = (scene) => flagPatch(scene, { align: undefined, auto: undefined });
 
 /**
  * Which depth map: the scene's own path, else the one a GM found for this map before (flags.auto, per map), else ai-gen's
@@ -223,39 +256,26 @@ async function findDepth(scene, flag, src) {
 
 // ------------------------------------------------------------------ worker
 
-function getWorker() {
-  if (worker || workerBroken || typeof Worker !== "function") return worker;
-  try {
-    worker = new Worker(new URL("./depth-worker.mjs", import.meta.url), { type: "module" });
-    worker.onmessage = (ev) => {
-      const j = workerJobs.get(ev.data?.id);
-      if (!j) return;
-      workerJobs.delete(ev.data.id);
-      if (ev.data.ok) j.resolve(ev.data.r);
-      else j.reject(Object.assign(new Error(ev.data.error), { status: ev.data.status, noCanvas: ev.data.noCanvas }));
-    };
-    worker.onerror = (ev) => {
-      console.warn(`${MODULE_ID} | depth worker failed, preparing on the page`, ev?.message ?? ev);
-      workerBroken = true;
-      try { worker.terminate(); } catch { /* gone */ }
-      worker = null;
-      for (const j of workerJobs.values()) j.reject(Object.assign(new Error("worker"), { noCanvas: true }));
-      workerJobs.clear();
-    };
-  } catch { workerBroken = true; worker = null; }
-  return worker;
-}
+// MPX-2 (2026-12-02): ai-gen's shared worker client (scripts/vendor/aigen-img/worker-client.mjs, dev/sync-aigen-img.mjs), same
+// behaviour as the local copy it replaced: a crash or a constructor error breaks it for good (sticky), jobs then run on the page
+const depthWorker = workerClient(new URL("./depth-worker.mjs", import.meta.url), {
+  guard: true, sticky: true,
+  answer: (d) => (d.ok ? { ok: true, value: d.r } : { ok: false, error: Object.assign(new Error(d.error), { status: d.status, noCanvas: d.noCanvas }) }),
+  onCrash: (ev) => {
+    console.warn(`${MODULE_ID} | depth worker failed, preparing on the page`, ev?.message ?? ev);
+    workerBroken = true;
+    return Object.assign(new Error("worker"), { noCanvas: true });
+  },
+  onCreateError: () => { workerBroken = true; }
+});
+const getWorker = () => (workerBroken ? null : depthWorker.worker());
 
 /** Run a depth job in the worker; on the page (after an idle callback) when there is no worker or no OffscreenCanvas there. */
 async function runJob(kind, jobData) {
   const w = getWorker();
   if (w) {
     try {
-      return await new Promise((resolve, reject) => {
-        const id = ++workerSeq;
-        workerJobs.set(id, { resolve, reject });
-        w.postMessage({ id, kind, job: jobData });
-      });
+      return await depthWorker.call({ kind, job: jobData });
     } catch (e) {
       if (!e?.noCanvas) throw e;
       if (e.noCanvas) workerBroken = true;
@@ -410,8 +430,9 @@ function start(cold) {
   };
   if (!d.on) {
     // a GM who is off only for personal reasons ("off for me", reduced motion) still does the shared jobs (find and store
-    // the depth, the auto-alignment) without drawing anything: players would otherwise stay unaligned (bughunt r4)
-    if (game.user?.isGM && decision(scene, { shared: true }).on) {
+    // the depth, the auto-alignment) without drawing anything: players would otherwise stay unaligned (bughunt r4). MPX-6: only
+    // the scene writer (writerCatchUp starts them when this page becomes it)
+    if (game.user?.isGM && sceneWriterNow() && decision(scene, { shared: true }).on) {
       v.chores = true; v.phase = "wait";
       v.tick = () => tick(v);
       canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
@@ -677,6 +698,8 @@ const surface = createSurface({ view: () => view, frameState, mapRect, grid: () 
 
 Hooks.once("init", () => {
   registerSettings();
+  // moinen-sync (vendored, sync/lib.mjs): the scene writer role (MPX-6) and the painters' lease (MPX-3)
+  try { initSync(MODULE_ID); onSceneWriter(writerCatchUp); } catch (e) { console.warn(`${MODULE_ID} | moinen-sync`, e); }
   // the Depth layer and its preview (dev/depth-paint.md, phase 1): what it needs of the live view
   try {
     depth = registerDepthLayer(MODULE_ID, {
@@ -780,7 +803,7 @@ Hooks.once("init", () => {
     /** GM: forget the stored alignment of the current scene and align again. */
     async realign(scene = canvas?.scene) {
       if (!game.user?.isGM || !scene) return false;
-      await scene.update(forgetAuto());
+      await forgetAuto(scene);
       return true;
     },
     /** Checks only: the filter off / on without unloading (A/B of the GPU cost). */

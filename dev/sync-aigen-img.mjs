@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VENDOR = path.join(ROOT, "scripts/vendor/aigen-img");
 const SOURCE = path.resolve(ROOT, "..", "moinens-ai-gen/scripts/img");
 const MANIFEST = path.join(VENDOR, "MANIFEST.json");
-const FILES = ["png.mjs"];
+const FILES = ["png.mjs", "worker-client.mjs"];
 
 const hash = (file) => createHash("sha256").update(fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n")).digest("hex");
 const hasSource = fs.existsSync(SOURCE);

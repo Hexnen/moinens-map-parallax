@@ -341,20 +341,21 @@ export const stampLabel = (id) => (String(id).startsWith(BUILTIN) ? String(id).s
 
 // ------------------------------------------------------------------ multi-GM lock (design §3.5)
 
-/** The holder writes `at` again this often; a lock older than LOCK_STALE_MS (or of a user not logged in) is free. */
+// Cleanup MPX-3 (2026-12-02): the lock is a moinen-sync S7 lease (sync/lib.mjs leaseOf) at flags.<module>.editLock =
+// {page, user, until, gen, born}: owned by a PAGE (a second tab of the same GM is another painter), timed by the server's clock
+// (never this computer's Date.now()), dead with its user or its page. An older {user, at} record is never live (free).
+/** The holder renews the lease this often; the lease lasts LOCK_STALE_MS (its ttl) unless renewed. */
 export const LOCK_REFRESH_MS = 30000;
 export const LOCK_STALE_MS = 90000;
 /**
- * Who may paint this scene: {state: "free" | "mine" | "other", user}. `lock` = the flag ({user, at}, any shape), `me` = this
- * user's id, `isActive(id)` = that user is logged in now.
+ * Who may paint this scene: {state: "free" | "mine" | "other", user}. `cur` = the lease as this client sees it ({rec, live},
+ * lease.current()), `page` = this page's id.
  */
-export function lockState(lock, me, now, isActive = () => true) {
-  const l = lock && typeof lock === "object" && typeof lock.user === "string" && lock.user ? lock : null;
-  if (!l) return { state: "free", user: "" };
-  if (l.user === me) return { state: "mine", user: me };
-  const at = Number(l.at) || 0;
-  if (now - at > LOCK_STALE_MS || !isActive(l.user)) return { state: "free", user: l.user };
-  return { state: "other", user: l.user };
+export function lockState(cur, page) {
+  const rec = cur?.rec && typeof cur.rec === "object" && typeof cur.rec.page === "string" && cur.rec.page ? cur.rec : null;
+  const user = typeof rec?.user === "string" ? rec.user : "";
+  if (!rec || !cur.live) return { state: "free", user };
+  return { state: rec.page === page ? "mine" : "other", user };
 }
 
 // ------------------------------------------------------------------ versions, regeneration, bake
