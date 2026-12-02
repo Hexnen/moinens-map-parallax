@@ -1,6 +1,7 @@
 // node dev/test-core.mjs — the pure math of the map parallax (scripts/core.mjs): lean, cap, shift, ground, steps, the march,
 // depth size, alignment transform, switches.
 import assert from "node:assert/strict";
+import "./aigen-libs.mjs";
 import {
   leanAt, sourceAt, shiftOf, kFor, capPx, stepsFor, marchHeight, groundMode, snapFloor, quantize, depthSize, cleanAlign,
   drawTransform, mapToDepth, cornerError, fadeAt, cleanFlag, decide, depthCandidates, cleanNumber, K_PER_STRENGTH, MAX_STEPS, MIN_STEPS,

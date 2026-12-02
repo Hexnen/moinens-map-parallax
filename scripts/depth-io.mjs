@@ -7,7 +7,8 @@
 // slot, `cache`): a GM's paint session starts from them ("paintPrep"), a save encodes the layer here ("encodeEdits"), and a
 // new save seen by another client is patched in place ("reedit": only the changed tiles, no reload, no fade).
 // Phase 3: a saved version read back for "restore" ("readEdits"), the bake (B as a 16-bit PNG, "encodePng16"; a baked depth is
-// read in its 16 bits, png16.mjs) and the "clean-up" preview (what the clean-up changed, "cleanDiff").
+// read in its 16 bits) and the "clean-up" preview (what the clean-up changed, "cleanDiff"). The PNG code (decoder, writer, the
+// 12-bit rounding of D270 = ai-gen D230) is ai-gen's, through api.imgLib (aigen.mjs; the worker gets it from depth-worker.mjs).
 import { drawTransform } from "./core.mjs";
 import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
@@ -17,7 +18,7 @@ import { holeDiff, patchJob, patchRegion, writeRect, slopeReach } from "./drape-
 import {
   EditLayer, to16, LUT, H16, applyEdits, composeRect, decodeRGBA, encodeRGBA, changedTiles, toGrid, growRect, mergeRects, histOf, rangeOf
 } from "./depth-edit-core.mjs";
-import { encodePng16, decodePng16, resample16 } from "./png16.mjs";
+import { lib } from "./aigen.mjs";
 
 const makeCanvas = (w, h) => (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h)
   : Object.assign(document.createElement("canvas"), { width: w, height: h }));
@@ -54,6 +55,43 @@ export async function loadDepth(job) {
   // tiles: the coarse max grid for the flat-floor test (tiles.mjs flatUnder; 1/64 of the depth, one pass)
   r.blocks = blockMax(r.q, job.w, job.h);
   return { ...r, w: job.w, h: job.h, srcW, srcH, ms: performance.now() - t0 };
+}
+
+/**
+ * PNG bytes -> {w, h, v: Uint16Array} for a greyscale image of 16 bits (ai-gen's decoder, api.imgLib); null for any other kind
+ * or a broken file (the caller falls back to the canvas).
+ */
+export async function decodePng16(buf) {
+  const img = lib("img"), b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const i = img.pngInfo(b);
+  if (!i || i.bitDepth !== 16 || i.colorType !== 0) return null;
+  try {
+    const p = await img.decodePng(b, img.inflateZlib, { maxPixels: Infinity, maxRawBytes: Infinity });
+    return { w: p.w, h: p.h, v: p.data };
+  } catch { return null; }
+}
+
+/**
+ * Uint16Array heights (w x h) -> the baked depth's PNG bytes (`v` is not changed): ai-gen's 16-bit greyscale writer with its
+ * D230 defaults (D270 here: 12 bits in the 16-bit container, filter "Up"; the reader and d = v / 65535 are unchanged, so bakes
+ * from before D270 load as before). `opts` = {bits, filter} (bits 16 + filter "Sub" = the bytes before D270).
+ */
+export const encodePng16 = (v, w, h, opts) => lib("img").encodeDepthPng16Samples(v, w, h, undefined, opts);
+
+/** 16-bit heights (sw x sh) -> Float32 0..1 at w x h (area average when smaller, nearest when larger; equal size: exact). */
+export function resample16(v, sw, sh, w, h) {
+  const out = new Float32Array(w * h);
+  if (sw === w && sh === h) { for (let i = 0; i < out.length; i++) out[i] = v[i] / 65535; return out; }
+  for (let y = 0; y < h; y++) {
+    const ya = Math.floor((y * sh) / h), yb = Math.max(ya + 1, Math.floor(((y + 1) * sh) / h));
+    for (let x = 0; x < w; x++) {
+      const xa = Math.floor((x * sw) / w), xb = Math.max(xa + 1, Math.floor(((x + 1) * sw) / w));
+      let s = 0, n = 0;
+      for (let yy = ya; yy < Math.min(sh, yb); yy++) for (let xx = xa; xx < Math.min(sw, xb); xx++) { s += v[yy * sw + xx]; n++; }
+      out[y * w + x] = n ? s / n / 65535 : 0;
+    }
+  }
+  return out;
 }
 
 /**

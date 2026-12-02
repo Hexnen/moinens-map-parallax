@@ -2,6 +2,7 @@
 // the shader's JS twin on a sharp step and a gentle slope, the picture test (wall unless the picture shows no edge and the wall
 // would be a block), and the shader carrying it in every program variant.
 import assert from "node:assert/strict";
+import "./aigen-libs.mjs";
 import { readFileSync } from "node:fs";
 import {
   edgeStep, pictureAgrees, edgeModeFor, EDGES_DEFAULT, EDGES_KEY, OLD_EDGE_KEYS, EDGE_OFF, EDGE_AUTO, EDGE_GROUND, WALL_TOP, WALL_FOOT,

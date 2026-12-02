@@ -2,9 +2,8 @@
 // split out of main.mjs (its "tiles" section; the prerender hook, mapRect and the moinen-maps link stay there).
 import { MODULE_ID } from "./main.mjs";
 import { capPx } from "./core.mjs";
-import { program, tileFilterClass } from "./filter.mjs";
+import { program, tileFilterClass, warmProgram } from "./filter.mjs";
 import { tileOptedOut, tileSceneRect, tileWanted, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
-import { warmProgram } from "./gl-warm.mjs";
 
 /** deps = { current(v): is `v` the live view, live(v): is `v` still the view of the current start, frameState() }. */
 export function createTilesLive({ current, live, frameState }) {

@@ -10,31 +10,31 @@
 // link and adding one ticker listener. After the first frame: the depth is fetched, decoded, aligned and cleaned in a worker;
 // uploaded to the GPU in strips in frames with room; the filter goes on once the program is linked and the texture is complete,
 // and fades in over FADE_MS. Until then the map is simply flat.
+//
+// Moinen's AI Gen is required (2026-12-02): its ray search, PNG code and worker client come through its public libraries
+// (aigen.mjs). They load once, on the first view; until then (and when ai-gen cannot serve them) nothing runs.
 import {
   decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
   mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
-import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, registerEdgeSettings } from "./filter.mjs";
+import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, uploadRect, registerEdgeSettings, warmProgram } from "./filter.mjs";
 import { screenToUv } from "./tiles.mjs";
 import { lightUniforms, follow, cleanLight } from "./light.mjs";
 import { leanUnit } from "./tokens.mjs";
 import { registerTokenConfig } from "./token-config.mjs";
-import { warmProgram } from "./gl-warm.mjs";
 import { createSurface } from "./surface.mjs";
-import { uploadRect } from "./filter.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
 import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 import { bakedOf } from "./depth-shape-core.mjs";
 import { settingGet } from "./sync/settings.mjs";
-import { workerClient } from "./vendor/aigen-img/worker-client.mjs";
+import { AIGEN_ID, aigen, loadAigen, lib } from "./aigen.mjs";
 import { initSync, flagPatch, isSceneWriter, sceneWriterNow, onSceneWriter } from "./sync/lib.mjs";
 import { createEditsLive } from "./edits-live.mjs";
 import { createTilesLive } from "./tiles-live.mjs";
 import { createTokensLive } from "./tokens-live.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
-const AIGEN_ID = "moinens-ai-gen";
 const UPLOAD_BYTES = 1 << 20;          // per frame with room
 const ROOM_MS = 20;                    // a frame "has room" when the previous one took less than this
 const MAX_WAIT_FRAMES = 30;            // ... but never wait longer than this many frames for room
@@ -53,6 +53,7 @@ let damageHidden = false;   // a GM painting hides the destruction on this clien
 let paintFull = false;      // a GM painted on this page: depth at the canonical size whatever the quality (depth-paint.md §3.2)
 let depth = null;           // the Depth layer's controller (depth-layer.mjs): the GM's depth preview
 let workerBroken = false;
+let aigenWarned = false;
 const stats = { loads: 0, aligns: 0, attached: 0, detached: 0, lastError: "" };
 let rmq = null;
 // the pointer in client px (window listener, only while a scene's light is live) and the board's position on the page
@@ -221,7 +222,7 @@ const forgetAuto = (scene) => flagPatch(scene, { align: undefined, auto: undefin
 
 /**
  * Which depth map: the scene's own path, else the one a GM found for this map before (flags.auto, per map), else ai-gen's
- * depth index (public api.depthMaps), else a file next to the map (<map>_depth.webp / .png / .jpg). A GM stores a found
+ * depth index (its public api.depthMaps; ai-gen is required), else a file next to the map (<map>_depth.webp / .png / .jpg). A GM stores a found
  * file per map (players then skip the search; each level / background has its own; bughunt r4). A scene path that is
  * another map's sidecar (stored scene-wide by older versions) only counts when nothing is found for this map.
  * @returns {Promise<{path: string, rev: number|null, source: string}|null>}
@@ -235,13 +236,10 @@ async function findDepth(scene, flag, src) {
   if (flag.depth && !stale) return { path: flag.depth, rev: null, source: "scene" };
   const known = autoEntryOf(scene?.flags?.[MODULE_ID], src).depth;
   if (known) return { path: known, rev: null, source: "file" };
-  const dm = game.modules.get(AIGEN_ID)?.active ? game.modules.get(AIGEN_ID)?.api?.depthMaps : null;
-  if (dm?.lookup) {
-    try {
-      const info = await dm.lookup(src);
-      if (info?.depth) return { path: info.depth, rev: info.rev || null, source: "aigen" };
-    } catch { /* ai-gen answers null on errors; ignore */ }
-  }
+  try {
+    const info = await game.modules.get(AIGEN_ID).api.depthMaps.lookup(src);
+    if (info?.depth) return { path: info.depth, rev: info.rev || null, source: "aigen" };
+  } catch { /* ai-gen answers null on errors; ignore */ }
   for (const c of depthCandidates(src)) {
     try {
       const r = await fetch(urlOf(c), { method: "HEAD" });
@@ -256,26 +254,33 @@ async function findDepth(scene, flag, src) {
 
 // ------------------------------------------------------------------ worker
 
-// MPX-2 (2026-12-02): ai-gen's shared worker client (scripts/vendor/aigen-img/worker-client.mjs, dev/sync-aigen-img.mjs), same
-// behaviour as the local copy it replaced: a crash or a constructor error breaks it for good (sticky), jobs then run on the page
-const depthWorker = workerClient(new URL("./depth-worker.mjs", import.meta.url), {
-  guard: true, sticky: true,
-  answer: (d) => (d.ok ? { ok: true, value: d.r } : { ok: false, error: Object.assign(new Error(d.error), { status: d.status, noCanvas: d.noCanvas }) }),
-  onCrash: (ev) => {
-    console.warn(`${MODULE_ID} | depth worker failed, preparing on the page`, ev?.message ?? ev);
-    workerBroken = true;
-    return Object.assign(new Error("worker"), { noCanvas: true });
-  },
-  onCreateError: () => { workerBroken = true; }
-});
-const getWorker = () => (workerBroken ? null : depthWorker.worker());
+// ai-gen's shared worker client (api.imgLib workerClient): a crash or a constructor error breaks it for good (sticky), jobs then
+// run on the page. Made on the first job (the library is loaded by then); the worker gets the library's URL (depth-worker.mjs).
+let depthWorker = null;
+function workerOf() {
+  if (depthWorker) return depthWorker;
+  const url = new URL("./depth-worker.mjs", import.meta.url);
+  url.searchParams.set("img", aigen.imgUrl);
+  depthWorker = lib("img").workerClient(url, {
+    guard: true, sticky: true,
+    answer: (d) => (d.ok ? { ok: true, value: d.r } : { ok: false, error: Object.assign(new Error(d.error), { status: d.status, noCanvas: d.noCanvas }) }),
+    onCrash: (ev) => {
+      console.warn(`${MODULE_ID} | depth worker failed, preparing on the page`, ev?.message ?? ev);
+      workerBroken = true;
+      return Object.assign(new Error("worker"), { noCanvas: true });
+    },
+    onCreateError: () => { workerBroken = true; }
+  });
+  return depthWorker;
+}
+const getWorker = () => (workerBroken ? null : workerOf().worker());
 
 /** Run a depth job in the worker; on the page (after an idle callback) when there is no worker or no OffscreenCanvas there. */
 async function runJob(kind, jobData) {
   const w = getWorker();
   if (w) {
     try {
-      return await depthWorker.call({ kind, job: jobData });
+      return await workerOf().call({ kind, job: jobData });
     } catch (e) {
       if (!e?.noCanvas) throw e;
       if (e.noCanvas) workerBroken = true;
@@ -418,6 +423,15 @@ function start(cold) {
   stop();
   const scene = canvas?.scene;
   if (!scene || !canvas.ready && !cold) return;
+  // ai-gen's libraries first (once per page): this start runs again when they are in
+  if (!aigen.parallax || !aigen.img) {
+    const my0 = job;
+    loadAigen().then(() => { if (job === my0 && canvas?.scene === scene) start(cold); }).catch((e) => {
+      stats.lastError = `ai-gen: ${e?.message ?? e}`;
+      if (!aigenWarned) { aigenWarned = true; console.error(`${MODULE_ID} | ${e?.message ?? e}: no parallax`); }
+    });
+    return;
+  }
   let d = decision(scene);
   // a GM's depth preview (depth-layer.mjs) on a scene that shows no effect (its switches only): the depth is loaded and
   // uploaded as usual, but nothing is drawn with it (no filter on the map, tiles, tokens or damage)

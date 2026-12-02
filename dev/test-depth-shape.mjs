@@ -1,7 +1,8 @@
-// node dev/test-depth-shape.mjs — depth painting phase 3, pure parts (scripts/depth-shape-core.mjs, scripts/png16.mjs, the worker's
+// node dev/test-depth-shape.mjs — depth painting phase 3, pure parts (scripts/depth-shape-core.mjs, scripts/depth-io.mjs PNG16 on ai-gen's api.imgLib, the worker's
 // bake / clean-up jobs; dev/depth-paint.md §13): footprints with roofs, the ramp, stamps, stamping a field into the tower, the
 // painters' lock, versions, "generated again", offsets, the baked map entry, the 16-bit PNG.
 import assert from "node:assert/strict";
+import "./aigen-libs.mjs";
 import { deflateSync, inflateSync } from "node:zlib";
 import {
   polyField, rectField, rampField, stampField, fieldRow, stampFieldRows, rampShare, polyArea, builtinStamp, stampFromRgba, stampSize,
@@ -12,11 +13,11 @@ import {
   EditLayer, BIAS, DSCALE, LUT, H16, TILE_N, to16, histOf, editedHeight, nextEntry, KEEP
 } from "../scripts/depth-edit-core.mjs";
 import { mapKey } from "../scripts/core.mjs";
-import { encodePng16, decodePng16, resample16, crc32, quantizeDepth16, DEPTH_BITS, DEPTH_PNG_FILTER } from "../scripts/png16.mjs";
-import { PNG_FILTER } from "../scripts/vendor/aigen-img/png.mjs";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { handle, cleanBytes, CLEAN_SPAN, NO_CANVAS } from "../scripts/depth-io.mjs";
+import { img } from "./aigen-libs.mjs";
+import { readFileSync } from "node:fs";
+import { handle, cleanBytes, CLEAN_SPAN, NO_CANVAS, encodePng16, decodePng16, resample16 } from "../scripts/depth-io.mjs";
+// (ai-gen's PNG code and D230 rounding, api.imgLib: what the bake and the baked-depth reader use)
+const { crc32, quantizeDepth16, DEPTH_BITS, DEPTH_PNG_FILTER, PNG_FILTER } = img;
 
 let n = 0;
 const t = async (name, fn) => { try { await fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -264,13 +265,14 @@ await t("PNG16 D270: default = 12 bits replicated in 16, filter Up; error <= hal
   assert.deepEqual([...(await decodePng16(old)).v], [...keep]);
 });
 
-await t("PNG16 D271: quantizeDepth16 = moinens-ai-gen's (when that checkout is next to this one)", async () => {
-  const src = fileURLToPath(new URL("../../moinens-ai-gen/scripts/depth/post.mjs", import.meta.url));
-  if (!existsSync(src)) { console.log("  (moinens-ai-gen not found: not compared)"); return; }
-  const ai = await import(new URL("../../moinens-ai-gen/scripts/depth/post.mjs", import.meta.url).href);
-  assert.equal(ai.DEPTH_BITS, DEPTH_BITS); assert.equal(ai.DEPTH_PNG_FILTER, DEPTH_PNG_FILTER);
-  const all = Uint16Array.from({ length: 65536 }, (_, i) => i);
-  for (const b of [8, 12, 14]) assert.deepEqual([...quantizeDepth16(all.slice(), b)], [...ai.quantizeDepth16(all.slice(), b)]);
+await t("PNG16 D271 (2026-12-02): the bake IS ai-gen's coder and rounding (api.imgLib), no copy left here", async () => {
+  const w = 19, h = 6, v = Uint16Array.from({ length: w * h }, (_, i) => (i * 4099 + 7) & 0xffff);
+  assert.deepEqual([...(await encodePng16(v, w, h))], [...(await img.encodeDepthPng16Samples(v, w, h))]);
+  const io = readFileSync(new URL("../scripts/depth-io.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(io, /function (quantizeDepth16|encodePng|crc32|deflate|inflate)|Math\.round\(\(Math\.round\(/, "no PNG writer / rounding of our own");
+  for (const f of ["png16.mjs", "vendor/aigen-img/png.mjs", "vendor/aigen-img/worker-client.mjs"]) {
+    assert.throws(() => readFileSync(new URL(`../scripts/${f}`, import.meta.url)), /ENOENT/, `${f} is gone`);
+  }
 });
 
 await t("PNG16: every row filter decodes (a file written by another tool), 8-bit greyscale refused", async () => {

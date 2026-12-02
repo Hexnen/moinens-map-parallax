@@ -1,5 +1,6 @@
 // node dev/test-depth-view.mjs — the depth preview's pure parts (scripts/depth-view-core.mjs; dev/depth-paint.md §4, phase 1).
 import assert from "node:assert/strict";
+import "./aigen-libs.mjs";
 import {
   cleanView, toggleView, withMode, unitsPerHeight, heightUnits, unitsHeight, niceStep, contourStep, fmtUnits, rangeShare,
   turbo, viridis, rampCss, RAMP_GLSL, sampleLinear, probeMedian, hitSurface, keyClashes, VIEW_MODES, BLEND_DEFAULT, BAND_LO, BAND_HI

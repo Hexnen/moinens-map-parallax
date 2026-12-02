@@ -1,9 +1,10 @@
 // The map parallax filter on the scene background (canvas.primary.background), in Foundry's own PIXI 7 context, and the depth
 // texture uploaded in strips. The pattern is ai-gen's token parallax filter (token-parallax.mjs: a filter on a PrimarySpriteMesh,
-// calculateSpriteMatrix for the texture uv); the shader is ai-gen's ray search (parallax-gl / token-core TOKEN_FS: linear steps
-// from the top + bisections), reworked for a whole map driven by the camera (core.mjs, proposal §2 A). A DELIBERATE FORK, not
-// vendored (cleanup MPX-2, 2026-11-30; ai-gen at d29df45 then): fixes to ai-gen's shader are not copied here by any sync.
-//   - the lean L(s) = k zoom (s - c), capped, is per screen pixel; ground pixels never move (focus = ground);
+// calculateSpriteMatrix for the texture uv). The ray search IS ai-gen's: the GLSL comes from api.parallaxLib marchGlsl (the
+// function the portrait window and the token filter compile; aigen.mjs), only what it is fed is the map's (core.mjs, proposal
+// §2 A; until 2026-12-02 this file carried a forked copy of it):
+//   - the lean L(s) = k zoom (s - c), capped, is per screen pixel; ground pixels never move (focus = ground): the march's
+//     sample position at height h is the map uv of s - L (h - ground);
 //   - the march runs only over the map's own height range [hMin, hMax] and its step count is per pixel (pixels near the
 //     screen centre barely move and take few steps);
 //   - the colour is read from the filter's INPUT (the background exactly as Foundry / other modules drew it) wherever the
@@ -12,6 +13,7 @@
 // GLSL ES 3.00 (PIXI 7 compiles `#version 300 es` programs as they are on WebGL2).
 import { MAX_STEPS, BISECT } from "./core.mjs";
 import { settingGet, UNSET } from "./sync/settings.mjs";
+import { lib } from "./aigen.mjs";
 import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1 } from "./light.mjs";
 import {
   PROBE_TEXELS, WALL_PX, STRETCH, WALL_TOP, WALL_FOOT, GROUND_SHADE, GROUND_TAPS, SAME_AS_GROUND, WALL_CONTRAST,
@@ -112,6 +114,8 @@ uniform float uAmb;           // 1 - shade * fade
 ` : ""}
 float H(vec2 uv){ return textureLod(uDepth, uv, 0.0).r; }
 vec2 uvOf(vec2 d){ return vMapUv + vec2(uS2U.x * d.x + uS2U.z * d.y, uS2U.y * d.x + uS2U.w * d.y); }
+// the ray search (ai-gen parallax-march.mjs via api.parallaxLib): from uHMax down to uHMin, the sample of height h at s - L (h - g)
+${lib("parallax").marchGlsl({ name: "march", params: "vec2 L", at: (hh) => `uvOf(-L * (${hh} - uGround))`, maxSteps: MAX_STEPS, bisect: BISECT })}
 
 // The colour (premultiplied) of the flat ${tile ? "tile" : "map"} at shift d: the input where it is on screen, else the ${tile ? "tile's" : "map's"} own texture.
 vec4 src(vec2 d, vec2 gx, vec2 gy){
@@ -140,22 +144,7 @@ ${tile ? `  if (uTileH >= 0.0) {
 ` : ""}  float travel = m * (uHMax - uHMin);
   if (travel < 0.05) return orig;
   float n = clamp(ceil(travel * uTexPerPx / 1.5) + 3.0, 3.0, uMaxSteps);
-  float hPrev = uHMax;
-  for (int i = 0; i <= ${MAX_STEPS}; i++) {
-    float fi = float(i);
-    if (fi > n) break;
-    float hh = uHMax - (uHMax - uHMin) * fi / n;
-    float hv = H(uvOf(-L * (hh - uGround)));
-    if (hv >= hh) { hit = hh; hitTop = hv; break; }
-    hPrev = hh;
-  }
-  h = uHMin;
-  if (hit >= uHMax) h = uHMax;
-  else if (hit >= 0.0) {
-    float lo = hit, hi = hPrev;
-    for (int k = 0; k < ${BISECT}; k++) { float mm = 0.5 * (lo + hi); if (H(uvOf(-L * (mm - uGround))) >= mm) lo = mm; else hi = mm; }
-    h = 0.5 * (lo + hi);
-  }
+  h = march(L, uHMax, uHMin, n, hit, hitTop);
   d = -L * (h - uGround);
   if (dot(d, d) < 1e-4) { d = vec2(0.0); return orig; }
 ${tile ? "  }\n" : ""}  vec4 c = src(d, gx, gy);
@@ -247,7 +236,11 @@ ${tile ? `  if (c.a <= 0.0) { fragColor = vec4(0.0); return; }
   fragColor = vec4(x * c.a, c.a);` : "  fragColor = c;"}
 }`;
 }
-export const FS = fragmentSource(false);
+/**
+ * Link program `p` in the background while `live()` (ai-gen's warmProgram, api.parallaxLib; without KHR_parallel_shader_compile
+ * the first use compiles it, as PIXI always does). @returns {Promise<boolean>} PIXI has the program now
+ */
+export const warmProgram = (renderer, p, live) => lib("parallax").warmProgram(renderer, p, live, { label: "moinens-map-parallax" }).then(lib("parallax").warmReady);
 
 /** The shared program (PIXI caches programs by source: the filter built later gets this same object, warmed or not). */
 export const program = (light = false, tile = false) => PIXI.Program.from(tile ? VS_TILE : VS, fragmentSource(light, tile),

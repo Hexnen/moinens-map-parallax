@@ -1,5 +1,6 @@
 // node dev/test-tokens.mjs — tokens riding the map's parallax as rigid pieces (scripts/tokens.mjs).
 import assert from "node:assert/strict";
+import "./aigen-libs.mjs";
 import { cleanTokenHeight, heightFor, isDefaultHeight, offsetRange, HEIGHT_DEFAULT, TOP_SHARE, TOP_QUANT, FOOT_SHARE, FOOT_BUDGET } from "../scripts/tokens.mjs";
 import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, leanUnit, ELEV_MAX_UNITS, TOKEN_TAU_MS } from "../scripts/tokens.mjs";
 import { leanAt, sourceAt, marchHeight, stepsFor } from "../scripts/core.mjs";

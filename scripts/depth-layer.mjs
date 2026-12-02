@@ -301,15 +301,25 @@ export function registerDepthLayer(MODULE_ID, host) {
       if (bar) bar.show(true);
       warnClashes();
     } else {
+      // Leaving ALWAYS works (2026-12-02, owner: "you can't leave the depth painting mode" on a server that had not loaded the
+      // module's `socket: true` yet): every step of the way out is guarded on its own, nothing on it is awaited, and the lock /
+      // the save run detached afterwards (they may wait on the network or fail: the layer is closed by then either way).
+      const step = (what, fn) => { try { fn(); } catch (e) { console.warn(`${MODULE_ID} | depth layer leave: ${what}`, e); } };
       ptr.over = false; holdPick = holdFlat = false;
       window.removeEventListener("keydown", onEsc, true);
-      if (stroking) { stroking = false; session()?.up(); }
-      if (session()?.draft) session().cancel();
-      // leaving the layer saves (design §3.5) and lets the lock go; the session stays with the view (undo history) until the scene goes
-      const sv = session()?.save("layer");
-      Promise.resolve(sv).finally(() => release());
-      bar?.destroy(); bar = null;
+      const s = session(), wasStroking = stroking;
+      stroking = false;
+      step("stroke", () => { if (wasStroking) s?.up(); });
+      step("draft", () => { if (s?.draft) s.cancel(); });
+      step("bar", () => bar?.destroy());
+      bar = null;
       if (ring) ring.visible = false;
+      // leaving the layer saves (design §3.5) and lets the lock go; the session stays with the view (undo history) until the scene goes
+      let sv = null;
+      step("save", () => { sv = s?.save("layer"); });
+      Promise.resolve(sv).catch(() => false).finally(() => step("lock", release));
+      step("preview", apply);
+      return;
     }
     apply();
   }
@@ -323,7 +333,9 @@ export function registerDepthLayer(MODULE_ID, host) {
   const lockLease = (sc = canvas?.scene) => (sc && isGM() ? leaseOf(sc, "editLock", { ttl: LOCK_STALE_MS }) : null);
   /** Who may paint this scene now ({state: free / mine / other, user, name}). */
   function lockInfo() {
-    const l = lockState(lockLease()?.current() ?? null, pageId());
+    let cur = null;
+    try { cur = lockLease()?.current() ?? null; } catch (e) { console.warn(`${MODULE_ID} | depth lock`, e); }
+    const l = lockState(cur, pageId());
     return { ...l, name: l.user ? game.users?.get(l.user)?.name ?? "?" : "" };
   }
   /** Take the lock with the first edit (and keep it fresh every LOCK_REFRESH_MS while the layer is open). */
@@ -340,9 +352,13 @@ export function registerDepthLayer(MODULE_ID, host) {
   }
   function release() {
     clearInterval(lockTimer); lockTimer = 0;
-    const lease = lockLease();
-    if (hadLock && lease) Promise.resolve(claiming).then(() => lease.release()).catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
+    const had = hadLock;
     hadLock = false;
+    // (detached, never awaited by the caller: without the socket a claim / release answers false after the library's timeouts;
+    // a lease that is not released lapses by itself after LOCK_STALE_MS)
+    let lease = null;
+    try { lease = lockLease(); } catch (e) { console.warn(`${MODULE_ID} | depth lock`, e); }
+    if (had && lease) Promise.resolve(claiming).catch(() => false).then(() => lease.release()).catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
   }
   /** Before an edit: free or mine = take it; another GM's = a warning, nothing painted. */
   function mayPaint() {

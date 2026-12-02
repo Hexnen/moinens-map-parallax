@@ -1,5 +1,6 @@
 // node dev/test-tiles.mjs — tiles under the module's effects (scripts/tiles.mjs) and the tile shader variant (scripts/filter.mjs).
 import assert from "node:assert/strict";
+import "./aigen-libs.mjs";
 import {
   tileOptedOut, tileSceneRect, isRaised, raisedHeight, blockMax, flatUnder, BLOCK, sceneToScreenRect, overlaps, tileWanted, screenToUv, applyMat, tilePadding, TILE_MARGIN_PX
 } from "../scripts/tiles.mjs";

@@ -1,5 +1,5 @@
-// Pure parts of the map parallax (no PIXI, no Foundry): the camera lean, its cap, the ray search that the shader runs (a JS twin
-// for the tests), step counts, the ground level, the gentle floor clean-up, the depth size, the alignment transform and the
+// Pure parts of the map parallax (no PIXI, no Foundry): the camera lean, its cap, the ray search that the shader runs (its CPU
+// twin, ai-gen's firstSurface through aigen.mjs: depth picking, tests), step counts, the ground level, the gentle floor clean-up, the depth size, the alignment transform and the
 // switches. Tested in Node: dev/test-core.mjs.
 //
 // The model (proposal §2 A, §4): a camera above the map. A pixel at screen position s that shows something at height h (depth
@@ -9,6 +9,7 @@
 // towards the edges and when zooming in, like a real camera; the cap keeps the lean at the screen edge in check.
 
 import { cleanLight } from "./light.mjs";
+import { lib } from "./aigen.mjs";
 
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -84,27 +85,14 @@ export function stepsFor(leanPx, hMin, hMax, texPerPx, maxSteps = MAX_STEPS) {
 }
 
 /**
- * JS twin of the shader's ray search for one pixel: `H(p)` = height at screen point p (the depth map as the shader samples it).
- * From hMax down in n linear steps, the first height h with H(s - L (h - g)) >= h, then BISECT bisections between it and the
- * previous step. Returns the height found (hMin when nothing was hit).
+ * CPU twin of the shader's ray search for one pixel (ai-gen's firstSurface, api.parallaxLib): `H(p)` = height at screen point p
+ * (the depth map as the shader samples it). From hMax down in n linear steps, the first height h with H(s - L (h - g)) >= h,
+ * then BISECT bisections between it and the previous step. Returns the height found (hMin when nothing was hit; the ground when
+ * there is nothing to search).
  */
 export function marchHeight(H, s, lean, ground, hMin, hMax, n, bisect = BISECT) {
   if (!(n > 0)) return ground;
-  const at = (h) => H(sourceAt(s, lean, h, ground));
-  let hPrev = hMax, hit = -1;
-  for (let i = 0; i <= n; i++) {
-    const hh = hMax - ((hMax - hMin) * i) / n;
-    if (at(hh) >= hh) { hit = hh; break; }
-    hPrev = hh;
-  }
-  if (hit < 0) return hMin;
-  if (hit >= hMax) return hMax;
-  let lo = hit, hi = hPrev;
-  for (let k = 0; k < bisect; k++) {
-    const m = 0.5 * (lo + hi);
-    if (at(m) >= m) lo = m; else hi = m;
-  }
-  return 0.5 * (lo + hi);
+  return lib("parallax").firstSurface((h) => H(sourceAt(s, lean, h, ground)), hMax, hMin, n, bisect).h;
 }
 
 /** Ground level: the most common height (mode of a `bins`-bin histogram of 0..1 values), the centre of that bin. */

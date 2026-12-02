@@ -1,4 +1,6 @@
 // node dev/edge-shots.mjs <out dir> [--scene yard|interior] [--modes off,on] [--damage] [--video [--path "x,y;x,y" --frames N --zoom Z]] [--time]
+//   [--light "x,y;x,y" [--light-flags '{"lightStrength":0.6,"lightShade":0}']] [--strength S] [--view "x,y,zoom"]
+//   --light: the cursor light on (default settings, or the scene flags given), one still per view x mode x light point (screen px)
 // Steep-edge prototype (dev/edge-quality.md) offline, without Foundry: the module's own filter (filter.mjs MapParallaxFilter) on
 // real PIXI 7 (Foundry's copy) in chrome-headless-shell (GPU, ANGLE D3D11), the depth made by the module's own load job
 // (depth-io.mjs loadDepth: alignment, clean-up, the scene's saved edit layer) from the scene's own files, served read-only from
@@ -75,8 +77,11 @@ const ORIGIN = `http://127.0.0.1:${server.address().port}`;
 // ------------------------------------------------------------------ in the page
 const SETUP = async (cfg, W, H) => {
   await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "/pixi.min.js"; s.onload = res; s.onerror = rej; document.head.append(s); });
-  const M = "/modules/moinens-map-parallax/scripts/";
-  const [F, IO, core] = await Promise.all(["filter.mjs", "depth-io.mjs", "core.mjs"].map((f) => import(M + f)));
+  const M = "/modules/moinens-map-parallax/scripts/", AG = "/modules/moinens-ai-gen/scripts/";
+  // ai-gen's libraries (required; in Foundry they come through its api.parallaxLib / api.imgLib)
+  const { useLibs } = await import(M + "aigen.mjs");
+  useLibs({ parallax: { ...(await import(AG + "parallax/parallax-march.mjs")), ...(await import(AG + "parallax/gl-warm.mjs")) }, img: await import(AG + "img/img-lib.mjs"), imgUrl: AG + "img/img-lib.mjs" });
+  const [F, IO, core, LI] = await Promise.all(["filter.mjs", "depth-io.mjs", "core.mjs", "light.mjs"].map((f) => import(M + f)));
   const app = new PIXI.Application({ width: W, height: H, backgroundColor: 0x000000, antialias: false, autoStart: false, preference: "webgl", preserveDrawingBuffer: true });
   document.body.append(app.view);
   const tex = await PIXI.Assets.load("/" + cfg.map);
@@ -84,7 +89,7 @@ const SETUP = async (cfg, W, H) => {
   const maxTex = app.renderer.gl.getParameter(app.renderer.gl.MAX_TEXTURE_SIZE);
   const canon = core.depthSize(mapW, mapH, "full", maxTex), size = canon;
   const r = await IO.loadDepth({
-    url: "/" + cfg.depth, mapW, mapH, w: size.w, h: size.h, align: cfg.align, ground: null, clean: true, light: false, canon,
+    url: "/" + cfg.depth, mapW, mapH, w: size.w, h: size.h, align: cfg.align, ground: null, clean: true, light: !!cfg.light, canon,
     edits: cfg.edits ? { url: "/" + cfg.edits.path, w: cfg.edits.w, h: cfg.edits.h } : null
   });
   let hMin = r.hMin;
@@ -113,7 +118,13 @@ const SETUP = async (cfg, W, H) => {
   bg.width = cfg.sceneW; bg.height = cfg.sceneH;
   world.addChild(bg);
   const fs = { mesh: bg, cx: W / 2, cy: H / 2, kz: 0, cap: 0, light: null };
-  const filter = new (F.filterClass())(new PIXI.Texture(base), info, () => fs, null);
+  let slopeTex = null;
+  if (cfg.light) {
+    const sb = F.depthBaseTexture(F.stripResource(r.g, r.w, r.h, 2));
+    while (!F.uploadStep(app.renderer, sb, 1 << 22)) { /* every strip */ }
+    slopeTex = new PIXI.Texture(sb);
+  }
+  const filter = new (F.filterClass())(new PIXI.Texture(base), info, () => fs, slopeTex);
   bg.filters = [filter];
   if (cfg.withDamage) {
     // procedural rubble (seeded): chunks of grey / brown / dark polygons in each disc, one container, one tile filter (container
@@ -146,6 +157,8 @@ const SETUP = async (cfg, W, H) => {
     fs.kz = core.kFor(cfg.strength, cfg.grid, 1) * zoom; fs.cap = core.capPx(cfg.cap, W, H);
     world.updateTransform();
   };
+  // the cursor light at screen point (lx, ly) (main.mjs lightState: the default light of the scene)
+  const lightAt = (lx, ly, zoom) => { fs.light = lx === null ? null : { x: lx, y: ly, ...LI.lightUniforms(LI.cleanLight({ ...cfg.lightFlags, light: true }), cfg.grid, zoom, 1) }; };
   const ext = app.renderer.gl.getExtension("EXT_disjoint_timer_query_webgl2");
   // "off": the plain stretched edge (before); "on": the steep-edge look (the client switch, edge-core.mjs)
   const setMode = (mode) => { F.edgeLook.on = mode !== "off"; };
@@ -163,7 +176,7 @@ const SETUP = async (cfg, W, H) => {
   globalThis.E = {
     compile,
     info: { ...info, editsError: r.editsError ?? null, mapW, mapH, depthW: r.w, depthH: r.h, timer: !!ext },
-    shot(x, y, zoom, mode, jpg = false) { view(x, y, zoom); setMode(mode); app.renderer.render(app.stage); return jpg ? app.view.toDataURL("image/jpeg", 0.93) : app.view.toDataURL("image/png"); },
+    shot(x, y, zoom, mode, jpg = false, lx = null, ly = null) { view(x, y, zoom); setMode(mode); if (cfg.light) lightAt(lx, ly, zoom); app.renderer.render(app.stage); return jpg ? app.view.toDataURL("image/jpeg", 0.93) : app.view.toDataURL("image/png"); },
     async time(x, y, zoom, mode, n, raw = false) {
       view(x, y, zoom); setMode(mode);
       const gl = app.renderer.gl, out = [];
@@ -202,11 +215,16 @@ try {
   await ev(`document.documentElement.innerHTML = "<head></head><body style='margin:0'></body>"`);
   const DAMAGE = args.includes("--damage");
   if (DAMAGE && !cfg.damage) throw new Error(`no --damage stand-in for scene ${SCENE}`);
-  console.log("setup", await ev(`(${SETUP.toString()})(${JSON.stringify({ ...cfg, withDamage: DAMAGE })}, ${W}, ${H})`));
+  const LIGHTS = args.includes("--light") ? opt("--light").split(";").map((q) => q.split(",").map(Number)) : null;
+  cfg.lightFlags = JSON.parse(opt("--light-flags", "{}"));
+  if (args.includes("--strength")) cfg.strength = Number(opt("--strength"));
+  if (args.includes("--view")) { const [x, y, zoom] = opt("--view").split(",").map(Number); cfg.views = [{ name: `${SCENE}-v`, x, y, zoom }]; }
+  console.log("setup", await ev(`(${SETUP.toString()})(${JSON.stringify({ ...cfg, withDamage: DAMAGE, light: !!LIGHTS })}, ${W}, ${H})`));
   console.log("compile", await ev("E.compile()"));
   const save = (file, url) => fs.writeFileSync(path.join(OUT, file), Buffer.from(url.split(",")[1], "base64"));
   for (const v of DAMAGE ? cfg.damage.views : cfg.views) for (const mode of MODES) {
-    save(`${v.name}_${mode}.png`, await ev(`E.shot(${v.x}, ${v.y}, ${v.zoom}, ${JSON.stringify(mode)})`));
+    if (!LIGHTS) save(`${v.name}_${mode}.png`, await ev(`E.shot(${v.x}, ${v.y}, ${v.zoom}, ${JSON.stringify(mode)})`));
+    else for (const [lx, ly] of LIGHTS) save(`${v.name}_${mode}_L${lx}-${ly}.png`, await ev(`E.shot(${v.x}, ${v.y}, ${v.zoom}, ${JSON.stringify(mode)}, false, ${lx}, ${ly})`));
   }
   console.log("stills", (DAMAGE ? cfg.damage.views : cfg.views).map((v) => v.name).join(", "));
   if (args.includes("--time")) {

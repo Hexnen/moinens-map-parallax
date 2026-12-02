@@ -13,8 +13,13 @@ const PIXI_URL = pathToFileURL("C:/Program Files/Foundry Virtual Tabletop/resour
 
 const PAGE = async (SCRIPTS, PIXI_URL) => {
   await new Promise((res, rej) => { const s = document.createElement("script"); s.src = PIXI_URL; s.onload = res; s.onerror = rej; document.head.append(s); });
-  const [{ createPreview }, F, { warmProgram }, { screenToUv }, core] = await Promise.all(
-    ["depth-view.mjs", "filter.mjs", "gl-warm.mjs", "tiles.mjs", "core.mjs"].map((f) => import(SCRIPTS + f)));
+  // ai-gen's libraries (required; on a page they come through its api), from the checkout next to this one
+  const AG = new URL("../../moinens-ai-gen/scripts/", SCRIPTS);
+  const { useLibs } = await import(SCRIPTS + "aigen.mjs");
+  useLibs({ parallax: { ...(await import(new URL("parallax/parallax-march.mjs", AG))), ...(await import(new URL("parallax/gl-warm.mjs", AG))) }, img: await import(new URL("img/img-lib.mjs", AG)) });
+  const [{ createPreview }, F, { screenToUv }, core] = await Promise.all(
+    ["depth-view.mjs", "filter.mjs", "tiles.mjs", "core.mjs"].map((f) => import(SCRIPTS + f)));
+  const warmProgram = F.warmProgram;
   const W = 800, H = 600;
   const app = new PIXI.Application({ width: W, height: H, backgroundAlpha: 1, backgroundColor: 0x000000, antialias: false, autoStart: false, preference: "webgl" });
   document.body.append(app.view);

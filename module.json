@@ -13,8 +13,8 @@
     { "lang": "pl", "name": "Polski", "path": "lang/pl.json" }
   ],
   "relationships": {
-    "recommends": [
-      { "id": "moinens-ai-gen", "type": "module", "reason": "Finds depth maps made with Moinen's AI Gen (its public depth index)." }
+    "requires": [
+      { "id": "moinens-ai-gen", "type": "module", "compatibility": { "minimum": "0.1.12" }, "reason": "Its shared parallax ray search, PNG code and worker client (api.parallaxLib v2, api.imgLib), and its depth index for finding depth maps." }
     ]
   },
   "url": "https://github.com/Hexnen/moinens-map-parallax",
