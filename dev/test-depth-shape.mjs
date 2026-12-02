@@ -12,7 +12,10 @@ import {
   EditLayer, BIAS, DSCALE, LUT, H16, TILE_N, to16, histOf, editedHeight, nextEntry, KEEP
 } from "../scripts/depth-edit-core.mjs";
 import { mapKey } from "../scripts/core.mjs";
-import { encodePng16, decodePng16, resample16, crc32 } from "../scripts/png16.mjs";
+import { encodePng16, decodePng16, resample16, crc32, quantizeDepth16, DEPTH_BITS, DEPTH_PNG_FILTER } from "../scripts/png16.mjs";
+import { PNG_FILTER } from "../scripts/vendor/aigen-img/png.mjs";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { handle, cleanBytes, CLEAN_SPAN, NO_CANVAS } from "../scripts/depth-io.mjs";
 
 let n = 0;
@@ -226,7 +229,7 @@ await t("PNG16: round trip exact (odd sizes, extremes), the zlib stream valid, C
   const w = 37, h = 11, v = new Uint16Array(w * h);
   for (let i = 0; i < v.length; i++) v[i] = (i * 7919 + (i % 3 ? 0 : 65535)) & 0xffff;
   v[0] = 0; v[1] = 65535;
-  const png = await encodePng16(v, w, h), d = await decodePng16(png);
+  const png = await encodePng16(v, w, h, { bits: 16, filter: PNG_FILTER.sub }), d = await decodePng16(png);   // the pre-D270 bake
   assert.deepEqual([d.w, d.h], [w, h]); assert.deepEqual([...d.v], [...v]);
   // IHDR: 16-bit grey; IDAT inflates with Node's zlib to h rows of 1 + 2w bytes
   const dv = new DataView(png.buffer, png.byteOffset);
@@ -235,6 +238,34 @@ await t("PNG16: round trip exact (odd sizes, extremes), the zlib stream valid, C
   assert.equal(raw.length, h * (1 + 2 * w));
   assert.equal(dv.getUint32(29), (crc32(png.subarray(12, 29)) ^ 0xffffffff) >>> 0);
   assert.equal(await decodePng16(new Uint8Array(10)), null);
+});
+
+await t("PNG16 D270: default = 12 bits replicated in 16, filter Up; error <= half a 12-bit step; idempotent; input untouched", async () => {
+  assert.equal(DEPTH_BITS, 12); assert.equal(DEPTH_PNG_FILTER, PNG_FILTER.up);
+  const w = 300, h = 7, v = new Uint16Array(w * h);
+  for (let i = 0; i < v.length; i++) v[i] = (i * 7919 + 13) & 0xffff;
+  v[0] = 0; v[1] = 65535; v[2] = 8; v[3] = 65527;
+  const keep = v.slice(), png = await encodePng16(v, w, h), d = await decodePng16(png);
+  assert.deepEqual([...v], [...keep]);
+  let max = 0;
+  for (let i = 0; i < v.length; i++) max = Math.max(max, Math.abs(d.v[i] - v[i]));
+  assert.ok(max <= 8, `max error ${max}`);
+  assert.equal(d.v[0], 0); assert.equal(d.v[1], 65535);
+  assert.deepEqual([...quantizeDepth16(d.v.slice())], [...d.v]);   // on the 12-bit lattice: re-baking a 12-bit bake changes nothing
+  const raw = inflateSync(png.subarray(41, 41 + new DataView(png.buffer, png.byteOffset).getUint32(33)));
+  for (let y = 0; y < h; y++) assert.equal(raw[y * (1 + 2 * w)], 2);   // every row "Up"
+  // old bakes (16 bit, Sub) still read exactly
+  const old = await encodePng16(keep, w, h, { bits: 16, filter: PNG_FILTER.sub });
+  assert.deepEqual([...(await decodePng16(old)).v], [...keep]);
+});
+
+await t("PNG16 D271: quantizeDepth16 = moinens-ai-gen's (when that checkout is next to this one)", async () => {
+  const src = fileURLToPath(new URL("../../moinens-ai-gen/scripts/depth/post.mjs", import.meta.url));
+  if (!existsSync(src)) { console.log("  (moinens-ai-gen not found: not compared)"); return; }
+  const ai = await import(new URL("../../moinens-ai-gen/scripts/depth/post.mjs", import.meta.url).href);
+  assert.equal(ai.DEPTH_BITS, DEPTH_BITS); assert.equal(ai.DEPTH_PNG_FILTER, DEPTH_PNG_FILTER);
+  const all = Uint16Array.from({ length: 65536 }, (_, i) => i);
+  for (const b of [8, 12, 14]) assert.deepEqual([...quantizeDepth16(all.slice(), b)], [...ai.quantizeDepth16(all.slice(), b)]);
 });
 
 await t("PNG16: every row filter decodes (a file written by another tool), 8-bit greyscale refused", async () => {
@@ -278,7 +309,7 @@ await t("worker jobs: the bake's PNG decodes to the very heights; the clean-up b
   const b = Uint16Array.from({ length: 64 * 3 }, (_, i) => i * 300);
   const { png } = await handle("encodePng16", { b, w: 64, h: 3 });
   assert.ok(png instanceof ArrayBuffer);
-  assert.deepEqual([...(await decodePng16(png)).v], [...b]);
+  assert.deepEqual([...(await decodePng16(png)).v], [...quantizeDepth16(b.slice())]);   // D270: the very heights, rounded to 12 bits
   const d = cleanBytes(Float32Array.of(0.5, 0.5, 0.5, 0.9), Float32Array.of(0.5, 0.45, 0.6, 0.1));
   assert.deepEqual([...d], [128, 128 + Math.round((0.05 / CLEAN_SPAN) * 127), 128 - 127, 255]);
 });

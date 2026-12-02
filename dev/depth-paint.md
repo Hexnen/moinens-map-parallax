@@ -738,3 +738,21 @@ moinen-maps na lane: eksport HEAD głównego repo (0.7.12, z `depthLink`), bo dr
 - Koszt klatki w chwili przełączenia „Ukryj zniszczenia” (łata 35–82 ms w workerze; klatki wtedy niemierzone).
 - GTX 1080, DPR 2, polskie napisy na żywo (klient en; klucze sprawdza `test-lang`).
 - Wypalanie bardzo dużych map (zmierzone tylko 2551×3325: 0,75 s).
+
+## 14. Wypalanie w 12 bitach (decyzja właściciela 2026-12-02, jak ai-gen D230/D231)
+
+- **D270** Wypalona mapa (`encodePng16`, `scripts/png16.mjs`) zapisuje 12 bitów w niezmienionym 16-bitowym PNG szarym
+  (zaokrąglenie z powtórzeniem bitów: 0 → 0, 4095 → 65535), wiersze z filtrem „Up”. Czytnik (`decodePng16`, wszystkie filtry)
+  i `d = v / 65535` bez zmian, więc stare wypalenia (16 bitów, filtr „Sub”) wczytują się dokładnie jak dotąd; ponowne wypalenie
+  12-bitowej mapy nic w niej nie zmienia. Istniejących plików nie przepisujemy.
+- **D271** Zapis idzie przez wendorowany `encodePng` z ai-gen (`scripts/vendor/aigen-img/png.mjs`), własny zapisywacz „Sub”
+  usunięty. `quantizeDepth16` / `DEPTH_BITS` / `DEPTH_PNG_FILTER` to kopia z `moinens-ai-gen/scripts/depth/post.mjs` (tego pliku
+  nie da się wendorować: importuje stałe ai-gen); `dev/test-depth-shape.mjs` porównuje ją z ai-gen na wszystkich 65536
+  wartościach, gdy checkout ai-gen leży obok.
+- **D272** Pomiar (tylko odczyt; w żadnym świecie nie ma jeszcze wypalonej mapy, więc na prawdziwych głębiach map świata
+  invincible przeskalowanych do siatki wypalania, `depthSize(..., "full")`):
+  - treść 16-bitowa (moge3 PNG16, jak rampy i kształty z edycji): 18 346 → 7 949 KiB (−36 … −61 %, większe mapy więcej);
+  - treść z 8-bitowej ścieżki canvas (dziś każda niewypalona głębia tak wchodzi): 3 077 → 2 669 KiB (−10 … −20 %); tu sam filtr
+    „Up” przy 16 bitach byłby o ~3–5 % mniejszy niż 12 bitów + „Up” (wartości n·257 pakują się lepiej niż po zaokrągleniu).
+  - Błąd: maks. 8/65535 (pół kroku 12 bitów), średnio ~4. Bajt dla GPU (`LUT`, 8 bitów): przy treści 8-bitowej 0 zmian; przy
+    16-bitowej 1,3–1,6 % pikseli o 1/255 (maks. 1). Mapa nachyleń światła: maks. różnica 1–3 przy zakresie ~170–255.

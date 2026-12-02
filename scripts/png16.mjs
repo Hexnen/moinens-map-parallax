@@ -1,44 +1,44 @@
 // 16-bit greyscale PNG, written and read without a canvas (dev/depth-paint.md §3.3 "bake", phase 3). A canvas decodes PNG16 to 8
 // bits, so a baked depth (B, the generated depth with the GM's edits, 16 bit) is read here to keep its 16 bits: the baked map
-// then loads with exactly the heights the GM painted. zlib through the platform's (De)CompressionStream("deflate") (browsers,
+// then loads with the heights the GM painted (since D270 rounded to 12 bits, max 8/65535 off). zlib through the platform's (De)CompressionStream("deflate") (browsers,
 // workers, Node 18+). Pure, no DOM: tested in Node (dev/test-depth-shape.mjs).
 
-// CRC-32 and zlib (de)compression: moinens-ai-gen's scripts/img/png.mjs, vendored byte-identical (cleanup MPX-2,
-// dev/sync-aigen-img.mjs --check). The 16-bit writer / reader below stay ours (filter "Sub", greyscale 16 only).
-import { crc32, deflateZlib as deflate, inflateZlib } from "./vendor/aigen-img/png.mjs";
+// CRC-32, zlib (de)compression and the PNG writer: moinens-ai-gen's scripts/img/png.mjs, vendored byte-identical (cleanup MPX-2,
+// dev/sync-aigen-img.mjs --check). The 16-bit reader below stays ours (greyscale 16 only, any row filter).
+import { crc32, deflateZlib as deflate, inflateZlib, encodePng, PNG_FILTER } from "./vendor/aigen-img/png.mjs";
 export { crc32 };
 const SIG = [137, 80, 78, 71, 13, 10, 26, 10];
 const inflate = (b) => inflateZlib(b);
 
-function chunk(type, data) {
-  const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);
-  dv.setUint32(0, data.length);
-  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
-  out.set(data, 8);
-  dv.setUint32(8 + data.length, (crc32(out.subarray(4, 8 + data.length)) ^ 0xffffffff) >>> 0);
-  return out;
+/**
+ * D270 (owner, 2026-12-02; = moinens-ai-gen D230/D231): a bake keeps 12 bits of precision inside the unchanged 16-bit greyscale
+ * PNG, rounded with bit replication so the values still span 0..65535 (0 -> 0, 4095 -> 65535), rows written with the "Up"
+ * filter. The reader and `d = v / 65535` stay as they are, so bakes from before D270 (16 bit, filter "Sub") load exactly as
+ * before. Error max 8/65535 of the depth range (half a 12-bit step), far below the 8-bit byte the GPU gets (LUT, 1/255).
+ */
+export const DEPTH_BITS = 12;
+export const DEPTH_PNG_FILTER = PNG_FILTER.up;
+
+/**
+ * 16-bit samples (0..65535) rounded to `bits` bits, replicated back onto 0..65535 (idempotent). In place; returns `q`.
+ * D271: a copy of moinens-ai-gen scripts/depth/post.mjs quantizeDepth16 (that file is not vendorable: it imports ai-gen's
+ * constants); dev/test-depth-shape.mjs checks it gives the same values as ai-gen's when that checkout is next to this one.
+ */
+export function quantizeDepth16(q, bits = DEPTH_BITS) {
+  if (!(bits >= 1 && bits < 16)) return q;
+  const m = (1 << bits) - 1;
+  for (let i = 0; i < q.length; i++) q[i] = Math.round((Math.round((q[i] * m) / 65535) * 65535) / m);
+  return q;
 }
 
-/** Uint16Array heights (w x h, row major) -> PNG bytes (greyscale, 16 bit, filter "Sub" on every row). */
-export async function encodePng16(v, w, h) {
-  const row = w * 2 + 1, raw = new Uint8Array(row * h);
-  for (let y = 0; y < h; y++) {
-    const o = y * row;
-    raw[o] = 1;   // Sub: each byte minus the one 2 bytes (one sample) to its left
-    let ph = 0, pl = 0;
-    for (let x = 0; x < w; x++) {
-      const s = v[y * w + x], hi = s >> 8, lo = s & 255;
-      raw[o + 1 + x * 2] = (hi - ph) & 255; raw[o + 2 + x * 2] = (lo - pl) & 255;
-      ph = hi; pl = lo;
-    }
-  }
-  const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
-  dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 16; ihdr[9] = 0; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
-  const parts = [Uint8Array.from(SIG), chunk("IHDR", ihdr), chunk("IDAT", await deflate(raw)), chunk("IEND", new Uint8Array(0))];
-  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
+/**
+ * Uint16Array heights (w x h, row major) -> PNG bytes (greyscale, 16 bit). `v` is not changed. Default D270: 12 bits in the
+ * 16-bit container, filter "Up" (vendored encodePng); `{ bits: 16, filter: PNG_FILTER.sub }` = the bytes' content before D270.
+ */
+export async function encodePng16(v, w, h, { bits = DEPTH_BITS, filter = DEPTH_PNG_FILTER } = {}) {
+  const q = quantizeDepth16(Uint16Array.from(v), bits), raw = new Uint8Array(w * h * 2);
+  for (let i = 0; i < q.length; i++) { raw[2 * i] = q[i] >> 8; raw[2 * i + 1] = q[i] & 0xff; }
+  return encodePng({ width: w, height: h, colorType: 0, bitDepth: 16, raw }, deflate, { filter });
 }
 
 const paeth = (a, b, c) => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
