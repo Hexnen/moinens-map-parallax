@@ -27,7 +27,7 @@ t("hole bytes (owner 2026-11-29): level 2 of blast / collapse / flood flattens, 
   }
   assert.equal(isHoleByte(0), false, "erased");
   assert.deepEqual([...holeCells(Uint8Array.from([0, byte(3, "blast"), byte(2, "blast"), byte(3, "scorch"), byte(3, "flood")]))], [0, HOLE.BLAST, HOLE.FLAT, 0, HOLE.FLOOD]);
-  // every pit dents its surface by the same depth (owner 2026-12-02: "-0.5" below the local floor)
+  // every pit goes the same depth below the ground (owner 2026-12-02: "-0.5" below the floor, after flattening to it)
   assert.equal(DENT_DEPTH, 0.5);
   assert.equal(hasPit(Uint8Array.of(0, HOLE.FLAT, HOLE.LIP)), false); assert.equal(hasPit(Uint8Array.of(0, HOLE.FLOOD)), true); assert.equal(hasPit(null), false);
 });
@@ -46,13 +46,15 @@ t("the live code (owner 2026-12-02): plain without pits; with pits it reaches -D
   }
 });
 
-t("hole heights: flat = min(h, ground); pit = the local surface dented, shallow at the rim, DENT_DEPTH in the middle", () => {
+t("hole heights: flat = min(h, ground); pit = flattened to the ground, then DENT_DEPTH below it in the middle, shallow at the rim", () => {
   const g = 0.4;
   assert.equal(holeHeight(HOLE.NONE, 0.8, g), 0.8);
   assert.equal(holeHeight(HOLE.FLAT, 0.8, g), g); assert.equal(holeHeight(HOLE.FLAT, 0.1, g), 0.1);
   assert.equal(holeHeight(HOLE.BLAST, g, g, 1), g - 0.5, "the middle: 0.5 below the floor");
   assert.equal(holeHeight(HOLE.BLAST, 0.035, 0.035, 1), 0.035 - 0.5, "below 0 (the signed code holds it)");
-  assert.equal(holeHeight(HOLE.BLAST, 0.8, g, 1), 0.8 - 0.5, "a pit on a roof dents the roof");
+  assert.equal(holeHeight(HOLE.BLAST, 0.8, g, 1), g - 0.5, "a pit on a roof: flattened to the ground first, never roof - 0.5");
+  assert.equal(holeHeight(HOLE.BLAST, 0.8, g, 0), g, "a roof at the rim: the ground");
+  assert.equal(holeHeight(HOLE.BLAST, -0.3, g, 1), -0.3, "a painted canal deeper than the pit keeps its depth");
   assert.equal(holeHeight(HOLE.FLOOD, g, g, 1), holeHeight(HOLE.BLAST, g, g, 1), "the same depth for every kind");
   assert.equal(holeHeight(HOLE.BLAST, g, g, 0), g, "the rim: the surface");
   assert.ok(g - holeHeight(HOLE.BLAST, g, g, 0.1) < 0.015, "the edge stays shallow");
@@ -199,7 +201,7 @@ t("patch jobs in pieces (add A, add B, remove A) = one patch of the final set", 
   assert.ok(back > 100);
 });
 
-t("pits: the surface dented (shallow rim, DENT_DEPTH in the middle, below 0 in the signed code); in pieces = in one; undone = untouched", () => {
+t("pits: flattened, then DENT_DEPTH below the ground in the middle (shallow rim, below 0 in the signed code); in pieces = in one; undone = untouched", () => {
   const w = 300, h = 150, sigma = slopeSigma(w, h), groundQ = 9, ground = groundQ / 255, rim = 10, lo = pitCode(ground), lut = codeLut(lo);
   const S = new Float32Array(w * h).fill(ground);
   for (let y = 20; y < 130; y++) for (let x = 20; x < 280; x++) S[y * w + x] = 0.45 + 0.2 * Math.sin(x / 17) * Math.cos(y / 13) ** 2;
@@ -223,19 +225,45 @@ t("pits: the surface dented (shallow rim, DENT_DEPTH in the middle, below 0 in t
   const fullQ = Uint8Array.from(q, (b) => lut[b]); writeRect(fullQ, w, P.write, full.q);
   assert.deepEqual(live.q, fullQ, "heights in pieces = in one");
   for (let i = 0; i < full.g.length; i++) assert.ok(Math.abs(full.g[i] - live.g[i]) <= 1, `slope byte ${i}`);
-  // the crater's middle: 0.5 below its local surface, below 0; the smashed ring: the ground; the flood is gone again
+  // the crater's middle (on the raised area): 0.5 below the GROUND, below 0; the smashed ring: the ground; the flood is gone again
   const tx = (cx) => Math.floor((geo.ox + cx * geo.mpx - map.x) / 2), ty = (cy) => Math.floor((geo.oy + cy * geo.mpx - map.y) / 2);
   const mid = ty(24) * w + tx(40), H = (i) => byteH(live.q[i], lo);
-  assert.ok(Math.abs(H(mid) - (q[mid] / 255 - DENT_DEPTH)) < 1 / 255, `middle ${H(mid)}`);
+  assert.ok(q[mid] / 255 > ground + 0.2, "the middle stood on the raised area");
+  assert.ok(Math.abs(H(mid) - (ground - DENT_DEPTH)) < 1 / 255, `middle ${H(mid)}`);
   assert.ok(full.low <= H(mid) + 1 / 255 && full.low < 0, `low ${full.low}`);
-  assert.ok(low <= full.low, "the pieces reached at least as low (the flood on its own surface)");
+  assert.ok(Math.abs(low - full.low) < 1e-6, "the pieces reached the same low (every pit bottoms out at ground - DENT_DEPTH)");
   assert.equal(live.q[ty(24) * w + tx(40 + 7.5)], hByte(ground, lo), "smashed ring = ground");
   assert.ok(Math.abs(H(ty(24) * w + tx(40 + 7.5)) - ground) < 1e-12, "ground exact in the code");
   const fl = ty(20) * w + tx(70);
   assert.equal(live.q[fl], lut[q[fl]], "flood undone: the untouched height");
   // the rim shallow: the first texel inside sinks a little only
   const r0 = ty(24) * w + tx(40 + 5.9);
-  assert.ok(q[r0] / 255 - H(r0) < 0.02, `edge ${q[r0] / 255 - H(r0)}`);
+  assert.ok(ground - H(r0) < 0.02, `edge ${ground - H(r0)}`);
+});
+
+t("regression 0.2.2: damage over a raised area flattens it to the ground first (every level and kind that flattened), a pit then goes DENT_DEPTH below the GROUND, not below the roof", () => {
+  const w = 300, h = 150, sigma = slopeSigma(w, h), ground = 9 / 255, roof = 0.8, rim = 10, lo = pitCode(ground), lut = codeLut(lo);
+  const q = new Uint8Array(w * h).fill(Math.round(ground * 255));
+  for (let y = 10; y < 140; y++) for (let x = 10; x < 290; x++) q[y * w + x] = Math.round(roof * 255);   // a building over the whole middle
+  const g = slopeMap(Float32Array.from(q, (b) => b / 255), w, h, sigma);
+  const tx = (cx) => Math.floor((geo.ox + cx * geo.mpx - map.x) / 2), ty = (cy) => Math.floor((geo.oy + cy * geo.mpx - map.y) / 2);
+  const mid = ty(25) * w + tx(50);
+  for (const type of FLAT_TYPES) for (const level of [2, 3]) {
+    const k = holeKind(byte(level, type)), cells = new Uint8Array(MW * MH);
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) if ((x + 0.5 - 50) ** 2 + (y + 0.5 - 25) ** 2 < 64) cells[y * MW + x] = k;
+    const code = isPit(k) ? lo : 0, L = codeLut(code);
+    const P = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change: { x0: 0, y0: 0, x1: MW - 1, y1: MH - 1 }, ground, lo: code, sigma, rim });
+    const r = patchRegion(P.job), live = Uint8Array.from(q, (b) => L[b]);
+    writeRect(live, w, P.write, r.q);
+    const H = (i) => byteH(live[i], code), want = isPit(k) ? ground - DENT_DEPTH : ground;
+    assert.ok(Math.abs(H(mid) - want) < 1 / 255, `${type} ${level}: middle ${H(mid)}, want ${want} (not roof ${roof} - ${isPit(k) ? DENT_DEPTH : 0})`);
+    let edge = ty(25) * w + tx(50 + 12); while (Math.abs(H(edge) - roof) < 1e-6) edge--;   // the first texel inside the rim
+    assert.ok(H(edge) <= ground + 1e-9 && ground - H(edge) < 0.02, `${type} ${level}: the rim at the ground, shallow (${H(edge)})`);
+    assert.ok(Math.abs(r.low - want) < 1 / 255, `${type} ${level}: low ${r.low}`);
+    const out = ty(25) * w + tx(50 + 12);
+    assert.ok(Math.abs(H(out) - roof) < 1 / 255, `${type} ${level}: the roof outside the damage stays`);
+  }
+  void lut;
 });
 
 t("flat-floor test sees sunk blocks (pits lean too), not a byte of floor noise", () => {
@@ -335,9 +363,10 @@ t("shape: the dent follows the drawn outline (lobes past the cells, inlets kept)
   assert.equal(live[T(CX - 11, CY)], groundQ, "a plate that stays: at the ground, not sunk");
   assert.equal(live[T(CX, CY - 12)], hByte(ground + LIP_RISE), "the heaved lip over the hole: raised");
   assert.equal(live[T(CX, CY - 15)], q[T(CX, CY - 15)], "the lip on a roof outside the hole: the roof");
-  assert.equal(live[T(CX - 2, CY + 6)], hByte(q[T(CX - 2, CY + 6)] / 255 - DENT_DEPTH), "the floor: full depth (plain code: clamped at 0)");
+  assert.equal(live[T(CX - 2, CY + 6)], hByte(ground - DENT_DEPTH), "the floor: full depth below the ground, not below the roof (plain code: clamped at 0)");
   // the bowl's slope runs to the drawn rim (here the inlet), not to the brush cells: shallower next to the inlet
-  assert.ok(q[T(CX + 2, CY + 2)] - live[T(CX + 2, CY + 2)] < q[T(CX - 2, CY + 6)] - live[T(CX - 2, CY + 6)] && live[T(CX + 2, CY + 2)] < q[T(CX + 2, CY + 2)]);
+  { const lo = pitCode(ground), o = patchRegion({ ...P.job, lo }), L = Uint8Array.from(q, (b) => codeLut(lo)[b]); writeRect(L, w, P.write, o.q);
+    assert.ok(L[T(CX + 2, CY + 2)] > L[T(CX - 2, CY + 6)] && L[T(CX + 2, CY + 2)] < hByte(ground, lo), "(in the signed code, not clamped)"); }
   // without a shape: the cells, as before (the same as no shapeOf)
   const P0 = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, ground, sigma, rim, reach, shapeOf: () => null });
   const P1 = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, ground, sigma, rim, reach });

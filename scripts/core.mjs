@@ -124,7 +124,7 @@ export const quantize = (v) => Math.round(clamp(v, 0, 1) * 255);
 
 /**
  * The LIVE depth's byte code (dev/destruction.md §11): height = lo + byte * (1 - lo) / 255 (the shader: mix(lo, 1, r)). lo = 0 is
- * the plain code (byte / 255 = quantize): every scene without crater pits. A crater pit dents its surface below 0
+ * the plain code (byte / 255 = quantize): every scene without crater pits. A crater pit digs below the ground, below 0 on a low ground
  * (drape-core.mjs DENT_DEPTH), so a scene with pits gets lo = codeLo(ground, -DENT_DEPTH) < 0 for its live bytes, once, kept until
  * the next load. The base bytes (the paint tower's B, drape.mjs' untouched copy) stay plain; only the live R8 texture and the
  * readers of it (the shaders' uLo, info.lo on the CPU) use the code.

@@ -9,8 +9,8 @@
 //   damage changes), so PIXI never walks thousands of shards for bounds. No filter when nothing is in view, or (parallax only)
 //   when everything in view lies on flat ground.
 // - Flatten and pits (owner decision 1, changed 2026-11-29, dev/destruction.md §10): damage of type blast / collapse / flood at
-//   level 2 brings the depth down to the ground, at level 3 (crater) dents the surface (drape-core holeKind / holeHeight:
-//   shallow at the rim, DENT_DEPTH below the local surface in the middle, rimTexels to full depth): the ruin stops leaning, the
+//   level 2 brings the depth down to the ground, at level 3 (crater) brings it down to the ground and digs a pit below it
+//   (drape-core holeKind / holeHeight: shallow at the rim, DENT_DEPTH below the ground in the middle, rimTexels to full depth): the ruin stops leaning, the
 //   crater is a hole. Pits lower the march range (v.pitLow, kept until the next load) and, reaching below 0, need the signed code
 //   of the live bytes (v.info.lo, core.mjs byteH; owner 2026-12-02, dev/destruction.md §11): the first pit of a scene recodes the
 //   whole live depth once (from the untouched copy, in the frame its patch lands), kept until the next load. Applied at the

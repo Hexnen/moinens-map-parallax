@@ -1,9 +1,10 @@
 // Destruction layer x parallax (dev/destruction.md), pure parts (no PIXI, no Foundry; Node tests dev/test-drape.mjs).
 // moinen-maps' damage layers are draped on the scene's depth with the tile filter (one pass per layer), so damage rides with the
 // roof it lies on and is lit like the map. Damage of the kinds that take a building down (blast / collapse / flood) changes the
-// depth (owner 2026-11-29, dev/destruction.md §10): level 2 (smashed) flattens it to the ground, level 3 (crater) dents its surface
-// (owner 2026-12-02, §11: DENT_DEPTH below the surface it lies on in the middle, shallow at the rim; below 0 where the surface is
-// low, so the live bytes of such a scene use a signed code, core.mjs byteH / codeLo). These helpers: which mask bytes are holes of which kind, mask cells
+// depth (owner 2026-11-29, dev/destruction.md §10): level 2 (smashed) flattens it to the ground, level 3 (crater) flattens it to
+// the ground too and digs a pit below that (owner 2026-12-02, §11: DENT_DEPTH below the scene's ground in the middle, shallow at
+// the rim; a roof is flattened first, never dented; below 0 where the ground is low, so the live bytes of such a scene use a
+// signed code, core.mjs byteH / codeLo). These helpers: which mask bytes are holes of which kind, mask cells
 // -> depth texels, the changed rectangle between two hole sets, the depth / slope patch of a rectangle, and the screen rectangle
 // of the layer's filter.
 // The SHAPE (owner 2026-12-02 "it should respect the shape"): when moinen-maps offers depthLink.shape, the holes are read from the
@@ -33,9 +34,10 @@ export const LIP_RISE = 0.03;
 /** moinen-maps depthLink.shape raster bits above the mask byte. */
 export const SHAPE_BITS = Object.freeze({ PLATE: 32, LIP: 64 });
 /**
- * Depth of a crater's dent in the middle, depth units below the surface it lies on (owner 2026-12-02, dev/destruction.md §11: "-0.5",
- * the same for every kind and measured from the local floor: a pit on a roof dents the roof; 0.5 units = 1.1 squares). The
- * lowest live height is then -DENT_DEPTH (a dent into height 0): the code of a scene with pits, core.mjs codeLo.
+ * Depth of a crater's pit in the middle, depth units below the scene's GROUND (owner 2026-12-02, dev/destruction.md §11: "-0.5",
+ * the same for every kind; whatever stands there is flattened to the ground first, as before, then the pit goes below it: a
+ * crater on a roof ends at ground - 0.5, never roof - 0.5; 0.5 units = 1.1 squares). The lowest live height is then
+ * ground - DENT_DEPTH >= -DENT_DEPTH: the code of a scene with pits, core.mjs codeLo.
  */
 export const DENT_DEPTH = 0.5;
 /**
@@ -191,8 +193,9 @@ export function pitDistance(flags, w, h, cap) {
 
 /**
  * The height (depth units) a hole of kind `k` leaves at a texel of base height `h` (`s` = 0 at the pit's rim .. 1 at full depth).
- * Flat: min(h, ground). Pit: h - DENT_DEPTH * smoothstep(s) (the local surface dented, owner 2026-12-02). Lip: ground + LIP_RISE
- * (at most `hi`, the depth's top); ridge: at least that. Neither raises a texel below the ground (a painted canal stays).
+ * Flat: min(h, ground). Pit: min(h, ground - DENT_DEPTH * smoothstep(s)): flattened to the ground, then dug below it (owner
+ * 2026-12-02); a roof falls into the pit, a painted canal deeper than the pit keeps its depth. Lip: ground + LIP_RISE (at most
+ * `hi`, the depth's top); ridge: at least that. Neither raises a texel below the ground (a painted canal stays).
  */
 export function holeHeight(k, h, ground, s = 1, hi = 1) {
   if (!k) return h;
@@ -201,8 +204,9 @@ export function holeHeight(k, h, ground, s = 1, hi = 1) {
     const t = Math.max(ground, Math.min(hi, ground + LIP_RISE));
     return k === HOLE.LIP ? t : Math.max(h, t);
   }
-  if (isPit(k)) { const e = s <= 0 ? 0 : s >= 1 ? 1 : s * s * (3 - 2 * s); return h - DENT_DEPTH * e; }
-  return h < ground ? h : ground;
+  let t = ground;
+  if (isPit(k)) { const e = s <= 0 ? 0 : s >= 1 ? 1 : s * s * (3 - 2 * s); t = ground - DENT_DEPTH * e; }
+  return h < t ? h : t;
 }
 
 /**
