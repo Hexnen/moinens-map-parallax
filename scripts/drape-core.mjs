@@ -1,8 +1,9 @@
 // Destruction layer x parallax (dev/destruction.md), pure parts (no PIXI, no Foundry; Node tests dev/test-drape.mjs).
 // moinen-maps' damage layers are draped on the scene's depth with the tile filter (one pass per layer), so damage rides with the
 // roof it lies on and is lit like the map. Damage of the kinds that take a building down (blast / collapse / flood) changes the
-// depth (owner 2026-11-29, dev/destruction.md §10): level 2 (smashed) flattens it to the ground, level 3 (crater) digs a pit
-// below the ground (a bowl: soft rim, deepest in the middle). These helpers: which mask bytes are holes of which kind, mask cells
+// depth (owner 2026-11-29, dev/destruction.md §10): level 2 (smashed) flattens it to the ground, level 3 (crater) dents its surface
+// (owner 2026-12-02, §11: DENT_DEPTH below the surface it lies on in the middle, shallow at the rim; below 0 where the surface is
+// low, so the live bytes of such a scene use a signed code, core.mjs byteH / codeLo). These helpers: which mask bytes are holes of which kind, mask cells
 // -> depth texels, the changed rectangle between two hole sets, the depth / slope patch of a rectangle, and the screen rectangle
 // of the layer's filter.
 // The SHAPE (owner 2026-12-02 "it should respect the shape"): when moinen-maps offers depthLink.shape, the holes are read from the
@@ -10,6 +11,7 @@
 // painted mask cells; the cells still tell what changed and when. Without it (an older moinen-maps) the cells as before.
 import { blur3, decodeSlope, encodeSlope } from "./light.mjs";
 import { sceneToScreenRect } from "./tiles.mjs";
+import { hByte, codeLo, codeLut } from "./core.mjs";
 
 /** The contract version of moinen-maps' api.destruction.depthLink this module reads. */
 export const LINK_VERSION = 1;
@@ -17,7 +19,7 @@ export const LINK_VERSION = 1;
 export const FLAT_TYPES = Object.freeze(["blast", "collapse", "flood"]);
 /**
  * Hole kinds per cell (1 byte): 0 none, FLAT = level 2 of a FLAT_TYPES type (down to the ground), BLAST / COLLAPSE / FLOOD =
- * level 3 of that type (a pit below the ground, PIT_DEPTH deep in the middle).
+ * level 3 of that type (a pit: its surface dented, DENT_DEPTH deep in the middle).
  */
 export const HOLE = Object.freeze({ NONE: 0, FLAT: 1, BLAST: 2, COLLAPSE: 3, FLOOD: 4, LIP: 5, RIDGE: 6 });
 /** A pit kind (a bowl below the ground)? LIP / RIDGE (the shape's heaved plates) are not. */
@@ -31,14 +33,20 @@ export const LIP_RISE = 0.03;
 /** moinen-maps depthLink.shape raster bits above the mask byte. */
 export const SHAPE_BITS = Object.freeze({ PLATE: 32, LIP: 64 });
 /**
- * Depth of a crater's pit in the middle, depth units below the ground, per hole kind (agent's choice, dev/destruction.md §10):
- * a blast digs the whole range the brush may (depth-paint P9: 0.3 = ~2/3 of a square), a collapse leaves rubble in its cellar,
- * a flood washes a shallow basin. Never below 0 (the bottom of the depth).
+ * Depth of a crater's dent in the middle, depth units below the surface it lies on (owner 2026-12-02, dev/destruction.md §11: "-0.5",
+ * the same for every kind and measured from the local floor: a pit on a roof dents the roof; 0.5 units = 1.1 squares). The
+ * lowest live height is then -DENT_DEPTH (a dent into height 0): the code of a scene with pits, core.mjs codeLo.
  */
-export const PIT_DEPTH = Object.freeze([0, 0, 0.3, 0.2, 0.12]);
-/** The pit's slope from the rim to full depth: this many grid squares (smoothstep), at most PIT_RIM_MAX depth texels. */
-export const PIT_RIM_SQ = 0.75;
-export const PIT_RIM_MAX = 32;
+export const DENT_DEPTH = 0.5;
+/**
+ * The dent's profile: smoothstep of the distance to the pit's rim over this many grid squares (at most PIT_RIM_MAX depth texels),
+ * so the edges stay shallow (the first tenth of a square sinks ~0.015) and the full depth is reached only that far inside: the
+ * middle of a crater about two squares across.
+ */
+export const PIT_RIM_SQ = 1;
+export const PIT_RIM_MAX = 128;
+/** The code (core.mjs codeLo) of live bytes that hold pits, for a scene ground. */
+export const pitCode = (ground) => codeLo(ground, -DENT_DEPTH);
 const TYPE_PIT = [HOLE.BLAST, HOLE.COLLAPSE, 0, HOLE.FLOOD];   // type index 0 blast, 1 collapse, 3 flood (2 = other)
 
 /** The hole kind of a moinen-maps mask byte (level = bits 0-1, type = bits 2-4). */
@@ -49,8 +57,13 @@ export function holeKind(b) {
 }
 /** Does a moinen-maps mask byte change the depth? */
 export const isHoleByte = (b) => holeKind(b) !== HOLE.NONE;
-/** How deep a hole kind goes (none < flat < the pits by depth): a deeper kind is an "addition" (waits for its entry). */
-const rankOf = (k) => (k ? 1 + PIT_DEPTH[k] : 0);
+/** How deep a hole kind goes (none < flat < a pit): a deeper kind is an "addition" (waits for its entry). */
+const rankOf = (k) => (!k ? 0 : isPit(k) ? 2 : 1);
+/** Does a hole set hold a pit (then its live bytes need the signed code, pitCode)? */
+export function hasPit(cells) {
+  if (cells) for (let i = 0; i < cells.length; i++) if (isPit(cells[i])) return true;
+  return false;
+}
 
 /**
  * The hole kind of a shape raster byte (depthLink.shape): the mask byte's kind; a plate that stays at the surface over a hole is
@@ -177,51 +190,54 @@ export function pitDistance(flags, w, h, cap) {
 }
 
 /**
- * The height byte a hole of kind `k` leaves at a texel of base byte `b` (`s` = 0 at the pit's rim .. 1 at full depth).
- * Flat: min(b, ground). Pit: min(b, ground - PIT_DEPTH * smoothstep(s)), not below 0: a painted roof falls into the pit, a
- * painted canal deeper than the pit keeps its depth. Lip: ground + LIP_RISE (at most `hiQ`, the depth's top); ridge: at least that.
- * Neither raises a texel below the ground (a painted canal stays).
+ * The height (depth units) a hole of kind `k` leaves at a texel of base height `h` (`s` = 0 at the pit's rim .. 1 at full depth).
+ * Flat: min(h, ground). Pit: h - DENT_DEPTH * smoothstep(s) (the local surface dented, owner 2026-12-02). Lip: ground + LIP_RISE
+ * (at most `hi`, the depth's top); ridge: at least that. Neither raises a texel below the ground (a painted canal stays).
  */
-export function holeByte(k, b, groundQ, s = 1, hiQ = 255) {
-  if (!k) return b;
+export function holeHeight(k, h, ground, s = 1, hi = 1) {
+  if (!k) return h;
   if (k === HOLE.LIP || k === HOLE.RIDGE) {
-    if (b < groundQ) return b;
-    const t = Math.max(groundQ, Math.min(hiQ, groundQ + Math.round(LIP_RISE * 255)));
-    return k === HOLE.LIP ? t : Math.max(b, t);
+    if (h < ground) return h;
+    const t = Math.max(ground, Math.min(hi, ground + LIP_RISE));
+    return k === HOLE.LIP ? t : Math.max(h, t);
   }
-  let t = groundQ;
-  if (isPit(k)) { const e = s <= 0 ? 0 : s >= 1 ? 1 : s * s * (3 - 2 * s); t = Math.max(0, groundQ - Math.round(PIT_DEPTH[k] * 255 * e)); }
-  return b < t ? b : t;
+  if (isPit(k)) { const e = s <= 0 ? 0 : s >= 1 ? 1 : s * s * (3 - 2 * s); return h - DENT_DEPTH * e; }
+  return h < ground ? h : ground;
 }
 
 /**
- * The depth (and slope) of a rectangle with its holes applied, from the UNTOUCHED values (holeByte; pits shaped by the distance
- * to their rim, `rim` texels to full depth); the slope map gets the slopes of the change added (the blur is linear:
- * slope(blur(S + D)) = slope(blur(S)) + slope(blur(D)), D = the height change), so texels far from a hole keep their bytes
- * exactly and the worker's smooth slopes are not replaced by ones made from 8-bit heights.
- * job = {q0: R8 (rw x rh), g0: RG8 or null, flags (rw x rh hole kinds), rw, rh, groundQ, hiQ (the depth's top byte), sigma, rim,
+ * The depth (and slope) of a rectangle with its holes applied, from the UNTOUCHED (plain) bytes (holeHeight; pits shaped by the
+ * distance to their rim, `rim` texels to full depth), written in the live code `lo` (core.mjs hByte; 0 = plain); the slope map
+ * gets the slopes of the change added (the blur is linear: slope(blur(S + D)) = slope(blur(S)) + slope(blur(D)), D = the height
+ * change), so texels far from a hole keep their bytes exactly and the worker's smooth slopes are not replaced by ones made from
+ * 8-bit heights.
+ * job = {q0: R8 plain (rw x rh), g0: RG8 or null, flags (rw x rh hole kinds), rw, rh, ground, hi (the depth's top), lo, sigma, rim,
  * out: {x, y, w, h} inside the rect}. The rect must reach `rim` (+ the slope reach with g0) beyond `out` (patchJob).
- * @returns {{q: Uint8Array, g: Uint8Array|null, holes: number, low: number}} the `out` rect's new bytes (out.w x out.h, and x2
- *   for g), the changed texels, the lowest new byte in `out` (255 when none changed)
+ * @returns {{q: Uint8Array, g: Uint8Array|null, holes: number, low: number|null}} the `out` rect's new live bytes (out.w x out.h,
+ *   and x2 for g), the changed texels, the lowest new height in `out` (null when none changed)
  */
-export function patchRegion({ q0, g0 = null, flags, rw, rh, groundQ, hiQ = 255, sigma, rim = 0, out }) {
-  const q = new Uint8Array(out.w * out.h), g = g0 ? new Uint8Array(out.w * out.h * 2) : null;
-  let holes = 0, D = null, low = 255, pits = false;
-  for (let i = 0; i < flags.length; i++) if (isPit(flags[i])) { pits = true; break; }
-  const dist = pits && rim > 0 ? pitDistance(flags, rw, rh, rim) : null;
-  const nq = new Uint8Array(q0);
+export function patchRegion({ q0, g0 = null, flags, rw, rh, ground, hi = 1, lo = 0, sigma, rim = 0, out }) {
+  const q = new Uint8Array(out.w * out.h), g = g0 ? new Uint8Array(out.w * out.h * 2) : null, lut = codeLut(lo);
+  let holes = 0, D = null, low = null;
+  const dist = rim > 0 && hasPit(flags) ? pitDistance(flags, rw, rh, rim) : null;
+  const nh = new Float32Array(rw * rh).fill(NaN);   // (the new height of each changed texel; NaN = untouched)
   for (let i = 0; i < flags.length; i++) {
     const k = flags[i];
     if (!k) continue;
-    const t = holeByte(k, q0[i], groundQ, dist ? dist[i] / rim : 1, hiQ);
-    if (t === q0[i]) continue;
-    nq[i] = t;
+    const h0 = q0[i] / 255, t = holeHeight(k, h0, ground, dist ? dist[i] / rim : 1, hi);
+    if (hByte(t, lo) === lut[q0[i]]) continue;
+    nh[i] = t;
     holes++;
-    if (g0) (D ??= new Float32Array(rw * rh))[i] = (t - q0[i]) / 255;
+    if (g0) (D ??= new Float32Array(rw * rh))[i] = t - h0;
   }
   for (let y = 0; y < out.h; y++) {
     const s = (out.y + y) * rw + out.x, o = y * out.w;
-    for (let x = 0; x < out.w; x++) { const t = nq[s + x]; q[o + x] = t; if (t !== q0[s + x] && t < low) low = t; }
+    for (let x = 0; x < out.w; x++) {
+      const t = nh[s + x];
+      if (t !== t) { q[o + x] = lut[q0[s + x]]; continue; }
+      q[o + x] = hByte(t, lo);
+      if (low === null || t < low) low = t;
+    }
   }
   if (!g0) return { q, g, holes, low };
   if (!D) { for (let y = 0; y < out.h; y++) g.set(g0.subarray(((out.y + y) * rw + out.x) * 2, ((out.y + y) * rw + out.x + out.w) * 2), y * out.w * 2); return { q, g, holes, low }; }
@@ -285,13 +301,14 @@ export function shapeTexels(shape, map, tw, th, r, fallback = null) {
 }
 
 /**
- * The whole job of one patch (patchRects): the depth tw x th read from the untouched arrays over `read`; the hole kinds from the
+ * The whole job of one patch (patchRects): the depth tw x th read from the untouched (plain) arrays over `read`, written in code
+ * `lo`; the hole kinds from the
  * drawn shape when there is one (`shape`: a depthLink.shape raster over `read`, or `shapeOf(sceneRect)` that gives it), else from
  * `cells` = the target hole set.
  * @returns {{write, read, job, shapeMs}} job = patchRegion's input (q0 / g0 / flags of `read`, out = `write` inside it); shapeMs =
  *   the time the hole kinds took (the shape asked for and sampled)
  */
-export function patchJob({ q, g = null, tw, th, cells, mw, mh, geo, map, change, groundQ, hiQ = 255, sigma, rim = 0, reach = 0, shape = null, shapeOf = null }) {
+export function patchJob({ q, g = null, tw, th, cells, mw, mh, geo, map, change, ground, hi = 1, lo = 0, sigma, rim = 0, reach = 0, shape = null, shapeOf = null }) {
   const { write, read } = patchRects({ tw, th, geo, map, change, sigma, rim, slope: !!g, reach });
   const t0 = performance.now();
   shape ??= shapeOf?.(texelsToScene(read, map, tw, th)) ?? null;
@@ -299,7 +316,7 @@ export function patchJob({ q, g = null, tw, th, cells, mw, mh, geo, map, change,
   const flags = shape?.data ? shapeTexels(shape, map, tw, th, read, cellFlags) : cellFlags;
   return {
     write, read, shapeMs: performance.now() - t0,
-    job: { q0: readRect(q, tw, read), g0: g ? readRect(g, tw, read, 2) : null, flags, rw: read.w, rh: read.h, groundQ, hiQ, sigma, rim,
+    job: { q0: readRect(q, tw, read), g0: g ? readRect(g, tw, read, 2) : null, flags, rw: read.w, rh: read.h, ground, hi, lo, sigma, rim,
       out: { x: write.x - read.x, y: write.y - read.y, w: write.w, h: write.h } }
   };
 }

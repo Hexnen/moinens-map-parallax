@@ -9,9 +9,12 @@
 //   damage changes), so PIXI never walks thousands of shards for bounds. No filter when nothing is in view, or (parallax only)
 //   when everything in view lies on flat ground.
 // - Flatten and pits (owner decision 1, changed 2026-11-29, dev/destruction.md §10): damage of type blast / collapse / flood at
-//   level 2 brings the depth down to the ground, at level 3 (crater) digs a pit below it (drape-core holeKind / holeByte: a
-//   bowl, PIT_DEPTH deep, rimTexels of slope): the ruin stops leaning, the crater is a hole. Pits lower the march range
-//   (v.pitLow, kept until the next load). Applied at the scene load in the worker (before the upload),
+//   level 2 brings the depth down to the ground, at level 3 (crater) dents the surface (drape-core holeKind / holeHeight:
+//   shallow at the rim, DENT_DEPTH below the local surface in the middle, rimTexels to full depth): the ruin stops leaning, the
+//   crater is a hole. Pits lower the march range (v.pitLow, kept until the next load) and, reaching below 0, need the signed code
+//   of the live bytes (v.info.lo, core.mjs byteH; owner 2026-12-02, dev/destruction.md §11): the first pit of a scene recodes the
+//   whole live depth once (from the untouched copy, in the frame its patch lands), kept until the next load. Applied at the
+//   scene load in the worker (before the upload),
 //   then per change of the shown hole set: a new crater when its entry starts, an undone / erased one at once (decision 3).
 //   Each change patches only the changed rectangle (worker job "patch", a texSubImage2D of it); the untouched bytes are kept
 //   (copied once, on scenes with holes) to restore from.
@@ -28,9 +31,10 @@
 //   patch over its read rect; the write rect grows by holes().reach (how far an outline leaves its cells). An area whose outline
 //   becomes known later ("shaped") is patched again. Nothing per frame.
 import {
-  linkUsable, holeCells, holeDiff, holesBoth, patchJob, patchRects, texelsToScene, writeRect, updateBlocks, screenArea, viewScene, rimTexels
+  linkUsable, holeCells, holeDiff, holesBoth, patchJob, patchRects, texelsToScene, writeRect, updateBlocks, screenArea, viewScene, rimTexels,
+  hasPit, pitCode
 } from "./drape-core.mjs";
-import { capPx } from "./core.mjs";
+import { capPx, hByte, codeLut } from "./core.mjs";
 import { tilePadding, flatUnder } from "./tiles.mjs";
 import { slopeSigma } from "./light.mjs";
 
@@ -136,7 +140,7 @@ export function createDrape(host) {
       const area = bounds ? screenArea(bounds, viewT, { w: sw, h: sh }, pad) : null;
       // parallax only: damage on flat ground (and that far around) would not change at all
       const map = host.mapRect();
-      flat = !!area && !v.d.light && !!v.blocks && flatUnder(v.blocks, v.info.w, v.info.h, bounds, map, cap / zoom + 2, Math.round(v.info.ground * 255));
+      flat = !!area && !v.d.light && !!v.blocks && flatUnder(v.blocks, v.info.w, v.info.h, bounds, map, cap / zoom + 2, hByte(v.info.ground, v.info.lo));
       if (area && !flat) attach(objs, L.objs, area); else detach(objs);
     }
     // the effects layer: only while an entry plays (and a moment after), over the whole screen
@@ -213,20 +217,31 @@ export function createDrape(host) {
     try {
       const t0 = performance.now(), base = v.base, slope = v.slopeBase, tw = v.info.w, th = v.info.h;
       pristine ??= { q: base.resource.data.slice(), g: slope ? slope.resource.data.slice() : null };
+      // the first pit of this depth: every live byte goes to the signed code (from the untouched copy, which has no holes: the
+      // patch then covers every hole of `cells`)
+      const lo0 = v.info.lo ?? 0, lo = hasPit(cells) ? Math.min(lo0, pitCode(v.info.ground)) : lo0, recode = lo < lo0;
+      if (recode) change = holeDiff(null, cells, g.mw);
       const P = patchJob({
         q: pristine.q, g: slope ? pristine.g : null, tw, th, cells, mw: g.mw, mh: g.mh, geo: g, map: host.mapRect(), change,
-        groundQ: Math.round(v.info.ground * 255), hiQ: Math.round((v.info.hMax ?? 1) * 255), sigma: slopeSigma(tw, th), rim: rimOf(tw), reach,
+        ground: v.info.ground, hi: v.info.hMax ?? 1, lo, sigma: slopeSigma(tw, th), rim: rimOf(tw), reach,
         shapeOf: cells ? shapeOf : null
       });
       if (!(P.write.w > 0 && P.write.h > 0)) { applied = cells; geo = g; return; }
       const r = await host.runJob("patch", P.job);
-      if (current !== api || v.base !== base) return;
+      if (current !== api || v.base !== base || (v.info.lo ?? 0) !== lo0) return;
+      const all = { x: 0, y: 0, w: tw, h: th };
+      if (recode) {
+        const lut = codeLut(lo), q = base.resource.data, q0 = pristine.q;
+        for (let i = 0; i < q.length; i++) q[i] = lut[q0[i]];
+        if (slope && pristine.g) slope.resource.data.set(pristine.g);
+        v.info.lo = lo;
+      }
       writeRect(base.resource.data, tw, P.write, r.q);
-      host.uploadRect(canvas.app.renderer, base, P.write);
-      if (slope && r.g) { writeRect(slope.resource.data, tw, P.write, r.g, 2); host.uploadRect(canvas.app.renderer, slope, P.write); }
-      updateBlocks(v.blocks, base.resource.data, tw, th, P.write);
+      host.uploadRect(canvas.app.renderer, base, recode ? all : P.write);
+      if (slope && r.g) { writeRect(slope.resource.data, tw, P.write, r.g, 2); host.uploadRect(canvas.app.renderer, slope, recode ? all : P.write); }
+      updateBlocks(v.blocks, base.resource.data, tw, th, recode ? all : P.write);
       // a pit below everything so far: the march range reaches it at once (and keeps it: v.pitLow, until the next load)
-      if (r.low < 255) { const lo = r.low / 255; if (!(v.pitLow <= lo)) v.pitLow = lo; if (lo < v.info.hMin) v.info.hMin = lo; }
+      if (r.low !== null) { const h = r.low; if (!(v.pitLow <= h)) v.pitLow = h; if (h < v.info.hMin) v.info.hMin = h; }
       for (const e of v.tiles?.values() ?? []) e.key = "";   // (raised tiles: their height is read again)
       v.depthRev = (v.depthRev | 0) + 1;                     // (tokens standing still: the height under them is read again)
       applied = cells; geo = g;

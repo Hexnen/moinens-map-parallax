@@ -89,7 +89,8 @@ uniform float uAlpha;         // the tile mesh's alpha (its off-screen sources o
 uniform float uTileH;         // < 0: draped on the map; else a raised tile, rigid and flat at this height` : ""}
 out vec4 fragColor;
 uniform sampler2D uSampler;   // the background as drawn (premultiplied)
-uniform sampler2D uDepth;     // R8 heights at map uv (1 = near)
+uniform sampler2D uDepth;     // R8 heights at map uv (1 = near), in the live code: height = mix(uLo, 1, byte)
+uniform float uLo;            // the code's bottom (0 plain; < 0 with crater pits below 0: core.mjs byteH)
 uniform sampler2D uMap;       // the ${tile ? "tile's" : "background"} texture (off-screen sources only)
 uniform vec4 inputSize;
 uniform vec4 inputClamp;
@@ -112,7 +113,7 @@ uniform float uZR;            // screen px per height unit
 uniform vec3 uLightCol;       // colour * strength * fade
 uniform float uAmb;           // 1 - shade * fade
 ` : ""}
-float H(vec2 uv){ return textureLod(uDepth, uv, 0.0).r; }
+float H(vec2 uv){ return mix(uLo, 1.0, textureLod(uDepth, uv, 0.0).r); }
 vec2 uvOf(vec2 d){ return vMapUv + vec2(uS2U.x * d.x + uS2U.z * d.y, uS2U.y * d.x + uS2U.w * d.y); }
 // the ray search (ai-gen parallax-march.mjs via api.parallaxLib): from uHMax down to uHMin, the sample of height h at s - L (h - g)
 ${lib("parallax").marchGlsl({ name: "march", params: "vec2 L", at: (hh) => `uvOf(-L * (${hh} - uGround))`, maxSteps: MAX_STEPS, bisect: BISECT })}
@@ -150,7 +151,8 @@ ${tile ? `  if (uTileH >= 0.0) {
 ${tile ? "  }\n" : ""}  vec4 c = src(d, gx, gy);
   // steep edges (edge-core.mjs edgeStep / pictureAgrees): the side of a tall thing reads the roof folded down (a wall) or the
   // ground mirrored across the foot instead of one edge texel stretched; only pixels the march found on such a side
-  if (uEdge > 0.5 && hit >= 0.0) {
+  // (hit: the march's -1.0 = none; every hit lies in [uHMin, uHMax], and uHMin >= the code's bottom > -1)
+  if (uEdge > 0.5 && hit >= uHMin) {
     vec2 u = L / max(m, 1e-6);
     float kpx = ${PROBE_TEXELS.toFixed(1)} / max(uTexPerPx, 1e-4);
     float top = max(hitTop, H(uvOf(d + u * kpx))), foot = min(h, H(uvOf(d - u * kpx)));
@@ -341,7 +343,7 @@ export function filterClass() {
       super(VS, fragmentSource(light), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(),
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
-        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
+        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uLo: info.lo ?? 0, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
         ...(light ? {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
@@ -371,7 +373,7 @@ export function filterClass() {
         u.uCenter[0] = s.cx; u.uCenter[1] = s.cy;
         u.uKZ = s.kz; u.uCap = s.cap;
         // (the march range follows the depth: a GM painting above the old top, a new save; depth-paint.md §5.1)
-        u.uHMin = this.info.hMin; u.uHMax = this.info.hMax;
+        u.uHMin = this.info.hMin; u.uHMax = this.info.hMax; u.uLo = this.info.lo ?? 0;
         u.uMap = mesh._texture;
         if (this.light) {
           const l = s.light;
@@ -407,7 +409,7 @@ export function tileFilterClass() {
       super(VS_TILE, fragmentSource(light, true), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uAlpha: 1, uTileH: -1,
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
-        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
+        uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uLo: info.lo ?? 0, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
         ...(light ? {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
@@ -438,7 +440,7 @@ export function tileFilterClass() {
         u.uTexPerPx = s.texPerPx;
         u.uCenter[0] = s.cx; u.uCenter[1] = s.cy;
         u.uKZ = s.kz; u.uCap = s.cap;
-        u.uHMin = this.info.hMin; u.uHMax = this.info.hMax;
+        u.uHMin = this.info.hMin; u.uHMax = this.info.hMax; u.uLo = this.info.lo ?? 0;
         u.uMap = this.container ? PIXI.Texture.EMPTY : mesh._texture;
         u.uAlpha = this.container ? 0 : mesh.worldAlpha ?? 1;
         u.uTileH = this.container ? -1 : this.tileH;

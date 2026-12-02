@@ -5,7 +5,7 @@
 // token on a roof moves with the roof and a token on the street stays with the street. ai-gen's own token tilt (a filter on the
 // token picture) runs inside that moved picture: the two compose. No filter, no GPU pass: a pivot per token per frame.
 
-import { leanAt, clamp } from "./core.mjs";
+import { leanAt, clamp, byteH } from "./core.mjs";
 import { RELIEF_SQUARES } from "./light.mjs";
 
 /** Share of the token's side (centred) whose heights decide where it stands (the median of them: an edge or a noisy texel does not lift it). */
@@ -24,7 +24,7 @@ export const SHIFT_EPS = 0.01;
  * inside the central FOOT_SHARE of its footprint (centre cx, cy and size sw x sh, scene px). Pits count (a token in a crater
  * sinks with it). Off the map = `ground`. `quant` = the quantile taken (0.5 = the median; per-token "top" mode: TOP_QUANT).
  */
-export function footHeight(q, w, h, cx, cy, sw, sh, mapRect, ground = 0, share = FOOT_SHARE, budget = FOOT_BUDGET, quant = 0.5) {
+export function footHeight(q, w, h, cx, cy, sw, sh, mapRect, ground = 0, share = FOOT_SHARE, budget = FOOT_BUDGET, quant = 0.5, lo = 0) {
   if (!q || !(w > 0) || !(h > 0) || !(mapRect?.w > 0) || !(mapRect?.h > 0)) return ground;
   const tx = w / mapRect.w, ty = h / mapRect.h;
   const hw = Math.max(0, (Number(sw) || 0) * share / 2), hh = Math.max(0, (Number(sh) || 0) * share / 2);
@@ -40,7 +40,7 @@ export function footHeight(q, w, h, cx, cy, sw, sh, mapRect, ground = 0, share =
   if (!n) return ground;
   const half = (n - 1) * quant;
   let acc = 0;
-  for (let b = 0; b < 256; b++) { acc += hist[b]; if (acc > half) return b / 255; }
+  for (let b = 0; b < 256; b++) { acc += hist[b]; if (acc > half) return byteH(b, lo); }
   return ground;
 }
 

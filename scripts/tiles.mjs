@@ -4,6 +4,7 @@
 // and a tile over a raised object leans and is lit like that object; tile and background share one displacement field (no
 // seams, no swimming). These helpers pick which tiles get a filter this frame (visible, not opted out, over the map, on screen)
 // and build the screen px -> map uv matrix of the background mesh that the tile program needs.
+import { byteH } from "./core.mjs";
 
 /** The per-tile opt-out flag (tile configuration, Appearance tab). */
 export const TILE_OFF_KEY = "tileOff";
@@ -86,10 +87,10 @@ export const tilePadding = (capPx) => (capPx > 0 ? Math.ceil(capPx) + 2 : 0);
 export const isRaised = (elevation, levelBottom = 0) => Number(elevation) > (Number.isFinite(Number(levelBottom)) ? Number(levelBottom) : 0);
 
 /**
- * Highest depth (0..1) of the R8 heights `q` (w x h, map uv) inside a scene rect, given the map's scene rect; never below
+ * Highest depth (0..1) of the R8 heights `q` (w x h, map uv; live code `lo`, core.mjs byteH) inside a scene rect, given the map's scene rect; never below
  * `ground`. Sub-sampled to at most ~`budget` reads (the depth is smooth at that scale; runs once per tile and placement).
  */
-export function raisedHeight(q, w, h, rect, mapRect, ground = 0, budget = 4096) {
+export function raisedHeight(q, w, h, rect, mapRect, ground = 0, budget = 4096, lo = 0) {
   if (!q || !(w > 0) || !(h > 0) || !(mapRect?.w > 0) || !(mapRect?.h > 0)) return ground;
   const u0 = (rect.x - mapRect.x) / mapRect.w, v0 = (rect.y - mapRect.y) / mapRect.h;
   const u1 = (rect.x + rect.w - mapRect.x) / mapRect.w, v1 = (rect.y + rect.h - mapRect.y) / mapRect.h;
@@ -99,7 +100,7 @@ export function raisedHeight(q, w, h, rect, mapRect, ground = 0, budget = 4096) 
   const step = Math.max(1, Math.floor(Math.sqrt(((x1 - x0 + 1) * (y1 - y0 + 1)) / budget)));
   let m = 0;
   for (let y = y0; y <= y1; y += step) for (let x = x0; x <= x1; x += step) if (q[y * w + x] > m) m = q[y * w + x];
-  return Math.max(ground, m / 255);
+  return Math.max(ground, byteH(m, lo));
 }
 
 /** Block size (depth texels) of the coarse max grid the worker bakes for the flat-floor test. */

@@ -123,6 +123,33 @@ export function snapFloor(d, ground, lo = 0.03, hi = 0.10) {
 export const quantize = (v) => Math.round(clamp(v, 0, 1) * 255);
 
 /**
+ * The LIVE depth's byte code (dev/destruction.md §11): height = lo + byte * (1 - lo) / 255 (the shader: mix(lo, 1, r)). lo = 0 is
+ * the plain code (byte / 255 = quantize): every scene without crater pits. A crater pit dents its surface below 0
+ * (drape-core.mjs DENT_DEPTH), so a scene with pits gets lo = codeLo(ground, -DENT_DEPTH) < 0 for its live bytes, once, kept until
+ * the next load. The base bytes (the paint tower's B, drape.mjs' untouched copy) stay plain; only the live R8 texture and the
+ * readers of it (the shaders' uLo, info.lo on the CPU) use the code.
+ */
+export const byteH = (b, lo = 0) => (lo ? lo + (b * (1 - lo)) / 255 : b / 255);
+/** A height -> its byte in code lo (lo = 0: quantize). */
+export const hByte = (h, lo = 0) => Math.round(clamp((h - lo) / (1 - lo), 0, 1) * 255);
+/**
+ * The code that reaches down to `low` (< 0; else 0, the plain code) with the ground on a byte exactly (flat floor texels decode
+ * to the ground itself: nothing on the floor moves): at most `low`, by less than one byte step.
+ */
+export function codeLo(ground, low) {
+  if (!(low < 0) || !(ground < 1)) return 0;
+  const g = Math.ceil(((ground - low) / (1 - low)) * 255 - 1e-9);
+  return (ground - g / 255) / (1 - g / 255);
+}
+const luts = new Map();
+/** Plain byte -> byte in code lo (256 entries; one per code, kept). */
+export function codeLut(lo) {
+  let t = luts.get(lo);
+  if (!t) { t = new Uint8Array(256); for (let b = 0; b < 256; b++) t[b] = hByte(b / 255, lo); luts.set(lo, t); }
+  return t;
+}
+
+/**
  * Size of the depth texture for a map of mapW x mapH px. "full": small maps (longer side <= FULL_RES_UP_TO) at their own size,
  * bigger ones at half the side; "light": half of that again. Never above DEPTH_MAX_SIDE on the longer side, never above the
  * GPU's MAX_TEXTURE_SIZE (`maxTex`), at least 1 px.

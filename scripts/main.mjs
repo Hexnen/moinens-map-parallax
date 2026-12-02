@@ -553,8 +553,9 @@ async function load(v) {
   stats.loads++;
   v.times.decode = performance.now() - td;
   v.times.workerMs = r.ms;
-  v.info = { w: r.w, h: r.h, ground: r.ground, groundAuto: r.groundAuto, hMin: r.hMin, hMax: r.hMax, srcW: r.srcW, srcH: r.srcH, mapW, mapH, align };
-  v.pitLow = r.pitLow ?? 1;   // (moinen-maps crater pits: the lowest byte they left; every later range keeps reaching it)
+  v.info = { w: r.w, h: r.h, ground: r.ground, groundAuto: r.groundAuto, hMin: r.hMin, hMax: r.hMax, srcW: r.srcW, srcH: r.srcH, mapW, mapH, align,
+    lo: r.lo ?? 0 };   // (lo: the live bytes' code, core.mjs byteH; < 0 once crater pits dent below 0, drape.mjs)
+  v.pitLow = r.pitLow ?? 1;   // (moinen-maps crater pits: the lowest height they left; every later range keeps reaching it)
   v.times.slopeMs = r.slopeMs;
   v.blocks = r.blocks ?? null;
   v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));

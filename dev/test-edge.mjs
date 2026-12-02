@@ -84,7 +84,7 @@ t("picture test: smooth in between (no hard switch at a threshold)", () => {
 t("the shader carries the edge step and the picture test in every program variant, with the twin's numbers", () => {
   for (const light of [false, true]) for (const tile of [false, true]) {
     const s = fragmentSource(light, tile);
-    assert.ok(s.includes("uniform float uEdge;") && s.includes("uEdge > 0.5 && hit >= 0.0") && s.includes("if (uEdge < 1.5)"), `${light} ${tile}`);
+    assert.ok(s.includes("uniform float uEdge;") && s.includes("uEdge > 0.5 && hit >= uHMin") && s.includes("if (uEdge < 1.5)"), `${light} ${tile}`);
     assert.ok(s.includes("smoothstep(0.050, 0.120,") && s.includes("smoothstep(0.150, 0.300,") && s.includes("(2.0 * kpx)") && s.includes("(4.0 * kpx)"));
     assert.ok(!s.includes("uEdgeStr"), "no strength uniform");
     assert.ok(!/\$\{|undefined|[(,=] *NaN/.test(s), "no unexpanded template");

@@ -6,6 +6,7 @@ import { uploadRect } from "./filter.mjs";
 import { slopeSigma } from "./light.mjs";
 import { writeRect, updateBlocks, slopeReach, growRect } from "./drape-core.mjs";
 import { cleanEntry } from "./depth-edit-core.mjs";
+import { codeLut } from "./core.mjs";
 
 /**
  * deps = { view(): the live view or null, depth(): the Depth layer's controller or null, urlOf(path, rev), refresh(why),
@@ -29,6 +30,12 @@ export function createEditsLive({ view, depth, urlOf, refresh, runJob, uploadByt
   function copyRect(src, dst, w, r, ch) {
     for (let y = 0; y < r.h; y++) { const a = ((r.y + y) * w + r.x) * ch; dst.set(src.subarray(a, a + r.w * ch), a); }
   }
+  /** copyRect of plain base bytes into live bytes of code `lo` (core.mjs byteH; 0 = a plain copy). */
+  function liveRect(src, dst, w, r, lo) {
+    if (!lo) { copyRect(src, dst, w, r, 1); return; }
+    const lut = codeLut(lo);
+    for (let y = 0; y < r.h; y++) for (let i = (r.y + y) * w + r.x, e = i + r.w; i < e; i++) dst[i] = lut[src[i]];
+  }
 
   /**
    * The tower's only writer of the live depth (design §3.1, risk 6): texel rect `r` of the base bytes changed (`q` = its new
@@ -42,7 +49,7 @@ export function createEditsLive({ view, depth, urlOf, refresh, runJob, uploadByt
     // a patch in flight was made from the base before this write and lands over its whole (grown) rect: patch this rect again
     // after it (live 2026-11-29: the last rows of a stroke next to a crater came back 1-5 bytes stale until the next load)
     if (pr && v.drape.inFlight()) v.drape.repatch(r);
-    if (src !== live) copyRect(src, live, tw, r, 1);
+    if (src !== live) liveRect(src, live, tw, r, v.info.lo ?? 0);
     uploadRect(canvas.app.renderer, v.base, r);
     updateBlocks(v.blocks, live, tw, v.info.h, r);
     for (const e of v.tiles?.values() ?? []) e.key = "";   // (raised tiles read their height again)

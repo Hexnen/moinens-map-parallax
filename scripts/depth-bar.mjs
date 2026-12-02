@@ -243,7 +243,7 @@ export function createBar(MODULE_ID, ctl, host) {
     const M = o?.width ? screenToUv(wt, o.width, o.height, m.anchor?.x ?? 0, m.anchor?.y ?? 0) : null;
     if (!M) { probe.hidden = true; return; }
     const s = { x: p.x - view.left, y: p.y - view.top };
-    const heightAt = (pt) => { const uv = applyMat(M, pt.x, pt.y); return sampleLinear(qd, info.w, info.h, uv.x, uv.y); };
+    const heightAt = (pt) => { const uv = applyMat(M, pt.x, pt.y); return sampleLinear(qd, info.w, info.h, uv.x, uv.y, info.lo); };
     // the surface the GM sees: leaning with the map, unless a flat preview covers it
     const fs = host.frameState(), shown = ctl.wanted();
     const lean = fs?.kz > 0 && (!shown || shown.lean) ? fs : null;
@@ -253,7 +253,7 @@ export function createBar(MODULE_ID, ctl, host) {
     // with a paint session: its 16-bit heights, and what the model made there
     const ps = ctl.session(), tp = { x: uv.x * info.w, y: uv.y * info.h };
     const hp = ps?.phase === "ready" ? ps.heightAt(tp) : null;
-    const h = hp ?? probeMedian(qd, info.w, info.h, uv.x, uv.y);
+    const h = hp ?? probeMedian(qd, info.w, info.h, uv.x, uv.y, undefined, info.lo);
     if (h === null) { probe.hidden = true; return; }
     const d = host.distance(), u = units(), gen = hp !== null ? ps.generatedAt(tp) : null;
     probe.textContent = gen !== null && Math.abs(gen - h) > 0.5 / 255

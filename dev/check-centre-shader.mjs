@@ -11,25 +11,28 @@
 //
 // On a flat floor the parallax moves nothing and the light must look exactly as without the parallax, at every pixel. Two
 // contrasting settings per zoom: the trigger (auto-like ground 9 / 255, range bottom 0 = a pit somewhere) and the control
-// (range bottom = the floor, as without craters); zoom 3 (the owner's closest) and 0.5.
+// (range bottom = the floor, as without craters); zoom 3 (the owner's closest) and 0.5. And the signed code of a scene whose crater
+// pits dent below 0 (owner 2026-12-02, dev/destruction.md §11): the floor's byte in the code (core.mjs hByte / drape-core pitCode),
+// uLo < 0 and the range bottom at the code's bottom (-0.5): the floor must stay exactly still there too.
 import "./aigen-libs.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { startHeadless, closeBrowser, session, firstPage, exeOf } from "../../moinen-maps/dev/lib/browser.mjs";
 import { VS, fragmentSource } from "../scripts/filter.mjs";
-import { MAX_STEPS, kFor, capPx, CAP_DEFAULT } from "../scripts/core.mjs";
+import { MAX_STEPS, kFor, capPx, CAP_DEFAULT, hByte } from "../scripts/core.mjs";
+import { pitCode } from "../scripts/drape-core.mjs";
 import { lightUniforms, cleanLight } from "../scripts/light.mjs";
 
 const arg = (k, d) => (process.argv.includes(`--${k}`) ? process.argv[process.argv.indexOf(`--${k}`) + 1] : d);
 const W = 640, H = 480, TW = 256, TH = 256, GRID = 46, STRENGTH = 0.3, FLOOR = 9;
 
 // the per-case uniforms, as main.mjs filterState / filter.mjs apply compute them for this camera (the map centred, `zoom`)
-function uniformsFor({ zoom, hMin, parallax }) {
+function uniformsFor({ zoom, hMin, parallax, lo = 0 }) {
   const L = lightUniforms(cleanLight({ light: true, lightStrength: 0.6, lightShade: 0 }), GRID, zoom);
   return {
     uS2U: [1 / (zoom * TW), 0, 0, 1 / (zoom * TH)], uCenter: [W / 2, H / 2], uTexPerPx: 1 / zoom, uMaxSteps: MAX_STEPS, uEdge: 1,
     uKZ: parallax ? kFor(STRENGTH, GRID) * zoom : 0, uCap: parallax ? capPx(CAP_DEFAULT, W, H) : 0,
-    uGround: FLOOR / 255, uHMin: hMin, uHMax: 1,
+    uGround: FLOOR / 255, uHMin: hMin, uHMax: 1, uLo: lo,
     uDepthSize: [TW, TH], uLightS: [W / 2, H / 2], uLightR: L.radius, uLightZ: L.lz, uZR: L.zr, uLightCol: L.col, uAmb: L.amb,
     // otherMatrix: input uv -> map uv (column-major)
     otherMatrix: [W / (zoom * TW), 0, 0, 0, H / (zoom * TH), 0, 0.5 - W / (2 * zoom * TW), 0.5 - H / (2 * zoom * TH), 1]
@@ -57,7 +60,7 @@ const PAGE = async (VS, FS, W, H, TW, TH, FLOOR, cases) => {
     map[i] = v; map[i + 1] = 0.9 * v; map[i + 2] = 0.75 * v; map[i + 3] = 255;
   }
   const tMap = tex(TW, TH, gl.RGBA8, gl.RGBA, map);
-  const tDepth = tex(TW, TH, gl.R8, gl.RED, new Uint8Array(TW * TH).fill(FLOOR));
+  const depths = new Map(), depthOf = (b) => { if (!depths.has(b)) depths.set(b, tex(TW, TH, gl.R8, gl.RED, new Uint8Array(TW * TH).fill(b))); return depths.get(b); };
   const tSlope = tex(TW, TH, gl.RG8, gl.RG, new Uint8Array(TW * TH * 2).fill(128));
   const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -66,7 +69,7 @@ const PAGE = async (VS, FS, W, H, TW, TH, FLOOR, cases) => {
   gl.uniformMatrix3fv(U("projectionMatrix"), false, [2 / W, 0, 0, 0, 2 / H, 0, -1, -1, 1]);
   gl.uniform4f(U("inputSize"), W, H, 1 / W, 1 / H); gl.uniform4f(U("outputFrame"), 0, 0, W, H);
   gl.uniform4f(U("inputClamp"), 0.5 / W, 0.5 / H, 1 - 0.5 / W, 1 - 0.5 / H);
-  [["uDepth", tDepth], ["uMap", tMap], ["uSlope", tSlope]].forEach(([n, t], i) => { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(U(n), 1 + i); });
+  [["uDepth", depthOf(FLOOR)], ["uMap", tMap], ["uSlope", tSlope]].forEach(([n, t], i) => { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(U(n), 1 + i); });
   // the input (the floor as drawn on screen): drawn by the same camera into a W x H texture
   const tIn = tex(W, H, gl.RGBA8, gl.RGBA, null);
   const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tIn, 0);
@@ -89,6 +92,8 @@ precision highp float; in vec2 v; uniform sampler2D T; out vec4 o; void main(){ 
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tMap); gl.uniform1i(gl.getUniformLocation(blit, "T"), 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbOut); gl.useProgram(p);
+    const tD = depthOf(c.depth);   // (made first: tex() binds on its own unit)
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tD);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tIn); gl.uniform1i(U("uSampler"), 0);
     for (const [k, v] of Object.entries(u)) {
       const l = U(k); if (!l) continue;
@@ -107,15 +112,16 @@ precision highp float; in vec2 v; uniform sampler2D T; out vec4 o; void main(){ 
 };
 
 const cases = [];
-for (const zoom of [3, 0.5]) for (const [set, hMin] of [["pit", 0], ["noPit", FLOOR / 255]]) for (const parallax of [true, false]) {
-  cases.push({ name: `z${zoom}-${set}-${parallax ? "par" : "flat"}`, zoom, set, parallax, u: uniformsFor({ zoom, hMin, parallax }) });
+const LO = pitCode(FLOOR / 255);
+for (const zoom of [3, 0.5]) for (const [set, hMin, lo] of [["pit", 0, 0], ["noPit", FLOOR / 255, 0], ["neg", LO, LO]]) for (const parallax of [true, false]) {
+  cases.push({ name: `z${zoom}-${set}-${parallax ? "par" : "flat"}`, zoom, set, parallax, depth: hByte(FLOOR / 255, lo), u: uniformsFor({ zoom, hMin, parallax, lo }) });
 }
 const { b, port } = await startHeadless({ kind: "mmpx-shader", exe: exeOf("chs"), args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist", "about:blank"] });
 let fail = 0;
 try {
   const s = await session((await firstPage(port)).webSocketDebuggerUrl);
   const r = await s.send("Runtime.evaluate", {
-    expression: `(${PAGE.toString()})(${JSON.stringify(VS)}, ${JSON.stringify(fragmentSource(true))}, ${W}, ${H}, ${TW}, ${TH}, ${FLOOR}, ${JSON.stringify(cases.map(({ name, u }) => ({ name, u })))})`,
+    expression: `(${PAGE.toString()})(${JSON.stringify(VS)}, ${JSON.stringify(fragmentSource(true))}, ${W}, ${H}, ${TW}, ${TH}, ${FLOOR}, ${JSON.stringify(cases.map(({ name, u, depth }) => ({ name, u, depth })))})`,
     awaitPromise: true, returnByValue: true
   });
   s.close();
@@ -134,9 +140,15 @@ try {
     }
     return { bad, worst, n };
   };
-  for (const zoom of [3, 0.5]) for (const set of ["pit", "noPit"]) {
+  const what = { pit: "range bottom 0 (a crater pit), floor at the auto ground 9/255", noPit: "range bottom = the floor", neg: `signed code (uLo ${LO.toFixed(4)}, floor byte ${hByte(FLOOR / 255, LO)}), range bottom ${LO.toFixed(4)} (pits below 0)` };
+  for (const zoom of [3, 0.5]) for (const set of ["pit", "noPit", "neg"]) {
     const c = cmp(px[`z${zoom}-${set}-par`], px[`z${zoom}-${set}-flat`]);
-    ok(c.bad === 0, `zoom ${zoom}, ${set === "pit" ? "range bottom 0 (a crater pit), floor at the auto ground 9/255" : "range bottom = the floor"}: parallax + light = light alone on a flat floor around the centre (${c.bad} / ${c.n} px differ by > 2, worst ${c.worst})`);
+    ok(c.bad === 0, `zoom ${zoom}, ${what[set]}: parallax + light = light alone on a flat floor around the centre (${c.bad} / ${c.n} px differ by > 2, worst ${c.worst})`);
+  }
+  // the signed code shows the same floor as the plain one (the same light, the same picture)
+  for (const zoom of [3, 0.5]) {
+    const c = cmp(px[`z${zoom}-neg-par`], px[`z${zoom}-noPit-par`]);
+    ok(c.bad === 0, `zoom ${zoom}: the floor in the signed code = the floor in the plain code (${c.bad} / ${c.n} px differ by > 2, worst ${c.worst})`);
   }
   const dir = arg("shots", null);
   if (dir) {

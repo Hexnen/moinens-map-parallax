@@ -106,7 +106,7 @@ export function createSession(host, v, ctl) {
   function anchorAt(s, mp) {
     const fs = host.frameState(), q = v.base?.resource?.data, info = v.info;
     if (!fs || !(fs.kz > 0) || !q) return { x: 0, y: 0 };
-    const heightAt = (p) => { const uv = applyMat(mp.M, p.x, p.y); return sampleLinear(q, info.w, info.h, uv.x, uv.y); };
+    const heightAt = (p) => { const uv = applyMat(mp.M, p.x, p.y); return sampleLinear(q, info.w, info.h, uv.x, uv.y, info.lo); };
     const hit = hitSurface(s, fs, heightAt, { ground: info.ground, hMin: info.hMin, hMax: info.hMax, texPerPx: mp.texPerPx });
     return { x: hit.src.x - s.x, y: hit.src.y - s.y };
   }

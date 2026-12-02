@@ -58,7 +58,7 @@ export function createTokensLive({ current, tokensOn, frameState, mapRect }) {
       if (fresh) {
         e.key = key; e.rev = v.depthRev;
         const top = e.cfg.mode === "top";
-        e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground, top ? TOP_SHARE : FOOT_SHARE, FOOT_BUDGET, top ? TOP_QUANT : 0.5);
+        e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground, top ? TOP_SHARE : FOOT_SHARE, FOOT_BUDGET, top ? TOP_QUANT : 0.5, v.info.lo);
         e.elevH = elevHeight(doc.elevation, bottom, distance, ground);
       }
       e.h = easeHeight(e.h, heightFor(e.cfg, e.mapH, e.elevH, ground, distance), e.tH ? now - e.tH : 0);

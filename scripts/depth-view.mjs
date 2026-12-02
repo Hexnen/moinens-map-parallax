@@ -34,6 +34,7 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uDepth;
+uniform float uLo;            // the live code's bottom (filter.mjs H: height = mix(uLo, 1, byte))
 uniform int uMode;
 uniform int uRamp;
 uniform float uBlend;
@@ -45,6 +46,7 @@ uniform int uHasDiff;
 uniform vec2 uTexel;
 uniform float uShadeK;
 ${RAMP_GLSL}
+float D(vec2 uv){ return mix(uLo, 1.0, texture(uDepth, uv).r); }
 const vec3 PIT = vec3(0.15, 0.40, 1.0);
 // a line of about w px around each integer of x (constant width at every zoom)
 float line(float x, float w){
@@ -55,11 +57,11 @@ float line(float x, float w){
 void main(void){
   if (uMode == 7) {
     // central differences over 2 texels (linear filtering: the 8-bit steps blur a little), Lambert from the north-west, 45 deg up
-    float hl = texture(uDepth, vUv - vec2(uTexel.x, 0.0)).r, hr = texture(uDepth, vUv + vec2(uTexel.x, 0.0)).r;
-    float hu = texture(uDepth, vUv - vec2(0.0, uTexel.y)).r, hd = texture(uDepth, vUv + vec2(0.0, uTexel.y)).r;
+    float hl = D(vUv - vec2(uTexel.x, 0.0)), hr = D(vUv + vec2(uTexel.x, 0.0));
+    float hu = D(vUv - vec2(0.0, uTexel.y)), hd = D(vUv + vec2(0.0, uTexel.y));
     vec3 n = normalize(vec3((hl - hr) * uShadeK, (hu - hd) * uShadeK, 2.0));
     float l = clamp(dot(n, normalize(vec3(-1.0, -1.0, 1.4))), 0.0, 1.0);
-    float h0 = texture(uDepth, vUv).r;
+    float h0 = D(vUv);
     vec3 c = vec3(0.18 + 0.82 * l);
     if (h0 < uGround - 0.5 / 255.0) c = mix(c, PIT, 0.45);
     fragColor = vec4(c * uBlend, uBlend);
@@ -74,7 +76,7 @@ void main(void){
     fragColor = vec4(c * a, a);
     return;
   }
-  float h = texture(uDepth, vUv).r;
+  float h = D(vUv);
   float x = h - uGround;
   float t = clamp(x / max(uHMax - uGround, 1.0 / 255.0), 0.0, 1.0);
   const float EPS = 0.5 / 255.0;
@@ -111,7 +113,7 @@ export function createPreview(host, v) {
     .addAttribute("aUvs", new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2)
     .addIndex([0, 1, 2, 0, 2, 3]);
   const shader = PIXI.Shader.from(VS, FS, {
-    uDepth: v.depthTex, uMode: 1, uRamp: 0, uBlend: 0.6, uGround: v.info.ground, uHMax: v.info.hMax, uStep: 0.1, uDiff: v.depthTex, uHasDiff: 0,
+    uDepth: v.depthTex, uLo: v.info.lo ?? 0, uMode: 1, uRamp: 0, uBlend: 0.6, uGround: v.info.ground, uHMax: v.info.hMax, uStep: 0.1, uDiff: v.depthTex, uHasDiff: 0,
     uTexel: new Float32Array([1 / v.info.w, 1 / v.info.h]), uShadeK: 1
   });
   const mesh = new PIXI.Mesh(geometry, shader);
@@ -187,7 +189,7 @@ export function createPreview(host, v) {
   function sync() {
     if (dead) return;
     if (frames++ % 30 === 0 || !mesh.parent) place();
-    u.uGround = v.info.ground; u.uHMax = v.info.hMax;
+    u.uGround = v.info.ground; u.uHMax = v.info.hMax; u.uLo = v.info.lo ?? 0;
     let dt = opts.mode === "diff" ? v.paint?.diffTexture() ?? null : null;
     if (opts.mode === "clean" && clean.state === "upload") {
       uploadStep(r, clean.base, 1 << 19);

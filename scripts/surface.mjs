@@ -57,7 +57,7 @@ export function createSurface({ view, frameState, mapRect, stage, grid }) {
     const v = view(), q = v?.base?.resource?.data;
     if (!v?.info || !q || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     const s = Number(size) > 0 ? Number(size) : (grid() || 100) * POINT_SQUARES;
-    return footHeight(q, v.info.w, v.info.h, x, y, s, s, mapRect(), v.info.ground, 1, POINT_BUDGET);
+    return footHeight(q, v.info.w, v.info.h, x, y, s, s, mapRect(), v.info.ground, 1, POINT_BUDGET, 0.5, v.info.lo);
   };
   const api = {
     version: SURFACE_VERSION,

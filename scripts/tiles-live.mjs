@@ -1,7 +1,7 @@
 // Tiles on the live view (tiles.mjs): before each render, the tiles that need it carry their own tile filter. C7 (2026-11-30):
 // split out of main.mjs (its "tiles" section; the prerender hook, mapRect and the moinen-maps link stay there).
 import { MODULE_ID } from "./main.mjs";
-import { capPx } from "./core.mjs";
+import { capPx, hByte } from "./core.mjs";
 import { program, tileFilterClass, warmProgram } from "./filter.mjs";
 import { tileOptedOut, tileSceneRect, tileWanted, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
 
@@ -35,7 +35,7 @@ export function createTilesLive({ current, live, frameState }) {
     // (padding from the settings, not frameState: that is read in the filters' apply, after the transforms of this frame)
     const cap = v.d.parallax || v.parLin > 0 ? capPx(v.d.cap, sw, sh) : 0, pad = tilePadding(cap);
     // parallax only: a tile on flat ground (and that far around) would not change at all; it gets no filter
-    const flatSkip = !v.d.light && v.blocks, margin = cap / Math.max(1e-3, viewT.zoom) + 2, groundQ = Math.round(v.info.ground * 255);
+    const flatSkip = !v.d.light && v.blocks, margin = cap / Math.max(1e-3, viewT.zoom) + 2, groundQ = hByte(v.info.ground, v.info.lo);
     const seen = v.tileSeen ??= new Set(), present = v.tilePresent ??= new Set();
     seen.clear(); present.clear();
     let n = 0;
@@ -58,7 +58,7 @@ export function createTilesLive({ current, live, frameState }) {
       if (e.key !== key) {
         e.key = key;
         e.filter.tileH = isRaised(doc?.elevation, canvas.level?.elevation?.bottom ?? 0)
-          ? raisedHeight(v.base.resource.data, v.info.w, v.info.h, rect, mapR, v.info.ground) : -1;
+          ? raisedHeight(v.base.resource.data, v.info.w, v.info.h, rect, mapR, v.info.ground, undefined, v.info.lo) : -1;
       }
       if (e.mesh !== mesh || !mesh.filters?.includes(e.filter)) attachTile(e, mesh);
       n++;

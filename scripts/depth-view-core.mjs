@@ -2,7 +2,7 @@
 // steps, the ramps (JS twins of the shader's, for the legend and the tests), the probe under the cursor (which surface the GM
 // sees there when the map leans: the shader's own ray search, core.mjs marchHeight) and the key-clash check. No PIXI, no
 // Foundry: tested in Node (dev/test-depth-view.mjs).
-import { clamp, leanAt, marchHeight, stepsFor, sourceAt } from "./core.mjs";
+import { clamp, leanAt, marchHeight, stepsFor, sourceAt, byteH } from "./core.mjs";
 import { RELIEF_SQUARES } from "./light.mjs";
 
 /** Preview modes (phase 1; "diff" = phase 2: what the GM painted, needs a paint session; "clean" = phase 3: what the clean-up
@@ -142,17 +142,17 @@ export function rampCss(name, n = 9) {
 
 // ------------------------------------------------------------------ probe
 
-/** Linear sample of 8-bit heights `q` (w x h) at uv like the GPU (texel centres, clamped edges), 0..1. */
-export function sampleLinear(q, w, h, u, v) {
+/** Linear sample of 8-bit heights `q` (w x h, code `lo`: core.mjs byteH) at uv like the GPU (texel centres, clamped edges). */
+export function sampleLinear(q, w, h, u, v, lo = 0) {
   if (!q || !(w > 0) || !(h > 0)) return 0;
   const x = clamp(u * w - 0.5, 0, w - 1), y = clamp(v * h - 0.5, 0, h - 1);
   const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(w - 1, x0 + 1), y1 = Math.min(h - 1, y0 + 1), fx = x - x0, fy = y - y0;
   const a = q[y0 * w + x0], b = q[y0 * w + x1], c = q[y1 * w + x0], d = q[y1 * w + x1];
-  return ((a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy) / 255;
+  return byteH((a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy, lo);
 }
 
-/** Median height (0..1) of the texels within `r` texels of uv (off the map: null). */
-export function probeMedian(q, w, h, u, v, r = PROBE_R) {
+/** Median height of the texels within `r` texels of uv (off the map: null; code `lo` as sampleLinear). */
+export function probeMedian(q, w, h, u, v, r = PROBE_R, lo = 0) {
   if (!q || !(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null;
   const cx = Math.min(w - 1, Math.floor(u * w)), cy = Math.min(h - 1, Math.floor(v * h)), vals = [];
   for (let y = Math.max(0, cy - r); y <= Math.min(h - 1, cy + r); y++) {
@@ -161,7 +161,7 @@ export function probeMedian(q, w, h, u, v, r = PROBE_R) {
     }
   }
   vals.sort((a, b) => a - b);
-  return vals[vals.length >> 1] / 255;
+  return byteH(vals[vals.length >> 1], lo);
 }
 
 /**

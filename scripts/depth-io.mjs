@@ -14,7 +14,8 @@ import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
 import { slopeMap, slopeSigma, blur3, encodeSlope } from "./light.mjs";
 import { blockMax } from "./tiles.mjs";
-import { holeDiff, patchJob, patchRegion, writeRect, slopeReach } from "./drape-core.mjs";
+import { holeDiff, patchJob, patchRegion, writeRect, slopeReach, hasPit, pitCode } from "./drape-core.mjs";
+import { codeLut } from "./core.mjs";
 import {
   EditLayer, to16, LUT, H16, applyEdits, composeRect, decodeRGBA, encodeRGBA, changedTiles, toGrid, growRect, mergeRects, histOf, rangeOf
 } from "./depth-edit-core.mjs";
@@ -282,21 +283,24 @@ export function transferables(r) {
 
 /**
  * The holes of `job.holes` ({cells, mw, mh, geo, map, sigma, rim, reach, shape: the drawn shape over the patch's read rect or null})
- * applied in place in r.q / r.g (flat ground / pits).
- * @returns {{pristine?, holeMs?, holeTexels?, pitLow?}} pitLow = the lowest byte the holes left (the march range must reach it)
+ * applied in place in r.q / r.g (flat ground / pits). With a pit the whole r.q goes to the signed code first (core.mjs codeLo,
+ * drape-core pitCode): r.lo.
+ * @returns {{pristine?, holeMs?, holeTexels?, pitLow?, lo?}} pitLow = the lowest height the holes left (the march range must reach
+ *   it); pristine = the plain bytes
  */
 function flattenAll(r, job) {
   const H = job.holes, change = holeDiff(null, H.cells, H.mw);
   if (!change) return {};
-  const t0 = performance.now(), groundQ = Math.round(r.ground * 255);
+  const t0 = performance.now(), lo = hasPit(H.cells) ? pitCode(r.ground) : 0;
   const pristine = { q: r.q.slice(), g: r.g ? r.g.slice() : null };
-  const P = patchJob({ q: pristine.q, g: pristine.g, tw: job.w, th: job.h, cells: H.cells, mw: H.mw, mh: H.mh, geo: H.geo, map: H.map, change, groundQ,
-    hiQ: Number.isFinite(r.hMax) ? Math.round(r.hMax * 255) : 255, sigma: H.sigma, rim: H.rim ?? 0, reach: H.reach ?? 0, shape: H.shape ?? null });
+  if (lo) { const lut = codeLut(lo); for (let i = 0; i < r.q.length; i++) r.q[i] = lut[r.q[i]]; }
+  const P = patchJob({ q: pristine.q, g: pristine.g, tw: job.w, th: job.h, cells: H.cells, mw: H.mw, mh: H.mh, geo: H.geo, map: H.map, change,
+    ground: r.ground, hi: Number.isFinite(r.hMax) ? r.hMax : 1, lo, sigma: H.sigma, rim: H.rim ?? 0, reach: H.reach ?? 0, shape: H.shape ?? null });
   const out = patchRegion(P.job);
   writeRect(r.q, job.w, P.write, out.q);
   if (out.g) writeRect(r.g, job.w, P.write, out.g, 2);
-  const res = { pristine, holeMs: performance.now() - t0, holeTexels: out.holes };
-  if (out.low < 255) { res.pitLow = out.low / 255; if (res.pitLow < r.hMin) r.hMin = res.pitLow; }
+  const res = { pristine, holeMs: performance.now() - t0, holeTexels: out.holes, lo };
+  if (out.low !== null) { res.pitLow = out.low; if (res.pitLow < r.hMin) r.hMin = res.pitLow; }
   return res;
 }
 
