@@ -1,0 +1,153 @@
+// node dev/check-centre-shader.mjs [--shots <dir>] — the map program (scripts/filter.mjs VS + fragmentSource(light), with the
+// ray search of ai-gen's parallax-march.mjs as the page gets it) drawn with plain WebGL2 in chrome-headless-shell (GPU, ANGLE
+// D3D11) over a synthetic flat floor, the cursor light at the viewport centre. No Foundry, no PIXI.
+//
+// The bug it guards (owner 2026-12-02, "Warehouse Interior"): a circle at the viewport centre - with the light a pale dot and
+// ring in a checkerboard disc, without it a slight shift. Cause: the floor sat at the auto ground (9 / 255) while a crater pit
+// had taken the march range down to 0; near the camera axis the march takes few steps, so the floor is met only at the LAST
+// step, which the GPU (top - range * n / n through a rounded 1 / n) put a hair below 0, and the march's `hit < 0` read that
+// hit as "no hit": those pixels got height 0 (under the floor) - shifted by L * ground, and in their own shadow (the per-texel
+// dither of the shadow march = the checkerboard) - in rings of the step counts that are not powers of two.
+//
+// On a flat floor the parallax moves nothing and the light must look exactly as without the parallax, at every pixel. Two
+// contrasting settings per zoom: the trigger (auto-like ground 9 / 255, range bottom 0 = a pit somewhere) and the control
+// (range bottom = the floor, as without craters); zoom 3 (the owner's closest) and 0.5.
+import "./aigen-libs.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { startHeadless, closeBrowser, session, firstPage, exeOf } from "../../moinen-maps/dev/lib/browser.mjs";
+import { VS, fragmentSource } from "../scripts/filter.mjs";
+import { MAX_STEPS, kFor, capPx, CAP_DEFAULT } from "../scripts/core.mjs";
+import { lightUniforms, cleanLight } from "../scripts/light.mjs";
+
+const arg = (k, d) => (process.argv.includes(`--${k}`) ? process.argv[process.argv.indexOf(`--${k}`) + 1] : d);
+const W = 640, H = 480, TW = 256, TH = 256, GRID = 46, STRENGTH = 0.3, FLOOR = 9;
+
+// the per-case uniforms, as main.mjs filterState / filter.mjs apply compute them for this camera (the map centred, `zoom`)
+function uniformsFor({ zoom, hMin, parallax }) {
+  const L = lightUniforms(cleanLight({ light: true, lightStrength: 0.6, lightShade: 0 }), GRID, zoom);
+  return {
+    uS2U: [1 / (zoom * TW), 0, 0, 1 / (zoom * TH)], uCenter: [W / 2, H / 2], uTexPerPx: 1 / zoom, uMaxSteps: MAX_STEPS, uEdge: 1,
+    uKZ: parallax ? kFor(STRENGTH, GRID) * zoom : 0, uCap: parallax ? capPx(CAP_DEFAULT, W, H) : 0,
+    uGround: FLOOR / 255, uHMin: hMin, uHMax: 1,
+    uDepthSize: [TW, TH], uLightS: [W / 2, H / 2], uLightR: L.radius, uLightZ: L.lz, uZR: L.zr, uLightCol: L.col, uAmb: L.amb,
+    // otherMatrix: input uv -> map uv (column-major)
+    otherMatrix: [W / (zoom * TW), 0, 0, 0, H / (zoom * TH), 0, 0.5 - W / (2 * zoom * TW), 0.5 - H / (2 * zoom * TH), 1]
+  };
+}
+
+const PAGE = async (VS, FS, W, H, TW, TH, FLOOR, cases) => {
+  const cv = new OffscreenCanvas(W, H), gl = cv.getContext("webgl2", { premultipliedAlpha: true, antialias: false });
+  const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+  const p = gl.createProgram();
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
+  gl.bindAttribLocation(p, 0, "aVertexPosition"); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const tex = (w, h, ifmt, fmt, data) => {
+    // (on a spare unit: the units 0..3 hold the program's samplers)
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, w, h, 0, fmt, gl.UNSIGNED_BYTE, data);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return t;
+  };
+  // a textured floor (a shift shows), the input = that texture as the screen sees it; flat depth (the floor), flat slopes
+  const map = new Uint8Array(TW * TH * 4);
+  for (let y = 0; y < TH; y++) for (let x = 0; x < TW; x++) {
+    const i = (y * TW + x) * 4, v = 150 + 60 * Math.sin(x * 0.9) * Math.cos(y * 0.7);
+    map[i] = v; map[i + 1] = 0.9 * v; map[i + 2] = 0.75 * v; map[i + 3] = 255;
+  }
+  const tMap = tex(TW, TH, gl.RGBA8, gl.RGBA, map);
+  const tDepth = tex(TW, TH, gl.R8, gl.RED, new Uint8Array(TW * TH).fill(FLOOR));
+  const tSlope = tex(TW, TH, gl.RG8, gl.RG, new Uint8Array(TW * TH * 2).fill(128));
+  const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.useProgram(p);
+  const U = (n) => gl.getUniformLocation(p, n);
+  gl.uniformMatrix3fv(U("projectionMatrix"), false, [2 / W, 0, 0, 0, 2 / H, 0, -1, -1, 1]);
+  gl.uniform4f(U("inputSize"), W, H, 1 / W, 1 / H); gl.uniform4f(U("outputFrame"), 0, 0, W, H);
+  gl.uniform4f(U("inputClamp"), 0.5 / W, 0.5 / H, 1 - 0.5 / W, 1 - 0.5 / H);
+  [["uDepth", tDepth], ["uMap", tMap], ["uSlope", tSlope]].forEach(([n, t], i) => { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(U(n), 1 + i); });
+  // the input (the floor as drawn on screen): drawn by the same camera into a W x H texture
+  const tIn = tex(W, H, gl.RGBA8, gl.RGBA, null);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tIn, 0);
+  const tOut = tex(W, H, gl.RGBA8, gl.RGBA, null);
+  const fbOut = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbOut); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tOut, 0);
+  const blit = (() => {
+    const q = gl.createProgram();
+    gl.attachShader(q, sh(gl.VERTEX_SHADER, `#version 300 es
+in vec2 aVertexPosition; uniform mat3 M; out vec2 v; void main(){ v = (M * vec3(aVertexPosition, 1.0)).xy; gl_Position = vec4(aVertexPosition * 2.0 - 1.0, 0.0, 1.0); }`));
+    gl.attachShader(q, sh(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float; in vec2 v; uniform sampler2D T; out vec4 o; void main(){ o = (v.x < 0.0 || v.y < 0.0 || v.x > 1.0 || v.y > 1.0) ? vec4(0.0) : texture(T, v); }`));
+    gl.bindAttribLocation(q, 0, "aVertexPosition"); gl.linkProgram(q); return q;
+  })();
+  const out = {};
+  for (const c of cases) {
+    const u = c.u;
+    gl.viewport(0, 0, W, H);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.useProgram(blit);
+    gl.uniformMatrix3fv(gl.getUniformLocation(blit, "M"), false, u.otherMatrix);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tMap); gl.uniform1i(gl.getUniformLocation(blit, "T"), 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbOut); gl.useProgram(p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tIn); gl.uniform1i(U("uSampler"), 0);
+    for (const [k, v] of Object.entries(u)) {
+      const l = U(k); if (!l) continue;
+      if (k === "otherMatrix") gl.uniformMatrix3fv(l, false, v);
+      else if (!Array.isArray(v)) gl.uniform1f(l, v);
+      else gl[`uniform${v.length}fv`](l, v);
+    }
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    let bin = "";
+    for (let i = 0; i < px.length; i += 8192) bin += String.fromCharCode.apply(null, px.subarray(i, i + 8192));
+    out[c.name] = btoa(bin);
+  }
+  return out;
+};
+
+const cases = [];
+for (const zoom of [3, 0.5]) for (const [set, hMin] of [["pit", 0], ["noPit", FLOOR / 255]]) for (const parallax of [true, false]) {
+  cases.push({ name: `z${zoom}-${set}-${parallax ? "par" : "flat"}`, zoom, set, parallax, u: uniformsFor({ zoom, hMin, parallax }) });
+}
+const { b, port } = await startHeadless({ kind: "mmpx-shader", exe: exeOf("chs"), args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist", "about:blank"] });
+let fail = 0;
+try {
+  const s = await session((await firstPage(port)).webSocketDebuggerUrl);
+  const r = await s.send("Runtime.evaluate", {
+    expression: `(${PAGE.toString()})(${JSON.stringify(VS)}, ${JSON.stringify(fragmentSource(true))}, ${W}, ${H}, ${TW}, ${TH}, ${FLOOR}, ${JSON.stringify(cases.map(({ name, u }) => ({ name, u })))})`,
+    awaitPromise: true, returnByValue: true
+  });
+  s.close();
+  const o = r.result?.result?.value;
+  if (!o) { console.error("shader failed:", r.result?.exceptionDetails?.exception?.description ?? JSON.stringify(r.result)); process.exit(1); }
+  const px = Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Buffer.from(v, "base64")]));
+  const ok = (cond, msg) => { if (!cond) { fail++; console.error("FAIL", msg); } else console.log("ok  ", msg); };
+  // the parallax over a flat floor: every pixel within the light's radius equals the same view without the parallax
+  const R = Math.min(W, H) / 2 - 2;
+  const cmp = (a, b) => {
+    let bad = 0, worst = 0, n = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if ((x - W / 2) ** 2 + (y - H / 2) ** 2 > R * R) continue;
+      const i = (y * W + x) * 4, d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+      n++; if (d > 2) bad++; if (d > worst) worst = d;
+    }
+    return { bad, worst, n };
+  };
+  for (const zoom of [3, 0.5]) for (const set of ["pit", "noPit"]) {
+    const c = cmp(px[`z${zoom}-${set}-par`], px[`z${zoom}-${set}-flat`]);
+    ok(c.bad === 0, `zoom ${zoom}, ${set === "pit" ? "range bottom 0 (a crater pit), floor at the auto ground 9/255" : "range bottom = the floor"}: parallax + light = light alone on a flat floor around the centre (${c.bad} / ${c.n} px differ by > 2, worst ${c.worst})`);
+  }
+  const dir = arg("shots", null);
+  if (dir) {
+    fs.mkdirSync(dir, { recursive: true });
+    // (raw RGBA -> PPM, rows bottom-up in GL)
+    for (const [k, v] of Object.entries(px)) {
+      const rows = []; for (let y = H - 1; y >= 0; y--) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; rows.push(v[i], v[i + 1], v[i + 2]); }
+      fs.writeFileSync(path.join(dir, `centre-${k}.ppm`), Buffer.concat([Buffer.from(`P6 ${W} ${H} 255\n`), Buffer.from(rows)]));
+    }
+    console.log("shots:", dir);
+  }
+} finally { await closeBrowser(b, { port }); }
+console.log(fail ? `check-centre-shader: ${fail} FAILED` : "check-centre-shader: all ok");
+process.exit(fail ? 1 : 0);
