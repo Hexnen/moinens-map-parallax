@@ -362,4 +362,7 @@ export function viewScene(view, screen, m = 0) {
 }
 
 /** Is a depthLink from moinen-maps one this module understands? */
+/** Is moinen-maps' weather link (api.weather.depthLink) one this module understands? (v1: layers() -> {ground} | null) */
+export const weatherLinkUsable = (link) => !!link && link.v === LINK_VERSION && typeof link.layers === "function";
+
 export const linkUsable = (link) => !!link && link.v === LINK_VERSION && typeof link.layers === "function" && typeof link.bounds === "function";

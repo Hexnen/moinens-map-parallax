@@ -16,6 +16,16 @@
 //   surface.rev()              changes whenever the depth under things may have changed (painted, crater, new scene / load)
 //   surface.onFrame(fn)        fn(surface) before each render while the parallax is drawn, AFTER the tokens were shifted; fn(null)
 //                              once when it stops (off, held, flat, scene change). Returns the unsubscribe function.
+//   surface.gpu()              (optional in v1, 2026-12-03; moinen-maps' weather) what a shader needs to lean and hide things
+//                              itself, this frame, or null while the parallax is not drawn. Call it from onFrame (it reads the
+//                              frame's lean). One object, reused every call (copy what you keep):
+//                                depth      the depth texture (PIXI.Texture, R8, linear; height = mix(lo, 1, byte))
+//                                map        [x, y, w, h] the scene px rect the depth covers (uv = (scene - xy) / wh)
+//                                lo, ground, hMin, hMax   the byte code's bottom, the ground and the height range (units)
+//                                cx, cy, kz, cap          screen centre (screen px), k x zoom, the lean cap (screen px): a thing at
+//                                           screen s and height h is drawn L (h - ground) away from its flat place,
+//                                           L = kz (s - c) capped at cap (core.mjs leanAt; the map itself is drawn so)
+//                                perSquare  height units per grid square of height (as tokens' elevation, liftHeight)
 import { footHeight, rigidShift, SHIFT_EPS } from "./tokens.mjs";
 import { RELIEF_SQUARES } from "./light.mjs";
 
@@ -48,6 +58,7 @@ const tokenOf = (t) => (typeof t === "string" ? globalThis.canvas?.tokens?.get(t
 export function createSurface({ view, frameState, mapRect, stage, grid }) {
   const subs = new Set();
   let was = false;
+  const gpuOut = { depth: null, map: [0, 0, 1, 1], lo: 0, ground: 0, hMin: 0, hMax: 1, cx: 0, cy: 0, kz: 0, cap: 0, perSquare: 1 / RELIEF_SQUARES };
   const live = () => {
     const v = view();
     return v && v.phase === "live" && v.filter && v.info && !v.hold ? v : null;
@@ -79,6 +90,15 @@ export function createSurface({ view, frameState, mapRect, stage, grid }) {
       return sceneShift(x, y, hh, v.info.ground, f, stage());
     },
     liftHeight: (sq) => (Number(sq) || 0) / RELIEF_SQUARES,
+    gpu() {
+      const f = fr(), v = f ? view() : null;
+      if (!v?.depthTex || !v.info) return null;
+      const m = mapRect(), G = gpuOut;
+      G.depth = v.depthTex; G.map[0] = m.x; G.map[1] = m.y; G.map[2] = m.w; G.map[3] = m.h;
+      G.lo = v.info.lo ?? 0; G.ground = v.info.ground; G.hMin = v.info.hMin; G.hMax = v.info.hMax;
+      G.cx = f.cx; G.cy = f.cy; G.kz = f.kz; G.cap = f.cap;
+      return G;
+    },
     rev() { const v = view(); return v ? `${v.my ?? 0}:${v.depthRev | 0}` : ""; },
     onFrame(fn) {
       if (typeof fn !== "function") return () => {};

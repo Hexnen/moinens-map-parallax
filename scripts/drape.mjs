@@ -22,6 +22,12 @@
 //   edits), not the generated file. main.mjs writeBase writes painted / hot-swapped bytes into that copy (pristine()) and asks
 //   for a re-patch of the rect when craters lie in it (holesIn / repatch): a ruin on a raised roof stays flat, an undone crater
 //   gives back the painted height. moinen-maps' depthLink v1 contract is unchanged (only its mask is read).
+// - The weather's ground (dev/weather.md): moinen-maps' api.weather.depthLink v1 (optional, read every frame when present) hands
+//   out ONE container with its ground-level weather (wet ground, puddles, snow cover, sand drifts, wind combing, rain splashes,
+//   cloud shadows). It carries the same tile filter in container mode, LINEAR (filter.mjs uLinear: the layer draws (add, 1 - k),
+//   so additive pixels survive and the light is linear), over the scene rect on screen; none when the layer is empty, or (parallax
+//   only) when everything in view lies on flat ground. moinen-maps switches the layer's own blending while it is filtered (it
+//   sees the filter on its container); without this module nothing there changes.
 // - Hide while painting (owner 2026-11-29, depth-paint.md §13): a GM on the Depth layer may hide the destruction on THIS client
 //   (host.hidden()): the depth shows no craters / pits (patched back to the base, as an undone crater; a load skips them) and the
 //   two containers depthLink v1 layers() hands out are set invisible (moinen-maps itself never touches their `visible`). Leaving
@@ -31,7 +37,7 @@
 //   patch over its read rect; the write rect grows by holes().reach (how far an outline leaves its cells). An area whose outline
 //   becomes known later ("shaped") is patched again. Nothing per frame.
 import {
-  linkUsable, holeCells, holeDiff, holesBoth, patchJob, patchRects, texelsToScene, writeRect, updateBlocks, screenArea, viewScene, rimTexels,
+  linkUsable, weatherLinkUsable, holeCells, holeDiff, holesBoth, patchJob, patchRects, texelsToScene, writeRect, updateBlocks, screenArea, viewScene, rimTexels,
   hasPit, pitCode
 } from "./drape-core.mjs";
 import { capPx, hByte, codeLut } from "./core.mjs";
@@ -47,6 +53,13 @@ let current = null;
 Hooks.on("moinenMapsDepthLink", (kind, rect) => { if (kind === "shown") current?.changed(); else if (kind === "shaped") current?.shaped(rect); });
 Hooks.on("moinenMapsDestruction", (kind) => { if (kind === "loaded" || kind === "gone") current?.changed(); });
 
+/** moinen-maps' weather link (api.weather.depthLink v1, optional: an older moinen-maps has none), or null. */
+export const weatherLinkOf = () => {
+  const m = game.modules.get(MM_ID);
+  const l = m?.active ? m.api?.weather?.depthLink : null;
+  return weatherLinkUsable(l) ? l : null;
+};
+
 export const linkOf = () => {
   const m = game.modules.get(MM_ID);
   const l = m?.active ? m.api?.destruction?.depthLink : null;
@@ -61,6 +74,7 @@ export function createDrape(host) {
   if (!link) return null;
   const objs = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null };
   const fx = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null, until: 0 };
+  const wx = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null, key: "", last: null, flat: false, areaR: null, frames: 0 };
   let key = "", bounds = null, rev = 0, flat = false, cpuMs = 0;
   // flatten state: the hole cells the depth holds now, their geometry, the untouched bytes
   let applied = null, geo = null, pristine = null, busy = false, again = false, timer = 0, patches = 0, patchMs = 0, lastPatch = null;
@@ -101,7 +115,7 @@ export function createDrape(host) {
     if (c.filterArea === slot.area) c.filterArea = slot.prevArea;
     slot.prevArea = null;
   }
-  const detachAll = () => { detach(objs); detach(fx); };
+  const detachAll = () => { detach(objs); detach(fx); detach(wx); };
 
   /** The damage drawing invisible on this client (on) or back as it was (off). */
   function hideDrawing(on) {
@@ -127,11 +141,12 @@ export function createDrape(host) {
     if (!live() || v.hold || globalThis.CONFIG?.moinensMapParallax?.noDrape) { detachAll(); return; }
     if (!v.tileLinked) { host.warmTiles(v); return; }
     const t0 = performance.now();
-    const L = link.layers();
-    if (!L?.objs || L.objs.destroyed) { detachAll(); key = ""; return; }
     const r = canvas.app.renderer, sw = r.screen.width, sh = r.screen.height, st = canvas.stage;
     const viewT = { pivotX: st.pivot.x, pivotY: st.pivot.y, zoom: st.scale.x, posX: st.position.x, posY: st.position.y };
     const par = v.d.parallax || v.parLin > 0, cap = par ? capPx(v.d.cap, sw, sh) : 0, pad = tilePadding(cap);
+    syncWeather(viewT, sw, sh, cap, pad);
+    const L = link.layers();
+    if (!L?.objs || L.objs.destroyed) { detach(objs); detach(fx); key = ""; cpuMs += performance.now() - t0; return; }
     const k = `${viewT.pivotX},${viewT.pivotY},${viewT.zoom},${viewT.posX},${viewT.posY},${sw},${sh},${pad},${rev},${v.d.light}`;
     if (k !== key || L.objs !== objs.on) {
       key = k;
@@ -149,6 +164,30 @@ export function createDrape(host) {
     if (L.fx && !L.fx.destroyed && now < fx.until) attach(fx, L.fx, { x: 0, y: 0, w: sw, h: sh });
     else detach(fx);
     cpuMs += performance.now() - t0;
+  }
+
+  /** The weather's ground layer (moinen-maps api.weather.depthLink v1): draped over the scene rect in view unless all of it is flat. */
+  function syncWeather(viewT, sw, sh, cap, pad) {
+    const W = globalThis.CONFIG?.moinensMapParallax?.noWeatherDrape ? null : weatherLinkOf();
+    const G = W?.layers()?.ground ?? null;
+    if (!G || G.destroyed) { detach(wx); wx.key = ""; return; }
+    const B = (typeof W.bounds === "function" ? W.bounds() : null) ?? host.mapRect();
+    const k = `${viewT.pivotX},${viewT.pivotY},${viewT.zoom},${viewT.posX},${viewT.posY},${sw},${sh},${pad},${v.d.light},${B.x},${B.y},${B.w},${B.h},${v.depthRev | 0}`;
+    if (k !== wx.key || G !== wx.last) {
+      wx.key = k; wx.last = G;
+      const zoom = Math.max(1e-3, viewT.zoom), screen = { w: sw, h: sh };
+      wx.areaR = screenArea(B, viewT, screen, pad);
+      // parallax only: nothing raised (or dug) under the part of the scene in view (and the lean's reach around it)
+      const vs = viewScene(viewT, screen, 0), x0 = Math.max(vs.x, B.x), y0 = Math.max(vs.y, B.y);
+      const r = { x: x0, y: y0, w: Math.min(vs.x + vs.w, B.x + B.w) - x0, h: Math.min(vs.y + vs.h, B.y + B.h) - y0 };
+      wx.flat = !wx.areaR || !(r.w > 0 && r.h > 0) || (!v.d.light && !!v.blocks && flatUnder(v.blocks, v.info.w, v.info.h, r, host.mapRect(), cap / zoom + 2, hByte(v.info.ground, v.info.lo)));
+    }
+    if (wx.areaR && !wx.flat) {
+      attach(wx, G, wx.areaR);
+      wx.filter.linear = true;
+      if (Number.isInteger(W.blend)) wx.filter.blendMode = W.blend;
+      wx.frames++;
+    } else detach(wx);
   }
 
   // ---------------------------------------------------------------- flatten
@@ -306,7 +345,7 @@ export function createDrape(host) {
     clearTimeout(timer);
     detachAll();
     showDrawing();
-    for (const s of [objs, fx]) { try { s.filter?.destroy(); } catch { /* gone */ } s.filter = null; }
+    for (const s of [objs, fx, wx]) { try { s.filter?.destroy(); } catch { /* gone */ } s.filter = null; }
     if (current === api) current = null;
   }
 
@@ -314,8 +353,9 @@ export function createDrape(host) {
     let n = 0;
     if (applied) for (let i = 0; i < applied.length; i++) n += applied[i];
     return {
-      objs: !!objs.on, fx: !!fx.on, area: objs.on ? { x: objs.area.x, y: objs.area.y, w: objs.area.width, h: objs.area.height } : null,
-      bounds, flat, holes: n, patches, patchMs, lastPatch, pristine: !!pristine, cpuMs, applies: (objs.filter?.applies ?? 0) + (fx.filter?.applies ?? 0),
+      objs: !!objs.on, fx: !!fx.on,
+      weather: { on: !!wx.on, flat: wx.flat, area: wx.on ? { x: wx.area.x, y: wx.area.y, w: wx.area.width, h: wx.area.height } : null, frames: wx.frames, link: !!weatherLinkOf() }, area: objs.on ? { x: objs.area.x, y: objs.area.y, w: objs.area.width, h: objs.area.height } : null,
+      bounds, flat, holes: n, patches, patchMs, lastPatch, pristine: !!pristine, cpuMs, applies: (objs.filter?.applies ?? 0) + (fx.filter?.applies ?? 0) + (wx.filter?.applies ?? 0),
       hidden: hidden(), drawingHidden: !!hid
     };
   }

@@ -86,7 +86,9 @@ in vec2 vScreen;${tile ? `
 in vec2 vTileUv;
 uniform mat3 otherMatrix;
 uniform float uAlpha;         // the tile mesh's alpha (its off-screen sources only)
-uniform float uTileH;         // < 0: draped on the map; else a raised tile, rigid and flat at this height` : ""}
+uniform float uTileH;         // < 0: draped on the map; else a raised tile, rigid and flat at this height
+uniform float uLinear;        // 1: a LINEAR layer (moinen-maps' weather ground, drape.mjs: (add, 1 - k), the frame becomes dst k + add):
+                              //   a purely additive pixel (alpha 0) is kept, the light scales it linearly (no knee)` : ""}
 out vec4 fragColor;
 uniform sampler2D uSampler;   // the background as drawn (premultiplied)
 uniform sampler2D uDepth;     // R8 heights at map uv (1 = near), in the live code: height = mix(uLo, 1, byte)
@@ -180,7 +182,7 @@ ${tile ? "  }\n" : ""}  vec4 c = src(d, gx, gy);
     }
   }
 ${tile ? `  // the tile moves with the surface it lies on: where that surface shows no tile, the pixel is empty (the map shows through)
-  if (c.a <= 0.004) { d = vec2(0.0); return vec4(0.0); }
+  if (c.a <= 0.004 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.004)) { d = vec2(0.0); return vec4(0.0); }
   return c;` : `  if (c.a <= 0.004) { d = vec2(0.0); return orig; }
   return vec4(c.rgb / c.a * orig.a, orig.a);`}
 }
@@ -227,8 +229,10 @@ void main(void){
 ${tile ? "" : `  if (orig.a <= 0.0) { fragColor = orig; return; }
 `}  vec2 d; float h;
   vec4 c = lean(orig, gx, gy, d, h);
-${tile ? `  if (c.a <= 0.0) { fragColor = vec4(0.0); return; }
-` : ""}${light ? `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;
+${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0)) { fragColor = vec4(0.0); return; }
+` : ""}${light ? `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;${tile ? `
+  // (a linear layer: its add lit like the map under it, its cover glowing like the map; no unpremultiply, no knee)
+  if (uLinear > 0.5) { fragColor = vec4(c.rgb * (uAmb + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k * c.a, c.a); return; }` : ""}
   vec3 a = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
   vec3 x = a * (uAmb + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k;
   // highlights roll off above max(knee, the map's own colour) instead of clipping: lit concrete keeps its texture
@@ -407,7 +411,7 @@ export function tileFilterClass() {
     constructor(depthTex, info, state, slopeTex = null) {
       const light = !!slopeTex;
       super(VS_TILE, fragmentSource(light, true), {
-        uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uAlpha: 1, uTileH: -1,
+        uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uAlpha: 1, uTileH: -1, uLinear: 0,
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
         uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uLo: info.lo ?? 0, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
         ...(light ? {
@@ -425,6 +429,8 @@ export function tileFilterClass() {
       this.container = false;
       /** < 0: draped on the scene depth; else the raised tile's height (0..1 depth units; main.mjs raisedHeight) */
       this.tileH = -1;
+      /** A linear (add, 1 - k) layer (moinen-maps' weather ground, drape.mjs): additive pixels kept, lit linearly */
+      this.linear = false;
       this._m = new PIXI.Matrix();
       this.applies = 0;
     }
@@ -444,6 +450,7 @@ export function tileFilterClass() {
         u.uMap = this.container ? PIXI.Texture.EMPTY : mesh._texture;
         u.uAlpha = this.container ? 0 : mesh.worldAlpha ?? 1;
         u.uTileH = this.container ? -1 : this.tileH;
+        u.uLinear = this.container && this.linear ? 1 : 0;
         if (this.light) {
           const l = s.light;
           if (l) {
