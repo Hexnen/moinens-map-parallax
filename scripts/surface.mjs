@@ -16,7 +16,8 @@
 //   surface.rev()              changes whenever the depth under things may have changed (painted, crater, new scene / load)
 //   surface.onFrame(fn)        fn(surface) before each render while the parallax is drawn, AFTER the tokens were shifted; fn(null)
 //                              once when it stops (off, held, flat, scene change). Returns the unsubscribe function.
-//   surface.gpu()              (optional in v1, 2026-12-03; moinen-maps' weather) what a shader needs to lean and hide things
+//   surface.gpu()              (optional in v1, 2026-12-03; moinen-maps' weather: its falling weather leans and hides, its puddles
+//                              reflect what stands next to them by marching this depth) what a shader needs to lean and hide things
 //                              itself, this frame, or null while the parallax is not drawn. Call it from onFrame (it reads the
 //                              frame's lean). One object, reused every call (copy what you keep):
 //                                depth      the depth texture (PIXI.Texture, R8, linear; height = mix(lo, 1, byte))
