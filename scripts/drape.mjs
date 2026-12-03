@@ -90,7 +90,11 @@ export function createDrape(host) {
 
   function filterOf(slot) {
     if (!slot.filter) {
-      slot.filter = new (host.tileFilterClass())(v.depthTex, v.info, host.frameState, v.slopeTex);
+      // the light's surface texture (dev/surface-detail.md): the weather's ground lies on the map and reads the map's texture under
+      // it (one fetch, no texture of its own); the damage does not (its rubble hides that ground: the hidden map's seams and curbs
+      // came through it as ghost relief), nor the effects layer (fire, smoke: no surface)
+      const dt = slot === wx ? v.detailTex ?? null : null;
+      slot.filter = new (host.tileFilterClass())(v.depthTex, v.info, host.frameState, v.slopeTex, dt, "map");
       slot.filter.container = true;
       slot.filter.padding = 0;
     }

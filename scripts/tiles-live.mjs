@@ -4,14 +4,23 @@ import { MODULE_ID } from "./main.mjs";
 import { capPx, hByte } from "./core.mjs";
 import { program, tileFilterClass, warmProgram } from "./filter.mjs";
 import { tileOptedOut, tileSceneRect, tileWanted, tilePadding, isRaised, raisedHeight, flatUnder } from "./tiles.mjs";
+import { createTileDetails } from "./tile-detail.mjs";
 
-/** deps = { current(v): is `v` the live view, live(v): is `v` still the view of the current start, frameState() }. */
-export function createTilesLive({ current, live, frameState }) {
-  /** Link the tile program in the background (once per view); tile filters wait for it. */
+/**
+ * deps = { current(v): is `v` the live view, live(v): is `v` still the view of the current start, frameState(), detailOn(): the
+ * light's surface texture is on (main.mjs detailLook), runJob, urlOf, uploadBytes (tile-detail.mjs) }.
+ */
+export function createTilesLive({ current, live, frameState, detailOn, runJob, urlOf, uploadBytes }) {
+  /** The light's surface texture on tiles and on moinen-maps' layers (the map's) for view `v`. */
+  const detailFor = (v) => !!(v.d.light && detailOn());
+
+  /** Link the tile program(s) in the background (once per view); tile filters (and the drape's) wait for them. */
   function warmTiles(v) {
     if (v.tileLinkP) return;
-    const isLive = () => live(v), t0 = performance.now();
-    v.tileLinkP = warmProgram(canvas.app.renderer, program(v.d.light, true), isLive).catch(() => false)
+    const isLive = () => live(v), t0 = performance.now(), r = canvas.app.renderer;
+    // (the surface texture: the tiles' own and the map's under moinen-maps' layers; off: only the plain tile program, as before)
+    const ps = [program(v.d.light, true), ...(detailFor(v) ? [program(true, true, "tile"), program(true, true, "map")] : [])];
+    v.tileLinkP = Promise.all(ps.map((p) => warmProgram(r, p, isLive).catch(() => false)))
       .finally(() => { v.tileLinked = true; v.times.tileLink = performance.now() - t0; });
   }
 
@@ -38,6 +47,10 @@ export function createTilesLive({ current, live, frameState }) {
     const flatSkip = !v.d.light && v.blocks, margin = cap / Math.max(1e-3, viewT.zoom) + 2, groundQ = hByte(v.info.ground, v.info.lo);
     const seen = v.tileSeen ??= new Set(), present = v.tilePresent ??= new Set();
     seen.clear(); present.clear();
+    // the tiles' own surface texture (tile-detail.mjs): only with the light and the switch on, only once a tile asks for it
+    const details = detailFor(v) && v.slopeTex ? (v.tileDetails ??= createTileDetails({ runJob, urlOf, uploadBytes })) : null;
+    const grid = dims?.size ?? 100;
+    details?.step(r);
     let n = 0;
     for (const tile of placeables) {
       const mesh = tile.mesh;
@@ -50,7 +63,14 @@ export function createTilesLive({ current, live, frameState }) {
       present.add(id);
       let e = tiles.get(id);
       if (!want) { if (e?.mesh) detachTile(e); continue; }
-      if (!e) { e = { filter: new (tileFilterClass())(v.depthTex, v.info, frameState, v.slopeTex), mesh: null }; tiles.set(id, e); }
+      const dTex = details ? details.forTile(id, doc, mesh, grid) : null;
+      if (e && e.dTex !== dTex) {
+        // (its picture's texture arrived or changed: the same tile with the other program)
+        if (e.mesh) detachTile(e);
+        try { e.filter.destroy(); } catch { /* gone */ }
+        e = null; tiles.delete(id);
+      }
+      if (!e) { e = { filter: new (tileFilterClass())(v.depthTex, v.info, frameState, v.slopeTex, dTex, "tile"), mesh: null, dTex }; tiles.set(id, e); }
       seen.add(id);
       e.filter.padding = pad;
       // raised tiles (above the level's floor, e.g. roofs) move as one rigid plane at the highest map point under them
@@ -68,7 +88,7 @@ export function createTilesLive({ current, live, frameState }) {
       for (const [id, e] of tiles) {
         if (seen.has(id)) continue;
         if (e.mesh) detachTile(e);
-        if (!present.has(id)) { try { e.filter.destroy(); } catch { /* gone */ } tiles.delete(id); }
+        if (!present.has(id)) { try { e.filter.destroy(); } catch { /* gone */ } tiles.delete(id); v.tileDetails?.release(id); }
       }
     }
     v.tileCount = n;
@@ -97,6 +117,8 @@ export function createTilesLive({ current, live, frameState }) {
     if (!v?.tiles) return;
     for (const e of v.tiles.values()) { detachTile(e); try { e.filter.destroy(); } catch { /* gone */ } }
     v.tiles.clear();
+    v.tileDetails?.destroy();
+    v.tileDetails = null;
   }
 
   return { warmTiles, syncTiles, attachTile, detachTile, detachTiles };

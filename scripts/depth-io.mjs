@@ -12,7 +12,7 @@
 import { drawTransform } from "./core.mjs";
 import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
-import { slopeMap, slopeSigma, blur3, encodeSlope } from "./light.mjs";
+import { slopeMap, slopeSigma, blur3, encodeSlope, detailBump, detailGrad } from "./light.mjs";
 import { blockMax } from "./tiles.mjs";
 import { holeDiff, patchJob, patchRegion, writeRect, slopeReach, hasPit, pitCode } from "./drape-core.mjs";
 import { codeLut } from "./core.mjs";
@@ -39,15 +39,37 @@ function pixelsOf(bmp, w, h, transform = null) {
   return ctx.getImageData(0, 0, w, h).data;
 }
 
+/** The light's surface texture (light.mjs detailBump -> detailGrad: RG bytes, w x h) of the picture at `url` stretched to w x h. */
+async function detailOf(url, w, h, sigma) {
+  const bmp = await bitmapOf(url);
+  let bump;
+  try { bump = detailBump(pixelsOf(bmp, w, h), w, h, sigma); } finally { bmp.close?.(); }
+  return detailGrad(bump, w, h);
+}
+
+/** A tile picture's surface texture (tiles-live.mjs): job = {url, w, h, sigma} -> {dt, w, h, ms}. */
+async function tileDetail(job) {
+  const t0 = performance.now();
+  const dt = await detailOf(job.url, job.w, job.h, job.sigma);
+  return { dt, w: job.w, h: job.h, ms: performance.now() - t0 };
+}
+
 /**
  * The depth texture data of one map. job = {url, mapW, mapH, w, h, align, ground, clean, light}. With `light` also the slope
- * map of the cursor light (RG bytes, light.mjs slopeMap) as `g`.
- * @returns {{q: Uint8Array, g?: Uint8Array, blocks: {m, mw, mh}, w, h, ground, groundAuto, hMin, hMax, srcW, srcH, ms, slopeMs?}}
+ * map of the cursor light (RG bytes, light.mjs slopeMap) as `g`. `detail` = {url, sigma} (dev/surface-detail.md): with job.light
+ * the map picture's bump (light.mjs detailBump) gives the light's surface texture (RG bytes, detailGrad) as `dt`; the heights
+ * are not touched. A picture that cannot be read: `detailError`, no `dt`.
+ * @returns {{q: Uint8Array, g?: Uint8Array, dt?: Uint8Array, blocks: {m, mw, mh}, w, h, ground, groundAuto, hMin, hMax, srcW, srcH, ms, slopeMs?, detailMs?}}
  */
 export async function loadDepth(job) {
   const t0 = performance.now();
   const { D, srcW, srcH } = await heightsOf(job);
   const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: true });
+  if (job.detail?.url && job.light) {
+    const ts = performance.now();
+    try { r.dt = await detailOf(job.detail.url, job.w, job.h, job.detail.sigma); } catch (e) { r.detailError = String(e?.message ?? e); }
+    r.detailMs = performance.now() - ts;
+  }
   Object.assign(r, await withEdits(S, r, job));
   if (job.light) { const ts = performance.now(); r.g = slopeMap(S, job.w, job.h); r.slopeMs = performance.now() - ts; }
   // moinen-maps craters already on screen (drape-core.mjs): flattened before anything is uploaded; the untouched bytes come back
@@ -263,6 +285,7 @@ export async function handle(kind, job) {
     case "readEdits": return readEditsJob(job);
     case "encodePng16": return bakePng(job);
     case "cleanDiff": return cleanDiff(job);
+    case "tileDetail": return tileDetail(job);
     default: throw new Error(`unknown job ${kind}`);
   }
 }

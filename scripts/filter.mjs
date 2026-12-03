@@ -14,7 +14,7 @@
 import { MAX_STEPS, BISECT } from "./core.mjs";
 import { settingGet, UNSET } from "./sync/settings.mjs";
 import { lib } from "./aigen.mjs";
-import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1 } from "./light.mjs";
+import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1, tileDetailM, mapDetailM } from "./light.mjs";
 import {
   PROBE_TEXELS, WALL_PX, STRETCH, WALL_TOP, WALL_FOOT, GROUND_SHADE, GROUND_TAPS, SAME_AS_GROUND, WALL_CONTRAST,
   EDGES_KEY, EDGES_DEFAULT, OLD_EDGE_KEYS, edgeModeFor
@@ -77,7 +77,8 @@ void main(void){
  * Outside the spot the background is darkened by uAmb. Pixels outside the spot skip all of it. Scenes without the light use
  * the plain program (the light costs them nothing).
  */
-export function fragmentSource(light = false, tile = false) {
+export function fragmentSource(light = false, tile = false, detail = false) {
+  detail = detailOf(light, tile, detail);
   return `#version 300 es
 precision highp float;
 in vec2 vTextureCoord;
@@ -114,6 +115,10 @@ uniform float uLightZ;        // light height above the ground (screen px)
 uniform float uZR;            // screen px per height unit
 uniform vec3 uLightCol;       // colour * strength * fade
 uniform float uAmb;           // 1 - shade * fade
+` : ""}${detail === true ? `uniform sampler2D uDetail;  // RG8 surface texture: the map picture's bump gradients (light.mjs detailMap), lighting only
+uniform float uDetailK;       // byte units -> slope (light.mjs detailGain)
+` : ""}${detail === "tile" || detail === "map" ? `uniform sampler2D uDetail;  // RG8 surface texture (light.mjs detailMap): ${detail === "tile" ? "the tile picture's own, at tile uv" : "the map's, at map uv"}
+uniform vec4 uDetailM;        // (byte - 128) -> screen slope: x = dot(xy, g), y = dot(zw, g) (light.mjs ${detail === "tile" ? "tileDetailM" : "mapDetailM"})
 ` : ""}
 float H(vec2 uv){ return mix(uLo, 1.0, textureLod(uDepth, uv, 0.0).r); }
 vec2 uvOf(vec2 d){ return vMapUv + vec2(uS2U.x * d.x + uS2U.z * d.y, uS2U.y * d.x + uS2U.w * d.y); }
@@ -196,7 +201,10 @@ float direct(vec2 P, float h){
   vec2 puv = uvOf(P - vScreen);
   vec2 e = clamp((textureLod(uSlope, puv, 0.0).rg * 255.0 - 128.0) / 127.0, -1.0, 1.0);
   vec2 sl = sign(e) * e * e * ${SLOPE_MAX.toFixed(6)} * (uZR * uTexPerPx);   // screen px of height per screen px${tile ? `
-  if (uTileH >= 0.0) sl = vec2(0.0);   // (a raised tile is a flat plane)` : ""}
+  if (uTileH >= 0.0) sl = vec2(0.0);   // (a raised tile is a flat plane)` : ""}${detail === true ? `
+  sl += (textureLod(uDetail, puv, 0.0).rg * 255.0 - 128.0) * (uDetailK / 127.0);   // the surface texture (no pixel moves)` : ""}${detail === "tile" || detail === "map" ? `
+  vec2 dg = textureLod(uDetail, ${detail === "tile" ? "(otherMatrix * vec3(vTextureCoord + (P - vScreen) * inputSize.zw, 1.0)).xy" : "puv"}, 0.0).rg * 255.0 - 128.0;
+  sl += vec2(dot(uDetailM.xy, dg), dot(uDetailM.zw, dg));   // the surface texture (no pixel moves)` : ""}
   vec3 nrm = vec3(-sl, 1.0);
   float z = (h - uGround) * uZR;
   vec3 Lv = vec3(v, uLightZ - z);
@@ -249,8 +257,22 @@ ${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0))
 export const warmProgram = (renderer, p, live) => lib("parallax").warmProgram(renderer, p, live, { label: "moinens-map-parallax" }).then(lib("parallax").warmReady);
 
 /** The shared program (PIXI caches programs by source: the filter built later gets this same object, warmed or not). */
-export const program = (light = false, tile = false) => PIXI.Program.from(tile ? VS_TILE : VS, fragmentSource(light, tile),
-  `moinens-map-parallax${tile ? "-tile" : ""}${light ? "-light" : ""}`);
+export const program = (light = false, tile = false, detail = false) => {
+  const dt = detailOf(light, tile, detail);
+  return PIXI.Program.from(tile ? VS_TILE : VS, fragmentSource(light, tile, dt),
+    `moinens-map-parallax${tile ? "-tile" : ""}${light ? "-light" : ""}${dt === true ? "-detail" : dt ? `-detail-${dt}` : ""}`);
+};
+
+/**
+ * The surface texture variant of a program (dev/surface-detail.md): none (false) without the light; the background: true (any
+ * truthy `detail`, the map's texture); tile programs: "tile" (the tile picture's own texture) or "map" (moinen-maps' weather
+ * ground layer: the map's texture under it), anything else none.
+ */
+export function detailOf(light, tile, detail) {
+  if (!light || !detail) return false;
+  if (!tile) return true;
+  return detail === "tile" || detail === "map" ? detail : false;
+}
 
 let StripClass = null;
 /**
@@ -342,18 +364,20 @@ let FilterClass = null;
 export function filterClass() {
   if (FilterClass) return FilterClass;
   FilterClass = class MapParallaxFilter extends PIXI.Filter {
-    constructor(depthTex, info, state, slopeTex = null) {
-      const light = !!slopeTex;
-      super(VS, fragmentSource(light), {
+    constructor(depthTex, info, state, slopeTex = null, detailTex = null) {
+      const light = !!slopeTex, detail = light && !!detailTex;
+      super(VS, fragmentSource(light, false, detail), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(),
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
         uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uLo: info.lo ?? 0, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
         ...(light ? {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
-        } : {})
+        } : {}),
+        ...(detail ? { uDetail: detailTex, uDetailK: 0 } : {})
       });
       this.light = light;
+      this.detail = detail;
       this.padding = 0;
       this.info = info;
       // (not `state`: PIXI.Filter#state is its WebGL blend state; a function there left blending undefined)
@@ -384,6 +408,7 @@ export function filterClass() {
           if (l) {
             u.uLightS[0] = l.x; u.uLightS[1] = l.y; u.uLightR = Math.max(1, l.radius); u.uLightZ = Math.max(1, l.lz); u.uZR = Math.max(1e-3, l.zr);
             u.uLightCol[0] = l.col[0]; u.uLightCol[1] = l.col[1]; u.uLightCol[2] = l.col[2]; u.uAmb = l.amb;
+            if (this.detail) u.uDetailK = l.detailK ?? 0;
           } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
         }
       } else {
@@ -408,18 +433,22 @@ let TileFilterClass = null;
 export function tileFilterClass() {
   if (TileFilterClass) return TileFilterClass;
   TileFilterClass = class MapParallaxTileFilter extends PIXI.Filter {
-    constructor(depthTex, info, state, slopeTex = null) {
-      const light = !!slopeTex;
-      super(VS_TILE, fragmentSource(light, true), {
+    constructor(depthTex, info, state, slopeTex = null, detailTex = null, detailMode = null) {
+      const light = !!slopeTex, detail = detailTex ? detailOf(light, true, detailMode) : false;
+      super(VS_TILE, fragmentSource(light, true, detail), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uAlpha: 1, uTileH: -1, uLinear: 0,
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
         uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uLo: info.lo ?? 0, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
         ...(light ? {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
-        } : {})
+        } : {}),
+        ...(detail ? { uDetail: detailTex, uDetailM: new Float32Array(4) } : {})
       });
       this.light = light;
+      /** the surface texture: false, "tile" (its own picture's, `detailSize` = its bake [w, h]) or "map" */
+      this.detail = detail;
+      this.detailSize = detail === "tile" ? [detailTex.baseTexture?.width ?? detailTex.width, detailTex.baseTexture?.height ?? detailTex.height] : null;
       this.padding = 0;
       this.info = info;
       // (not `state`: PIXI.Filter#state is its WebGL blend state; a function there left blending undefined)
@@ -456,6 +485,8 @@ export function tileFilterClass() {
           if (l) {
             u.uLightS[0] = l.x; u.uLightS[1] = l.y; u.uLightR = Math.max(1, l.radius); u.uLightZ = Math.max(1, l.lz); u.uZR = Math.max(1e-3, l.zr);
             u.uLightCol[0] = l.col[0]; u.uLightCol[1] = l.col[1]; u.uLightCol[2] = l.col[2]; u.uAmb = l.amb;
+            if (this.detail === "tile") tileDetailM(u.uDetailM, u.otherMatrix, input.width, input.height, this.detailSize[0], this.detailSize[1], l.detailS ?? 0, l.sqPx ?? 0);
+            else if (this.detail === "map") mapDetailM(u.uDetailM, l.detailK ?? 0);
           } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
         }
       } else {

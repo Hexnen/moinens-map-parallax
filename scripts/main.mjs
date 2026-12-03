@@ -20,7 +20,10 @@ import {
 } from "./core.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, uploadRect, registerEdgeSettings, warmProgram } from "./filter.mjs";
 import { screenToUv } from "./tiles.mjs";
-import { lightUniforms, follow, cleanLight } from "./light.mjs";
+import {
+  lightUniforms, follow, cleanLight, DETAIL_KEY, DETAIL_STRENGTH_KEY, DETAIL_DEFAULT, DETAIL_STRENGTH_DEFAULT, DETAIL_STRENGTH_RANGE,
+  detailGain, detailSigma, cleanDetailStrength
+} from "./light.mjs";
 import { leanUnit } from "./tokens.mjs";
 import { registerTokenConfig } from "./token-config.mjs";
 import { createSurface } from "./surface.mjs";
@@ -63,6 +66,8 @@ const onPointer = (ev) => { ptr.x = ev.clientX; ptr.y = ev.clientY; ptr.has = tr
 const onResize = () => { boardRect = null; };
 
 const get = (k, d) => settingGet(k, d, MODULE_ID);
+/** The surface texture in the light (light.mjs detailMap; client settings, cached: never read per frame from game.settings). */
+const detailLook = { on: DETAIL_DEFAULT, strength: DETAIL_STRENGTH_DEFAULT };
 const reducedMotion = () => !!rmq?.matches;
 // PERF (yard-perf 2026-11-29): syncTokens runs before every render; game.settings.get builds a setting document each call (CPU and
 // ~2.5 MB/s of garbage at 165 fps). The tokens switch is kept here once the game is ready; its onChange clears it.
@@ -128,6 +133,19 @@ function registerSettings() {
     onChange: () => refresh("setting")
   });
   registerEdgeSettings(MODULE_ID);   // steep edges: one client switch, on (dev/edge-quality.md)
+  // the surface texture in the cursor light (dev/surface-detail.md): the switch restarts the view (another program, another
+  // bake), the strength is a uniform
+  const readDetail = () => { detailLook.on = get(DETAIL_KEY, DETAIL_DEFAULT) !== false; detailLook.strength = cleanDetailStrength(get(DETAIL_STRENGTH_KEY, DETAIL_STRENGTH_DEFAULT)); };
+  game.settings.register(MODULE_ID, DETAIL_KEY, {
+    name: "MMPX.Settings.Detail.Name", hint: "MMPX.Settings.Detail.Hint", scope: "client", config: true,
+    type: new F.BooleanField({ initial: DETAIL_DEFAULT }), onChange: () => { const was = detailLook.on; readDetail(); if (was !== detailLook.on && view?.d?.light) refresh("setting"); }
+  });
+  game.settings.register(MODULE_ID, DETAIL_STRENGTH_KEY, {
+    name: "MMPX.Settings.DetailStrength.Name", hint: "MMPX.Settings.DetailStrength.Hint", scope: "client", config: true,
+    type: new F.NumberField({ min: DETAIL_STRENGTH_RANGE[0], max: DETAIL_STRENGTH_RANGE[1], step: DETAIL_STRENGTH_RANGE[2], initial: DETAIL_STRENGTH_DEFAULT, nullable: false }),
+    onChange: readDetail
+  });
+  readDetail();
 }
 
 // ------------------------------------------------------------------ scene inputs
@@ -349,7 +367,11 @@ function lightState(v, now, sw, sh, grid, zoom, amount) {
   v.lightPos = v.lightPos ? follow(v.lightPos, target, dt) : target;
   v.lightT = now;
   const u = lightUniforms(v.d.lightSet, grid, zoom, amount);
-  return { x: v.lightPos.x, y: v.lightPos.y, ...u };
+  // the surface texture: the map's gain (background, moinen-maps' layers); the tiles' own from the strength and the grid on screen
+  return {
+    x: v.lightPos.x, y: v.lightPos.y, ...u, detailK: v.detailBase ? detailGain(detailLook.strength, v.texPerSquare) : 0,
+    detailS: detailLook.on ? detailLook.strength : 0, sqPx: grid * zoom
+  };
 }
 
 /** New settings / flags / reduced motion: the live view takes them (uniforms, the parallax ramp) unless the light changes. */
@@ -413,6 +435,7 @@ function stop() {
   try { v.filter?.destroy?.(); } catch { /* gone */ }
   try { v.base?.destroy?.(); } catch { /* gone */ }
   try { v.slopeBase?.destroy?.(); } catch { /* gone */ }
+  try { v.detailBase?.destroy?.(); } catch { /* gone */ }
 }
 
 /**
@@ -464,7 +487,7 @@ function start(cold) {
     return;
   }
   // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it)
-  const p = program(d.light);
+  const p = program(d.light, false, d.light && detailLook.on);
   if (d.light) lightListen(true);
   const tl = performance.now();
   v.linkP = warmProgram(canvas.app.renderer, p, live).catch(() => false).finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
@@ -545,7 +568,10 @@ async function load(v) {
     url: urlOf(found.path, found.rev), mapW, mapH, w: size.w, h: size.h, align, ground: baked ? found.ground : flag.ground, clean: baked ? false : flag.clean,
     png16: baked
   };
-  const r = await runJob("load", { ...v.loadArgs, light: v.d.light, holes, canon: v.canon, edits: editsJob(entry, v.canon) });
+  // the surface texture in the light: the map picture baked at the depth's size (dev/surface-detail.md)
+  const mr = mapRect(), texPerSquare = mr.w > 0 ? ((canvas.dimensions?.size ?? 100) * size.w) / mr.w : 0;
+  const detail = v.d.light && detailLook.on && texPerSquare > 0 ? { url: urlOf(src), sigma: detailSigma(texPerSquare) } : null;
+  const r = await runJob("load", { ...v.loadArgs, light: v.d.light, holes, canon: v.canon, edits: editsJob(entry, v.canon), detail });
   if (!live()) return;
   v.cacheKey = r.cacheKey ?? "";
   if (r.editsError) { v.editsError = r.editsError; console.warn(`${MODULE_ID} | depth edits not applied: ${r.editsError}`); }
@@ -560,6 +586,9 @@ async function load(v) {
   v.blocks = r.blocks ?? null;
   v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));
   if (r.g) v.slopeBase = depthBaseTexture(stripResource(r.g, r.w, r.h, 2));
+  v.times.detailMs = r.detailMs;
+  if (r.detailError) console.warn(`${MODULE_ID} | surface texture: ${r.detailError}`);
+  if (r.g && r.dt) { v.detailBase = depthBaseTexture(stripResource(r.dt, r.w, r.h, 2)); v.texPerSquare = texPerSquare; }
   v.phase = "upload";
   v.status = "uploading";
   v.times.uploadStart = performance.now();
@@ -588,12 +617,12 @@ function tick(v) {
       if (dt > ROOM_MS && v.waitFrames < MAX_WAIT_FRAMES) { v.waitFrames++; return; }
       v.waitFrames = 0;
       // the heights first, then (the light) the slope map, one strip per frame with room
-      const pending = () => !v.base.resource.done ? v.base : (v.slopeBase && !v.slopeBase.resource.done ? v.slopeBase : null);
+      const pending = () => [v.base, v.slopeBase, v.detailBase].find((b) => b && !b.resource.done) ?? null;
       const next = pending();
       if (next) uploadStep(canvas.app.renderer, next, UPLOAD_BYTES);
       if (pending()) return;
       v.times.upload = performance.now() - v.times.uploadStart;
-      v.times.uploadGlMs = v.base.resource.uploadMs + (v.slopeBase?.resource.uploadMs ?? 0);
+      v.times.uploadGlMs = v.base.resource.uploadMs + (v.slopeBase?.resource.uploadMs ?? 0) + (v.detailBase?.resource.uploadMs ?? 0);
       v.phase = "link"; v.status = "linking";
       v.linkWaitT0 = performance.now();
       return;
@@ -602,8 +631,9 @@ function tick(v) {
       if (!v.linked && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
       v.depthTex = new PIXI.Texture(v.base);
       v.slopeTex = v.slopeBase ? new PIXI.Texture(v.slopeBase) : null;
+      v.detailTex = v.detailBase ? new PIXI.Texture(v.detailBase) : null;
       if (!v.d.depthOnly) {
-        v.filter = new (filterClass())(v.depthTex, v.info, frameState, v.slopeTex);
+        v.filter = new (filterClass())(v.depthTex, v.info, frameState, v.slopeTex, v.detailTex);
         attach();
       }
       v.phase = "live"; v.status = "live";
@@ -661,7 +691,8 @@ let mmLinkWarned = false;
 
 // C7 (2026-11-30): the tiles' own filters live in tiles-live.mjs
 const { warmTiles, syncTiles, detachTile, detachTiles } = createTilesLive({
-  current: (v) => view === v, live: (v) => job === v.my && view === v, frameState
+  current: (v) => view === v, live: (v) => job === v.my && view === v, frameState,
+  detailOn: () => detailLook.on, runJob, urlOf, uploadBytes: UPLOAD_BYTES
 });
 
 // ------------------------------------------------------------------ tokens (tokens.mjs)
@@ -745,9 +776,9 @@ Hooks.once("init", () => {
         scene: v?.scene?.name ?? null, status: v?.status ?? "idle", phase: v?.phase ?? null, frames: v?.frames ?? 0, decision: v?.d ?? null, depth: v?.depth ?? null, info: v?.info ?? null,
         align: v?.alignResult ?? null, times: v ? { ...v.times } : null, attached: !!v?.mesh?.filters?.includes(v?.filter),
         fade: v?.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0, applies: v?.filter?.applies ?? 0, cpuMs: v?.filter?.cpuMs ?? 0,
-        light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase } : null,
+        light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase, detail: v.detailBase ? detailLook.strength : 0 } : null,
         parallax: v ? easeRamp(v.parLin ?? 0) : 0,
-        tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0 } : null,
+        tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0, detail: v.tileDetails?.status() ?? null } : null,
         drape: v?.drape?.status() ?? null,
         tokens: v?.tokSt ? { tracked: v.tokSt.size, shifted: v.tokMoved ?? 0, cpuMs: v.tokCpuMs ?? 0 } : null,
         depthView: depth?.status() ?? null,

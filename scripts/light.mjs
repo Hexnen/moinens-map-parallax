@@ -189,3 +189,137 @@ export function rolloff(x, own) {
   const th = Math.max(KNEE, own), sp = Math.max(1 - th, 1e-4);
   return x > th ? th + sp * (1 - Math.exp(-(x - th) / sp)) : x;
 }
+
+// ------------------------------------------------------------------ surface texture (lighting only; dev/surface-detail.md)
+//
+// The depth only knows blocks (flat roofs, vertical walls). The map's own picture knows the bricks, roof tiles, cobbles and
+// planks: its fine luminance (high-passed: what is darker than its surroundings - mortar, gaps, seams - lies lower) becomes a
+// small bump whose slopes are ADDED to the light's normals only. No pixel moves, the march, the tokens, tiles, weather and
+// destruction see the same depth as without it. Baked once per load in the worker at the depth's size (one RG8 texture, one
+// extra fetch per pixel inside the light's spot only). Painted shadows: the high-pass ignores their inside and the amplitude is
+// squashed (tanh on a robust scale), so a shadow's edge becomes at most one gentle step like any other seam.
+
+/** Client settings: the switch and the strength (taken live: one uniform). Off = the light program exactly as before. */
+export const DETAIL_KEY = "lightDetail";
+export const DETAIL_STRENGTH_KEY = "lightDetailStrength";
+export const DETAIL_DEFAULT = true;
+export const DETAIL_STRENGTH_DEFAULT = 0.3;
+export const DETAIL_STRENGTH_RANGE = Object.freeze([0.05, 1, 0.05]);
+/** High-pass: Gaussian sigma of the removed "large" picture, in grid squares (bricks / tiles are ~0.1-0.3 squares). */
+export const DETAIL_HP_SQUARES = 0.08;
+/** Pre-blur against pixel noise / compression blocks (depth texels). */
+export const DETAIL_PRE = 0.7;
+/** The squashed bump (+-1) is this many grid squares tall at strength 1 (its slopes: bump per texel x texels per square). */
+export const DETAIL_AMP_SQUARES = 0.05;
+/** Stored gradients (bump units per texel) span +-DETAIL_GMAX, linear, 128 = flat. */
+export const DETAIL_GMAX = 1;
+/** The bump is tanh(highpass / (DETAIL_SQUASH x mean |highpass|)): typical seams reach ~0.4, strong edges saturate at 1. */
+export const DETAIL_SQUASH = 2.5;
+/** The texture's gradients are soft-clipped at this many times their mean length (sharp painted edges = a strong seam at most). */
+export const DETAIL_GCLIP = 3;
+
+const lumaOf = (rgba, n) => {
+  const Y = new Float32Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) Y[i] = (rgba[j] * 0.2126 + rgba[j + 1] * 0.7152 + rgba[j + 2] * 0.0722) / 255;
+  return Y;
+};
+
+/**
+ * The squashed bump (-1..1, w x h; bright = high) of a map picture (RGBA bytes at the depth's size w x h, the map stretched over
+ * the depth's rect): luminance, pre-blurred, minus its blur of `hpSigma` texels (DETAIL_HP_SQUARES x texels per square), squashed
+ * with tanh on a robust scale (mean |high-pass|). Pure (worker; Node tests dev/test-surface-detail.mjs).
+ */
+export function detailBump(rgba, w, h, hpSigma) {
+  const n = w * h, Y = blur3(lumaOf(rgba, n), w, h, DETAIL_PRE), B = blur3(Y, w, h, Math.max(1, hpSigma));
+  let sum = 0;
+  for (let i = 0; i < n; i++) { const v = Y[i] - B[i]; Y[i] = v; sum += Math.abs(v); }
+  const s = DETAIL_SQUASH * Math.max(sum / Math.max(1, n), 1e-3);
+  for (let i = 0; i < n; i++) Y[i] = Math.tanh(Y[i] / s);
+  return Y;
+}
+
+/**
+ * The light's surface texture from a bump (detailBump): RG bytes of its x / y gradient (bump units per texel; y grows downwards
+ * like the texture), the gradient's length soft-clipped at DETAIL_GCLIP x its mean (a painted shadow's sharp edge ends up no
+ * steeper than a strong seam of the same map).
+ */
+export function detailGrad(D, w, h) {
+  const n = w * h, G = new Float32Array(n * 2);
+  let sum = 0;
+  for (let y = 0; y < h; y++) {
+    const ya = y > 0 ? y - 1 : 0, yb = y < h - 1 ? y + 1 : h - 1, dy = yb - ya || 1;
+    for (let x = 0; x < w; x++) {
+      const xa = x > 0 ? x - 1 : 0, xb = x < w - 1 ? x + 1 : w - 1, dx = xb - xa || 1, i = y * w + x;
+      const gx = (D[y * w + xb] - D[y * w + xa]) / dx, gy = (D[yb * w + x] - D[ya * w + x]) / dy;
+      G[i * 2] = gx; G[i * 2 + 1] = gy; sum += Math.sqrt(gx * gx + gy * gy);
+    }
+  }
+  const c = Math.max(DETAIL_GCLIP * (sum / Math.max(1, n)), 1e-3), out = new Uint8Array(n * 2), k = 127 / DETAIL_GMAX;
+  for (let i = 0; i < n; i++) {
+    const gx = G[i * 2], gy = G[i * 2 + 1], m = Math.sqrt(gx * gx + gy * gy), f = m > 0 ? (c * Math.tanh(m / c)) / m : 0;
+    out[i * 2] = 128 + Math.round(clamp(gx * f * k, -127, 127));
+    out[i * 2 + 1] = 128 + Math.round(clamp(gy * f * k, -127, 127));
+  }
+  return out;
+}
+
+/** The surface texture of a map picture (RGBA at w x h): detailGrad of detailBump. */
+export const detailMap = (rgba, w, h, hpSigma) => detailGrad(detailBump(rgba, w, h, hpSigma), w, h);
+
+/** The shader's decode of one detail byte (0..1 texture value) -> bump units per texel. */
+export const decodeDetail = (v01) => ((v01 * 255 - 128) / 127) * DETAIL_GMAX;
+
+/**
+ * The detail gain (uDetailK): stored byte units -> slope (height per length, the light's normals' units). `texPerSquare` =
+ * depth texels per grid square. 0 = no texture. The shader adds (byte - 128) x uDetailK / 127 to the slope.
+ */
+export function detailGain(strength, texPerSquare) {
+  const s = Number(strength), t = Number(texPerSquare);
+  if (!(s > 0) || !(t > 0)) return 0;
+  return s * DETAIL_AMP_SQUARES * t * DETAIL_GMAX;
+}
+
+/** The high-pass sigma (depth texels) for `texPerSquare` depth texels per grid square. */
+export const detailSigma = (texPerSquare) => Math.max(1, DETAIL_HP_SQUARES * (Number(texPerSquare) > 0 ? Number(texPerSquare) : 50));
+
+/** A setting's strength cleaned into its range. */
+export const cleanDetailStrength = (v) => num(v, DETAIL_STRENGTH_RANGE, DETAIL_STRENGTH_DEFAULT);
+
+// Tiles (owner 2026-12-03): each tile's own picture gives its own texture (the same bake, depth-io.mjs "tileDetail", once per
+// picture and bake size; tiles-live.mjs), lit through the tile's own uv; the weather's ground layer reads the map's texture
+// at its map uv (not the damage: its rubble hides that ground, dev/surface-detail.md). Both tile-program variants take one vec4
+// (uDetailM): the stored gradient (byte - 128) -> the slope on screen (x = dot(M.xy, g), y = dot(M.zw, g)), so a rotated, mirrored or stretched tile is lit the right way.
+
+/** A tile's bake: at most this many texels per grid square and per side (a 4k roof tile need not bake 4k). */
+export const TILE_DETAIL_TEX_PER_SQUARE = 100;
+export const TILE_DETAIL_MAX_SIDE = 2048;
+
+/**
+ * The bake size of a tile picture (native nw x nh) shown `squaresW` grid squares wide: {w, h, texPerSquare} (texels of the
+ * bake per square along the tile's width), or null (no size).
+ */
+export function tileDetailSize(nw, nh, squaresW) {
+  if (!(nw > 0) || !(nh > 0) || !(squaresW > 0)) return null;
+  const s = Math.min(1, TILE_DETAIL_MAX_SIDE / Math.max(nw, nh), (TILE_DETAIL_TEX_PER_SQUARE * squaresW) / nw);
+  const w = Math.max(1, Math.round(nw * s)), h = Math.max(1, Math.round(nh * s));
+  return { w, h, texPerSquare: w / squaresW };
+}
+
+/**
+ * uDetailM of a tile's own texture: `m` = the filter's sprite matrix (filter tc -> tile uv: u = a x + c y, v = b x + d y),
+ * iw / ih the filter input's size (tc per screen px = 1 / iw), W x H the bake, `strength`, `sqPx` = screen px per grid square.
+ * Slope = strength x DETAIL_AMP_SQUARES x sqPx x J_texᵀ x gradient (J_tex: bake texels per screen px). Written into `out`.
+ */
+export function tileDetailM(out, m, iw, ih, W, H, strength, sqPx) {
+  const k = Number(strength) > 0 && sqPx > 0 ? (strength * DETAIL_AMP_SQUARES * sqPx * DETAIL_GMAX) / 127 : 0;
+  const ix = k / (iw || 1), iy = k / (ih || 1);
+  out[0] = W * m.a * ix; out[1] = H * m.b * ix; out[2] = W * m.c * iy; out[3] = H * m.d * iy;
+  return out;
+}
+
+/** uDetailM of the map's texture read at map uv (the weather's ground layer): the background's gain, axis-aligned like the map. */
+export function mapDetailM(out, detailK) {
+  const k = (Number(detailK) || 0) / 127;
+  out[0] = k; out[1] = 0; out[2] = 0; out[3] = k;
+  return out;
+}
