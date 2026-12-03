@@ -486,11 +486,14 @@ function start(cold) {
     if (!cold) v.frames = 2;
     return;
   }
-  // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it)
+  // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it); PIXI takes
+  // it over only once the depth is on the GPU ("link"), when the GPU has caught up (program-warm.mjs: in the busy first seconds of a
+  // scene load its reads waited behind the other modules' GPU work, 117-154 ms on a cold page)
   const p = program(d.light, false, d.light && detailLook.on);
   if (d.light) lightListen(true);
   const tl = performance.now();
-  v.linkP = warmProgram(canvas.app.renderer, p, live).catch(() => false).finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
+  v.linkP = warmProgram(canvas.app.renderer, p, live, { ready: () => needsPrograms(v) }).catch(() => false)
+    .finally(() => { v.linked = true; v.times.link = performance.now() - tl; });
   // tiles have their own program (tiles.mjs): linked in the background too, only when the scene has tiles (else on demand)
   if (canvas.tiles?.placeables?.length) warmTiles(v);
   // moinen-maps' damage layers (drape.mjs, dev/destruction.md): only when it is active and offers depthLink v1. On a page load
@@ -500,6 +503,9 @@ function start(cold) {
   canvas.app.ticker.add(v.tick, null, PIXI.UPDATE_PRIORITY.LOW);
   if (!cold) v.frames = 2;
 }
+
+/** View `v` wants its programs in PIXI now (its depth is on the GPU): program-warm.mjs adopts them from then on. */
+const needsPrograms = (v) => v.phase === "link" || v.phase === "live";
 
 /** The damage drape of view `v` (once), when moinen-maps offers its link now; a view already live takes the shown holes at once. */
 function startDrape(v) {
@@ -628,7 +634,8 @@ function tick(v) {
       return;
     }
     case "link":
-      if (!v.linked && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
+      // (the tile programs too when the scene's tiles or moinen-maps' layers use them: everything leans from the first frame)
+      if ((!v.linked || v.tileLinkP && !v.tileLinked) && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
       v.depthTex = new PIXI.Texture(v.base);
       v.slopeTex = v.slopeBase ? new PIXI.Texture(v.slopeBase) : null;
       v.detailTex = v.detailBase ? new PIXI.Texture(v.detailBase) : null;
@@ -691,7 +698,7 @@ let mmLinkWarned = false;
 
 // C7 (2026-11-30): the tiles' own filters live in tiles-live.mjs
 const { warmTiles, syncTiles, detachTile, detachTiles } = createTilesLive({
-  current: (v) => view === v, live: (v) => job === v.my && view === v, frameState,
+  current: (v) => view === v, live: (v) => job === v.my && view === v, needed: needsPrograms, frameState,
   detailOn: () => detailLook.on, runJob, urlOf, uploadBytes: UPLOAD_BYTES
 });
 

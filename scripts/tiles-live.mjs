@@ -7,10 +7,11 @@ import { tileOptedOut, tileSceneRect, tileWanted, tilePadding, isRaised, raisedH
 import { createTileDetails } from "./tile-detail.mjs";
 
 /**
- * deps = { current(v): is `v` the live view, live(v): is `v` still the view of the current start, frameState(), detailOn(): the
+ * deps = { current(v): is `v` the live view, live(v): is `v` still the view of the current start, needed(v): `v` wants its
+ * programs in PIXI now (main.mjs needsPrograms), frameState(), detailOn(): the
  * light's surface texture is on (main.mjs detailLook), runJob, urlOf, uploadBytes (tile-detail.mjs) }.
  */
-export function createTilesLive({ current, live, frameState, detailOn, runJob, urlOf, uploadBytes }) {
+export function createTilesLive({ current, live, needed, frameState, detailOn, runJob, urlOf, uploadBytes }) {
   /** The light's surface texture on tiles and on moinen-maps' layers (the map's) for view `v`. */
   const detailFor = (v) => !!(v.d.light && detailOn());
 
@@ -20,7 +21,9 @@ export function createTilesLive({ current, live, frameState, detailOn, runJob, u
     const isLive = () => live(v), t0 = performance.now(), r = canvas.app.renderer;
     // (the surface texture: the tiles' own and the map's under moinen-maps' layers; off: only the plain tile program, as before)
     const ps = [program(v.d.light, true), ...(detailFor(v) ? [program(true, true, "tile"), program(true, true, "map")] : [])];
-    v.tileLinkP = Promise.all(ps.map((p) => warmProgram(r, p, isLive).catch(() => false)))
+    // (PIXI takes them over with the map's program, once the depth is on the GPU: program-warm.mjs)
+    const ready = () => needed(v);
+    v.tileLinkP = Promise.all(ps.map((p) => warmProgram(r, p, isLive, { ready }).catch(() => false)))
       .finally(() => { v.tileLinked = true; v.times.tileLink = performance.now() - t0; });
   }
 

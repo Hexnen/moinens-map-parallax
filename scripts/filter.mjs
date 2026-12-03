@@ -250,11 +250,8 @@ ${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0))
   fragColor = vec4(x * c.a, c.a);` : "  fragColor = c;"}
 }`;
 }
-/**
- * Link program `p` in the background while `live()` (ai-gen's warmProgram, api.parallaxLib; without KHR_parallel_shader_compile
- * the first use compiles it, as PIXI always does). @returns {Promise<boolean>} PIXI has the program now
- */
-export const warmProgram = (renderer, p, live) => lib("parallax").warmProgram(renderer, p, live, { label: "moinens-map-parallax" }).then(lib("parallax").warmReady);
+/** Link program `p` in the background while `live()`, PIXI gets it once needed (program-warm.mjs). -> Promise<boolean> PIXI has it */
+export { warmProgram } from "./program-warm.mjs";
 
 /** The shared program (PIXI caches programs by source: the filter built later gets this same object, warmed or not). */
 export const program = (light = false, tile = false, detail = false) => {

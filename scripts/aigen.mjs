@@ -1,5 +1,5 @@
 // Moinen's AI Gen (required, owner 2026-12-02), reached only through its public, versioned libraries: api.parallaxLib (the
-// ray search every parallax renderer builds its shader from, its CPU twin, the background program link) and api.imgLib (PNG
+// ray search every parallax renderer builds its shader from, its CPU twin) and api.imgLib (PNG
 // code, the worker client, the 12-bit depth rounding). Nothing of ai-gen is copied here: a missing piece is added in ai-gen.
 // This file holds the loaded libraries for the pure files (no Foundry at import): the page fills it on the first view
 // (`loadAigen`), the depth worker from the URL main.mjs gives it (`useLibs`), the Node tests from the ai-gen checkout.
@@ -9,7 +9,7 @@ export const PARALLAX_LIB_MIN = 2;
 export const IMG_LIB_MIN = 1;
 /** The parallaxLib / imgLib members used here: a library without one of them is refused. */
 export const NEEDED = Object.freeze({
-  parallax: ["marchGlsl", "firstSurface", "warmProgram", "warmReady"],
+  parallax: ["marchGlsl", "firstSurface"],
   img: ["pngInfo", "decodePng", "inflateZlib", "encodeDepthPng16Samples", "workerClient"]
 });
 

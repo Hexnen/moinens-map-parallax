@@ -6,3 +6,7 @@ __pycache__/
 dev/depth-compare/**/*.png
 dev/proto/*.png
 dev/shots/
+
+# harness reports of dev/stall-load.mjs
+dev/stall-load-*.json
+dev/stall-load-*.txt
