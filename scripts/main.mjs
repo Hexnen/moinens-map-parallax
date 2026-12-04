@@ -21,8 +21,9 @@ import {
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, uploadRect, registerEdgeSettings, warmProgram } from "./filter.mjs";
 import { screenToUv } from "./tiles.mjs";
 import {
-  lightUniforms, follow, cleanLight, DETAIL_KEY, DETAIL_STRENGTH_KEY, DETAIL_DEFAULT, DETAIL_STRENGTH_DEFAULT, DETAIL_STRENGTH_RANGE,
-  detailGain, detailSigma, cleanDetailStrength
+  lightUniforms, follow, cleanLight, DETAIL_KEY, DETAIL_STRENGTH_KEY, DETAIL_OFF_KEY, DETAIL_OLD_KEY, DETAIL_OLD_STRENGTH_KEY, DETAIL_FLAG_KEYS,
+  DETAIL_DEFAULT, DETAIL_STRENGTH_DEFAULT, DETAIL_STRENGTH_RANGE, detailGain, detailSigma, cleanDetailFlag, detailChoice, detailMigration,
+  DETAIL_WHERE_KEY, DETAIL_WHERE, DETAIL_WHERE_DEFAULT, steadyOf
 } from "./light.mjs";
 import { leanUnit } from "./tokens.mjs";
 import { registerTokenConfig } from "./token-config.mjs";
@@ -36,6 +37,8 @@ import { initSync, flagPatch, isSceneWriter, sceneWriterNow, onSceneWriter } fro
 import { createEditsLive } from "./edits-live.mjs";
 import { createTilesLive } from "./tiles-live.mjs";
 import { createTokensLive } from "./tokens-live.mjs";
+import { createTiltShift } from "./tiltshift.mjs";
+import { TILT_FLAG } from "./tiltshift-core.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const UPLOAD_BYTES = 1 << 20;          // per frame with room
@@ -47,8 +50,8 @@ const S = {
   enabled: "enabled", worldLight: "worldLight", strength: "strength", cap: "leanCap", clientOff: "clientOff", lightOff: "lightOff", quality: "quality",
   tokens: "tokens"
 };
-/** Scene flag keys of the cursor light that only change uniforms (no reload). */
-const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "lightColor"]);
+/** Scene flag keys of the cursor light that updateLook takes (uniforms; the surface texture's on / off restarts the view there). */
+const LIGHT_LOOK_KEYS = new Set(["lightStrength", "lightRadius", "lightShade", "lightColor", ...DETAIL_FLAG_KEYS]);
 
 let job = 0;
 let view = null;            // the live state of the current scene (see start())
@@ -66,8 +69,28 @@ const onPointer = (ev) => { ptr.x = ev.clientX; ptr.y = ev.clientY; ptr.has = tr
 const onResize = () => { boardRect = null; };
 
 const get = (k, d) => settingGet(k, d, MODULE_ID);
-/** The surface texture in the light (light.mjs detailMap; client settings, cached: never read per frame from game.settings). */
-const detailLook = { on: DETAIL_DEFAULT, strength: DETAIL_STRENGTH_DEFAULT };
+/**
+ * The surface texture in the light on the current scene (light.mjs detailChoice: the world's switch and strength, the scene's flag,
+ * this client's "off for me"; cached: never read per frame from game.settings). readDetail() fills it, true when `on` moved.
+ */
+const detailLook = { on: DETAIL_DEFAULT, strength: DETAIL_STRENGTH_DEFAULT, why: "", whole: false };
+function readDetail(scene = canvas?.scene) {
+  const d = detailChoice({ worldOn: get(DETAIL_KEY, DETAIL_DEFAULT) !== false, worldStrength: get(DETAIL_STRENGTH_KEY, DETAIL_STRENGTH_DEFAULT),
+    worldWhere: get(DETAIL_WHERE_KEY, DETAIL_WHERE_DEFAULT),
+    flag: rawFlag(scene), clientOff: get(DETAIL_OFF_KEY, false) === true });
+  const moved = d.on !== detailLook.on;
+  Object.assign(detailLook, d);
+  return moved;
+}
+/** The old client settings (<= 0.2.6) still in this client's storage: {st, oldOn} (undefined = none). */
+function oldDetail() {
+  try {
+    const st = game.settings.storage.get("client");
+    const raw = (k) => { const s = st?.getItem?.(`${MODULE_ID}.${k}`); if (s === null || s === undefined) return undefined; try { return JSON.parse(s); } catch { return s; } };
+    return { st, oldOn: raw(DETAIL_OLD_KEY) };
+  } catch { return null; }
+}
+const dropOld = (st, k) => { try { st?.removeItem?.(`${MODULE_ID}.${k}`); } catch { /* none */ } };
 const reducedMotion = () => !!rmq?.matches;
 // PERF (yard-perf 2026-11-29): syncTokens runs before every render; game.settings.get builds a setting document each call (CPU and
 // ~2.5 MB/s of garbage at 165 fps). The tokens switch is kept here once the game is ready; its onChange clears it.
@@ -133,19 +156,34 @@ function registerSettings() {
     onChange: () => refresh("setting")
   });
   registerEdgeSettings(MODULE_ID);   // steep edges: one client switch, on (dev/edge-quality.md)
-  // the surface texture in the cursor light (dev/surface-detail.md): the switch restarts the view (another program, another
-  // bake), the strength is a uniform
-  const readDetail = () => { detailLook.on = get(DETAIL_KEY, DETAIL_DEFAULT) !== false; detailLook.strength = cleanDetailStrength(get(DETAIL_STRENGTH_KEY, DETAIL_STRENGTH_DEFAULT)); };
+  // the surface texture in the cursor light (dev/surface-detail.md): the GM's world switch and default strength, each client's
+  // "off for me"; updateLook takes them (a strength is a uniform, on / off restarts the view: another program, another bake)
   game.settings.register(MODULE_ID, DETAIL_KEY, {
-    name: "MMPX.Settings.Detail.Name", hint: "MMPX.Settings.Detail.Hint", scope: "client", config: true,
-    type: new F.BooleanField({ initial: DETAIL_DEFAULT }), onChange: () => { const was = detailLook.on; readDetail(); if (was !== detailLook.on && view?.d?.light) refresh("setting"); }
+    name: "MMPX.Settings.Detail.Name", hint: "MMPX.Settings.Detail.Hint", scope: "world", config: true,
+    type: new F.BooleanField({ initial: DETAIL_DEFAULT }), onChange
   });
   game.settings.register(MODULE_ID, DETAIL_STRENGTH_KEY, {
-    name: "MMPX.Settings.DetailStrength.Name", hint: "MMPX.Settings.DetailStrength.Hint", scope: "client", config: true,
+    name: "MMPX.Settings.DetailStrength.Name", hint: "MMPX.Settings.DetailStrength.Hint", scope: "world", config: true,
     type: new F.NumberField({ min: DETAIL_STRENGTH_RANGE[0], max: DETAIL_STRENGTH_RANGE[1], step: DETAIL_STRENGTH_RANGE[2], initial: DETAIL_STRENGTH_DEFAULT, nullable: false }),
-    onChange: readDetail
+    onChange
   });
-  readDetail();
+  // where it shows (owner 2026-12-04): only in the light, or also weakly on the whole map (a uniform: live)
+  game.settings.register(MODULE_ID, DETAIL_WHERE_KEY, {
+    name: "MMPX.Settings.DetailWhere.Name", hint: "MMPX.Settings.DetailWhere.Hint", scope: "world", config: true,
+    type: new F.StringField({ choices: Object.fromEntries(DETAIL_WHERE.map((k) => [k, `MMPX.Settings.DetailWhere.${k}`])), initial: DETAIL_WHERE_DEFAULT }),
+    onChange
+  });
+  game.settings.register(MODULE_ID, DETAIL_OFF_KEY, {
+    name: "MMPX.Settings.DetailOff.Name", hint: "MMPX.Settings.DetailOff.Hint", scope: "client", config: true,
+    type: new F.BooleanField({ initial: false }), onChange
+  });
+  // <= 0.2.6: an old client "off" becomes "off for me"; the old client strength is dropped (light.mjs detailMigration)
+  const old = oldDetail();
+  if (old && old.oldOn !== undefined && detailMigration(old).clientOff) {
+    game.settings.set(MODULE_ID, DETAIL_OFF_KEY, true).catch((e) => console.warn(`${MODULE_ID} | migrate detail`, e));
+  }
+  if (old) { dropOld(old.st, DETAIL_OLD_KEY); dropOld(old.st, DETAIL_OLD_STRENGTH_KEY); }
+  readDetail(null);
 }
 
 // ------------------------------------------------------------------ scene inputs
@@ -370,17 +408,18 @@ function lightState(v, now, sw, sh, grid, zoom, amount) {
   // the surface texture: the map's gain (background, moinen-maps' layers); the tiles' own from the strength and the grid on screen
   return {
     x: v.lightPos.x, y: v.lightPos.y, ...u, detailK: v.detailBase ? detailGain(detailLook.strength, v.texPerSquare) : 0,
-    detailS: detailLook.on ? detailLook.strength : 0, sqPx: grid * zoom
+    detailS: detailLook.on ? detailLook.strength : 0, sqPx: grid * zoom, steady: steadyOf(detailLook.whole, amount)
   };
 }
 
 /** New settings / flags / reduced motion: the live view takes them (uniforms, the parallax ramp) unless the light changes. */
 function updateLook() {
+  const detailMoved = readDetail();   // (its strength: read per frame from detailLook; on / off: another program and bake)
   if (!view) return refresh("look");
   const d = decision();
   // a view loaded for a GM's depth preview only (no effect on this scene): restart once an effect is switched on
   if (view.d.depthOnly) { if (d.on) refresh("look"); return; }
-  if (needsRestart(view.d, d)) return refresh("look");
+  if (needsRestart(view.d, d) || (detailMoved && view.d.light)) return refresh("look");
   view.d = d;
 }
 
@@ -446,6 +485,7 @@ function start(cold) {
   stop();
   const scene = canvas?.scene;
   if (!scene || !canvas.ready && !cold) return;
+  readDetail(scene);
   // ai-gen's libraries first (once per page): this start runs again when they are in
   if (!aigen.parallax || !aigen.img) {
     const my0 = job;
@@ -458,7 +498,8 @@ function start(cold) {
   let d = decision(scene);
   // a GM's depth preview (depth-layer.mjs) on a scene that shows no effect (its switches only): the depth is loaded and
   // uploaded as usual, but nothing is drawn with it (no filter on the map, tiles, tokens or damage)
-  if (!d.on && PREVIEW_ONLY_WHY.has(d.why) && depth?.wanted()) d = { ...d, on: true, why: "", parallax: false, light: false, depthOnly: true };
+  // (the tilt-shift reads the depth too: tiltshift.mjs)
+  if (!d.on && PREVIEW_ONLY_WHY.has(d.why) && (depth?.wanted() || tilt.wantsDepth(scene))) d = { ...d, on: true, why: "", parallax: false, light: false, depthOnly: true };
   const my = job;
   const v = view = {
     scene, d, my, status: d.on ? "waiting" : `off:${d.why}`, phase: d.on ? "wait" : "off", frames: 0, waitFrames: 0,
@@ -487,7 +528,7 @@ function start(cold) {
     return;
   }
   // the program links in the background from now (a cache miss would otherwise freeze the frame that first uses it); PIXI takes
-  // it over only once the depth is on the GPU ("link"), when the GPU has caught up (program-warm.mjs: in the busy first seconds of a
+  // it over only once the depth is on the GPU ("link"), when the GPU has caught up (filter.mjs warmProgram: in the busy first seconds of a
   // scene load its reads waited behind the other modules' GPU work, 117-154 ms on a cold page)
   const p = program(d.light, false, d.light && detailLook.on);
   if (d.light) lightListen(true);
@@ -504,7 +545,7 @@ function start(cold) {
   if (!cold) v.frames = 2;
 }
 
-/** View `v` wants its programs in PIXI now (its depth is on the GPU): program-warm.mjs adopts them from then on. */
+/** View `v` wants its programs in PIXI now (its depth is on the GPU): filter.mjs warmProgram adopts them from then on. */
 const needsPrograms = (v) => v.phase === "link" || v.phase === "live";
 
 /** The damage drape of view `v` (once), when moinen-maps offers its link now; a view already live takes the shown holes at once. */
@@ -721,6 +762,7 @@ function setPreview(scene, flag) {
   if (!scene || (!flag && preview?.id !== scene.id)) return;
   const before = shownFlag(scene);
   preview = flag ? { id: scene.id, flag: { ...flag } } : null;
+  tilt.changed();   // (its scene choice: tiltshift.mjs, not in shownFlag)
   if (scene !== canvas?.scene) return;
   const after = shownFlag(scene);
   const keys = Object.keys(after).filter((k) => after[k] !== before[k]);
@@ -732,9 +774,9 @@ function setPreview(scene, flag) {
 
 /** The scene's settings as this client uses them now, by flag key (cleaned: equal values compare equal). */
 function shownFlag(scene) {
-  const r = rawFlag(scene), f = cleanFlag(r), l = cleanLight(r);
+  const r = rawFlag(scene), f = cleanFlag(r), l = cleanLight(r), dt = cleanDetailFlag(r);
   return { enabled: f.enabled, depth: f.depth, ground: f.ground, strength: f.strength, cap: f.cap, clean: f.clean,
-    light: l.on, lightStrength: l.strength, lightRadius: l.radius, lightShade: l.shade, lightColor: l.color };
+    light: l.on, lightStrength: l.strength, lightRadius: l.radius, lightShade: l.shade, lightColor: l.color, detail: dt.mode, detailStrength: dt.strength };
 }
 
 function refresh(why = "") {
@@ -749,6 +791,11 @@ function refresh(why = "") {
 const surface = createSurface({ view: () => view, frameState, mapRect, grid: () => canvas?.dimensions?.size ?? 100,
   stage: () => { const s = canvas.stage; return { zoom: s.scale.x || 1, px: s.pivot.x, py: s.pivot.y, ox: s.position.x, oy: s.position.y }; } });
 
+// the tilt-shift (tiltshift.mjs): its own filter on the whole primary group, reading this view's depth when there is one
+const tilt = createTiltShift({ MODULE_ID, view: () => view, refresh, background, frameState, rawFlag,
+  heightAt: (x, y) => surface.api.heightAt(x, y), tokenHeight: (t) => surface.api.tokenHeight(t), tokenShift: (t) => surface.api.tokenShift(t),
+  depthWanted: () => !!depth?.wanted() });
+
 Hooks.once("init", () => {
   registerSettings();
   // moinen-sync (vendored, sync/lib.mjs): the scene writer role (MPX-6) and the painters' lease (MPX-3)
@@ -762,12 +809,15 @@ Hooks.once("init", () => {
       /** this client only: moinen-maps' damage (drawing, craters and pits in the depth) hidden while painting */
       hideDamage: (on) => { if (damageHidden === !!on) return; damageHidden = !!on; view?.drape?.changed(); },
       hasDamage: () => !!view?.drape,
-      distance: () => canvas?.dimensions?.distance ?? canvas?.scene?.grid?.distance ?? 5
+      distance: () => canvas?.dimensions?.distance ?? canvas?.scene?.grid?.distance ?? 5,
+      /** a view loaded for the depth only stays while the tilt-shift reads it */
+      keepDepth: () => tilt.wantsDepth()
     });
   } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
   registerSceneConfig(MODULE_ID, { setPreview, depth });
   registerTileConfig(MODULE_ID);
   registerTokenConfig(MODULE_ID, { tokensOn });
+  tilt.register();   // (after registerSceneConfig: its fieldset goes into the Parallax tab built there)
   try {
     rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
     rmq?.addEventListener?.("change", () => updateLook());
@@ -776,6 +826,8 @@ Hooks.once("init", () => {
   mod.api = {
     /** Read-only surface API for other modules (surface.mjs): heights, shifts, a per-frame hook. */
     surface: surface.api,
+    /** Tilt-shift (tiltshift.mjs): presets, status(), preview(id) on this client only. */
+    tiltShift: tilt.api,
     /** What this client does on the current scene. */
     status() {
       const v = view;
@@ -785,6 +837,8 @@ Hooks.once("init", () => {
         fade: v?.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0, applies: v?.filter?.applies ?? 0, cpuMs: v?.filter?.cpuMs ?? 0,
         light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase, detail: v.detailBase ? detailLook.strength : 0 } : null,
         parallax: v ? easeRamp(v.parLin ?? 0) : 0,
+        /** the surface texture on this scene for this client (light.mjs detailChoice): {on, strength, why} */
+        surfaceTexture: { ...detailLook },
         tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0, detail: v.tileDetails?.status() ?? null } : null,
         drape: v?.drape?.status() ?? null,
         tokens: v?.tokSt ? { tracked: v.tokSt.size, shifted: v.tokMoved ?? 0, cpuMs: v.tokCpuMs ?? 0 } : null,
@@ -911,7 +965,7 @@ Hooks.on("updateScene", (scene, change) => {
   if (f && !isOp(f) && view) {
     // the hand-painted depth (depth-paint.md §3.5): a new save is patched into the running view (no reload, no fade); the
     // painters' lock (phase 3) changes nothing on the map
-    const keys = Object.keys(f).filter((k) => k !== "edits" && k !== "editLock");
+    const keys = Object.keys(f).filter((k) => k !== "edits" && k !== "editLock" && k !== TILT_FLAG);   // (the tilt-shift takes its own)
     if ("editLock" in f) depth?.lockChanged(scene);
     // a bake / undo bake (auto.<map>.baked with its edits entry in one update): the depth is loaded again, no hot swap first
     const bakeMoved = "auto" in f && !isOp(f.auto) && !autoUnchanged(scene, view) && view.depth

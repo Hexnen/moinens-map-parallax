@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {
   isHoleByte, holeCells, holeDiff, holesBoth, cellsToTexels, holeTexels, growRect, patchRegion, patchJob, readRect, writeRect, updateBlocks,
   screenArea, viewScene, linkUsable, slopeReach, blurRadius, FLAT_TYPES, HOLE, DENT_DEPTH, holeKind, holeHeight, pitDistance, rimTexels,
-  shapeKind, shapeTexels, patchRects, texelsToScene, isPit, LIP_RISE, SHAPE_BITS, hasPit, pitCode
+  shapeKind, shapeTexels, patchRects, texelsToScene, isPit, LIP_RISE, SHAPE_BITS, hasPit, pitCode,
+  isRubble, RUBBLE_RISE, RUBBLE_FULL, rubbleShare, rubbleReach, rubbleTexels, quietDetail
 } from "../scripts/drape-core.mjs";
 import { byteH, hByte, codeLo, codeLut, quantize } from "../scripts/core.mjs";
 import { slopeMap, slopeSigma, decodeSlope } from "../scripts/light.mjs";
@@ -316,7 +317,11 @@ t("filter area: screen rect of the damage, padded, clipped; off screen = none", 
 t("shape bytes (owner 2026-12-02): the mask kind; a plate over a hole stays at the ground; a heaved plate is the lip / a ridge", () => {
   const P = SHAPE_BITS.PLATE, L = SHAPE_BITS.LIP;
   assert.equal(shapeKind(byte(3, "blast")), HOLE.BLAST); assert.equal(shapeKind(byte(2, "collapse")), HOLE.FLAT);
-  assert.equal(shapeKind(byte(3, "blast") | P), HOLE.FLAT, "plate over a pit: flat ground");
+  assert.equal(shapeKind(byte(3, "blast") | P), HOLE.PLATE, "plate over a pit: rubble on the ground");
+  assert.ok(isRubble(HOLE.PLATE) && isRubble(HOLE.LIP) && isRubble(HOLE.RIDGE) && !isRubble(HOLE.FLAT) && !isRubble(HOLE.BLAST) && !isPit(HOLE.PLATE));
+  assert.equal(holeHeight(HOLE.PLATE, 0.8, 0.4), 0.4, "a plate without a heap: the ground"); assert.equal(holeHeight(HOLE.PLATE, 0.1, 0.4, 1, 1, 0.05), 0.1, "a canal stays");
+  assert.equal(holeHeight(HOLE.PLATE, 0.8, 0.4, 1, 1, 0.05), 0.45, "a plate in a heap: the ground + its rise");
+  assert.equal(holeHeight(HOLE.LIP, 0.4, 0.4, 1, 1, 0.05), 0.4 + LIP_RISE + 0.05, "a heaved plate in a heap: the lip + its rise");
   assert.equal(shapeKind(byte(3, "scorch") | P), HOLE.NONE, "plate over no hole: nothing");
   assert.equal(shapeKind(byte(3, "blast") | P | L), HOLE.LIP); assert.equal(shapeKind(L), HOLE.RIDGE);
   assert.equal(shapeKind(0), HOLE.NONE);
@@ -416,6 +421,67 @@ t("link: only version 1 with its readers", () => {
   assert.equal(linkUsable({ v: 1 }), false);
   assert.equal(linkUsable(null), false);
   assert.equal(blurRadius(0.2), 0); assert.equal(slopeReach(0.2), 2);
+});
+
+t("rubble heaps (owner 2026-12-03): plates stand up where they lie dense, gaps stay low; the map's texture quiet under the damage; in pieces = whole", () => {
+  const w = TW, h = TH, sigma = slopeSigma(w, h), groundQ = 77, ground = groundQ / 255, rim = 10, hi = 250 / 255, rubble = 2.5;
+  const S = new Float32Array(w * h).fill(ground), q = Uint8Array.from(S, (v) => Math.round(v * 255)), g = slopeMap(S, w, h, sigma);
+  const dt = new Uint8Array(w * h * 2);
+  for (let i = 0; i < w * h; i++) { dt[i * 2] = 128 + ((i * 7) % 41) - 20; dt[i * 2 + 1] = 128 + ((i * 13) % 37) - 18; }
+  const disc = (cells, cx, cy, rr, k) => { for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 < rr * rr) cells[y * MW + x] = k; return cells; };
+  const cells = disc(new Uint8Array(MW * MH), 40, 24, 6, HOLE.BLAST);
+  // the drawn shape (ap 3): the crater, a dense ring of plates on the left, one lone plate of 2 art px on the right
+  const ap = 3, AW = 200, AH = 100, data = new Uint8Array(AW * AH), CX = 80, CY = 48, B3 = byte(3, "blast");
+  for (let y = 0; y < AH; y++) for (let x = 0; x < AW; x++) {
+    const dx = x + 0.5 - CX, dy = y + 0.5 - CY, r = Math.hypot(dx, dy), i = y * AW + x;
+    if (r < 14) data[i] = B3;
+    if (data[i] && dx < -5 && r > 7) data[i] |= SHAPE_BITS.PLATE;
+    if (data[i] && dx > 9 && dx < 11 && Math.abs(dy) < 1) data[i] |= SHAPE_BITS.PLATE;
+  }
+  const shape = { data, x: 0, y: 0, w: AW, h: AH, ap, ox: geo.ox, oy: geo.oy };
+  const reach = 2 * geo.mpx, change = holeDiff(null, cells, MW);
+  const P = patchJob({ q, g, dt, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, ground, hi, sigma, rim, rubble, reach, shape });
+  const out = patchRegion(P.job), live = q.slice(), dlive = dt.slice();
+  writeRect(live, w, P.write, out.q); writeRect(dlive, w, P.write, out.dt, 2);
+  const T = (ax, ay) => Math.floor(((ay + 0.5) * ap) / 2) * w + Math.floor(((ax + 0.5) * ap) / 2);
+  const heap = live[T(CX - 10, CY)], lone = live[T(CX + 10, CY)];
+  assert.ok(heap > groundQ + 0.6 * RUBBLE_RISE * 255, `a dense heap stands up (${heap} vs ground ${groundQ})`);
+  assert.ok(heap <= hByte(ground + RUBBLE_RISE), "never more than the rise");
+  assert.ok(lone >= groundQ && lone < heap, `a lone plate: low (${lone})`);
+  assert.ok(live[T(CX, CY)] < groundQ, "the pit between them stays a pit");
+  // the texture: flat under the damage, the map's own bytes away from it, faded at the edge only
+  const D = (ax, ay) => T(ax, ay) * 2;
+  assert.equal(dlive[D(CX, CY)], 128); assert.equal(dlive[D(CX, CY) + 1], 128);
+  assert.equal(dlive[D(CX + 40, CY)], dt[D(CX + 40, CY)], "outside: untouched");
+  // without a heap / a texture: the bytes as before (no rubble: plates at the ground; no dt0: no dt)
+  const P0 = patchJob({ q, g, tw: w, th: h, cells, mw: MW, mh: MH, geo, map, change, ground, hi, sigma, rim, reach, shape });
+  const o0 = patchRegion(P0.job); assert.equal(o0.dt, null);
+  const l0 = q.slice(); writeRect(l0, w, P0.write, o0.q); assert.equal(l0[T(CX - 10, CY)], groundQ);
+  // in pieces (the crater, then a second change next to it) = one patch of the whole map: heights, slopes, texture
+  const cells2 = disc(Uint8Array.from(cells), 60, 24, 3, HOLE.FLAT);
+  const pq = q.slice(), pg = g.slice(), pd = dt.slice();
+  let prev = null;
+  for (const c of [cells, cells2]) {
+    const Pc = patchJob({ q, g, dt, tw: w, th: h, cells: c, mw: MW, mh: MH, geo, map, change: holeDiff(prev, c, MW), ground, hi, sigma, rim, rubble, reach, shape });
+    const o = patchRegion(Pc.job);
+    writeRect(pq, w, Pc.write, o.q); writeRect(pg, w, Pc.write, o.g, 2); writeRect(pd, w, Pc.write, o.dt, 2);
+    prev = c;
+  }
+  const Pf = patchJob({ q, g, dt, tw: w, th: h, cells: cells2, mw: MW, mh: MH, geo, map, change: { x0: 0, y0: 0, x1: MW - 1, y1: MH - 1 }, ground, hi, sigma, rim, rubble, reach, shape });
+  const of = patchRegion(Pf.job), fq = q.slice(), fg = g.slice(), fd = dt.slice();
+  writeRect(fq, w, Pf.write, of.q); writeRect(fg, w, Pf.write, of.g, 2); writeRect(fd, w, Pf.write, of.dt, 2);
+  assert.deepEqual(pq, fq); assert.deepEqual(pg, fg); assert.deepEqual(pd, fd);
+  // undone: the untouched bytes back
+  const Pu = patchJob({ q, g, dt, tw: w, th: h, cells: null, mw: MW, mh: MH, geo, map, change: holeDiff(cells2, null, MW), ground, hi, sigma, rim, rubble, reach });
+  const ou = patchRegion(Pu.job); writeRect(pq, w, Pu.write, ou.q); writeRect(pd, w, Pu.write, ou.dt, 2);
+  assert.deepEqual(pq, q); assert.deepEqual(pd, dt);
+  // helpers
+  assert.equal(rubbleReach(0), 0); assert.ok(rubbleReach(2.5) >= 4);
+  assert.ok(Math.abs(rubbleTexels(100, 1000, 500) - 0.12 * 50) < 1e-9); assert.equal(rubbleTexels(100, 1e6, 10), 1);
+  assert.deepEqual([...rubbleShare(new Uint8Array(9), 3, 3, 1)], new Array(9).fill(0));
+  const qd = quietDetail(Uint8Array.of(200, 60, 200, 60, 200, 60), Uint8Array.of(0, 0, HOLE.FLAT), 3, 1, { x: 0, y: 0, w: 3, h: 1 });
+  assert.deepEqual([...qd.subarray(0, 2)], [200, 60]); assert.ok(qd[2] > 128 && qd[2] < 200); assert.deepEqual([...qd.subarray(4)], [128 + Math.round(72 * 0.5), 128 - Math.round(68 * 0.5)]);
+  assert.ok(RUBBLE_FULL > 0 && RUBBLE_FULL <= 1);
 });
 
 console.log(`test-drape: ${n} passed`);

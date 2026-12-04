@@ -1,6 +1,7 @@
 // moinen-glwarm: ADOPTION (moinen-maps zz-arrival, 2026-11-28). A program linked in the background is handed to PIXI's own
 // ShaderSystem.generateProgram with its compile and link calls answered by the finished program, so PIXI reads the attributes,
 // uniforms and locations off it exactly as it does off its own link - the same GLProgram, with no second compile.
+import { cfg } from "./config.mjs";
 
 /** Adoptions so far: n done, ms spent, failed, waited (PIXI wanted a program whose link still ran: finish + adopt). */
 export const adoptStats = { n: 0, ms: 0, failed: 0, waited: 0 };
@@ -20,14 +21,39 @@ export function adoptProgram(r, p, prog, vs, fs) {
     createProgram: () => prog, attachShader: () => {}, linkProgram: () => {}, bindAttribLocation: () => {}, deleteShader: () => {},
     transformFeedbackVaryings: () => {}
   };
-  const proxy = new Proxy(real, { get(t, k) { if ( k in served ) return served[k]; const v = t[k]; return typeof v === "function" ? v.bind(t) : v; } });
   let ok = false;
   try {
-    S.gl = proxy;
+    S.gl = new Proxy(real, { get(t, k) { if ( k in served ) return served[k]; const v = t[k]; return typeof v === "function" ? v.bind(t) : v; } });
     (S._mmGenerate ?? S.generateProgram).call(S, { program: p });
     ok = !!p.glPrograms?.[r.CONTEXT_UID] && si === 2;
   } catch { ok = false; } finally { S.gl = real; }
   if ( !ok ) { if ( p.glPrograms ) delete p.glPrograms[r.CONTEXT_UID]; adoptStats.failed++; return false; }
   adoptStats.n++; adoptStats.ms += performance.now() - t0;
   return true;
+}
+
+/**
+ * PIXI wants a program whose background link is still in flight (a first draw came before the warm-up handed it over): its
+ * generateProgram finishes THAT link and adopts it (blocking, as PIXI's own compile would, but no second compile from the start - a lens
+ * program PIXI compiled itself while its twin was half done held one frame 4.5 s). The links in flight are registered on the renderer's
+ * ShaderSystem, S._mmLinking (Program -> { job: linkJob, hit() }), by every warm-up of every copy of this library (the link pool and the
+ * single-program warm); the hook is installed once per renderer, marked S._mmGenerate (PIXI's own; a later copy finds it and leaves it).
+ * -> the registry (null: no ShaderSystem)
+ */
+export function hookGenerate(r) {
+  const S = r?.shader;
+  if ( !S || typeof S.generateProgram !== "function" ) return null;
+  S._mmLinking ??= new Map();
+  if ( !S._mmGenerate ) {
+    const own = S.generateProgram;
+    S._mmGenerate = own;
+    S.generateProgram = function (shader) {
+      const e = S._mmLinking.get(shader?.program);
+      if ( e?.job && !e.job.kept && cfg.adopt() ) {
+        try { e.job.finish(); if ( e.job.adopt(r) ) { e.hit?.(); adoptStats.waited++; return shader.program.glPrograms[r.CONTEXT_UID]; } } catch { /* PIXI's own compile */ }
+      }
+      return own.call(this, shader);
+    };
+  }
+  return S._mmLinking;
 }

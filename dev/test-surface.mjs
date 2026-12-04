@@ -52,6 +52,13 @@ t("api: version, heights, token height / shift, lift units, rev", () => {
   near(a.heightAt(150, 150), g);
   near(a.heightAt(550, 550), footHeight(q, W, H, 550, 550, 50, 50, { x: 0, y: 0, w: 1000, h: 1000 }, g, 1, 64));
   near(a.tokenHeight(tok), r);
+  near(a.tokenFoot(tok), r, 0, "no coin: the foot is the drawn height");
+  // ai-gen's coin (owner 2026-12-04): the picture is drawn one coin thickness (c) above the foot; the foot stays where it stands
+  v.tokSt.get(tok).c = 0.01;
+  near(a.tokenHeight(tok), r + 0.01); near(a.tokenFoot(tok), r);
+  v.tokSt.get(tok).c = NaN;
+  near(a.tokenHeight(tok), r);
+  assert.equal(a.tokenFoot({ id: "other" }), null);
   assert.deepEqual(a.tokenShift(tok), { x: 1.5, y: -2 });
   assert.equal(a.tokenHeight({ id: "other" }), null);
   assert.deepEqual(a.tokenShift({ id: "other" }), { x: 0, y: 0 });

@@ -199,11 +199,33 @@ export function rolloff(x, own) {
 // extra fetch per pixel inside the light's spot only). Painted shadows: the high-pass ignores their inside and the amplitude is
 // squashed (tanh on a robust scale), so a shadow's edge becomes at most one gentle step like any other seam.
 
-/** Client settings: the switch and the strength (taken live: one uniform). Off = the light program exactly as before. */
-export const DETAIL_KEY = "lightDetail";
-export const DETAIL_STRENGTH_KEY = "lightDetailStrength";
+/**
+ * Who decides (owner 2026-12-03): the GM, for everyone. World: the switch (off = off on every scene) and the default strength;
+ * the scene's flag: as the world, its own strength, or off; each client: only "off for me" (weak machines). The strength is a
+ * uniform (taken live, no bake); on / off restarts the view (another program, another bake). Off = the light program exactly as
+ * before.
+ */
+export const DETAIL_KEY = "detail";                    // world, boolean
+export const DETAIL_STRENGTH_KEY = "detailStrength";   // world, number
+export const DETAIL_OFF_KEY = "detailOff";             // client, boolean
+/** Scene flag keys: `detail` (DETAIL_MODES, missing = "world"), `detailStrength` (used by "own") and `detailWhere` (DETAIL_WHERE_MODES). */
+export const DETAIL_MODES = Object.freeze(["world", "own", "off"]);
+export const DETAIL_FLAG_KEYS = Object.freeze(["detail", "detailStrength", "detailWhere"]);
+/**
+ * Where the texture shows (owner 2026-12-04, a choice): "light" = only in the cursor light (as until then), "whole" = also as a weak
+ * steady relief on the whole map (DETAIL_STEADY), stronger in the light. World default (GM) + the scene's own ("world" = as in the
+ * world). Only a uniform: switching is live, no restart, no bake.
+ */
+export const DETAIL_WHERE_KEY = "detailWhere";          // world, "light" | "whole"
+export const DETAIL_WHERE = Object.freeze(["light", "whole"]);
+export const DETAIL_WHERE_MODES = Object.freeze(["world", ...DETAIL_WHERE]);
+export const DETAIL_WHERE_DEFAULT = "whole";
+export const cleanDetailWhere = (v) => (DETAIL_WHERE.includes(v) ? v : DETAIL_WHERE_DEFAULT);
+/** Up to 0.2.6 both were client settings; read once from the client's storage, then removed (detailMigration). */
+export const DETAIL_OLD_KEY = "lightDetail";
+export const DETAIL_OLD_STRENGTH_KEY = "lightDetailStrength";
 export const DETAIL_DEFAULT = true;
-export const DETAIL_STRENGTH_DEFAULT = 0.3;
+export const DETAIL_STRENGTH_DEFAULT = 0.8;   // the world's default (owner 2026-12-03; the client setting had 0.3)
 export const DETAIL_STRENGTH_RANGE = Object.freeze([0.05, 1, 0.05]);
 /** High-pass: Gaussian sigma of the removed "large" picture, in grid squares (bricks / tiles are ~0.1-0.3 squares). */
 export const DETAIL_HP_SQUARES = 0.08;
@@ -217,6 +239,23 @@ export const DETAIL_GMAX = 1;
 export const DETAIL_SQUASH = 2.5;
 /** The texture's gradients are soft-clipped at this many times their mean length (sharp painted edges = a strong seam at most). */
 export const DETAIL_GCLIP = 3;
+/**
+ * The texture's relief is lit from this fixed direction (screen x, y: towards the top-left; horizontal over vertical of a light
+ * ~59° high), only inside the cursor light, where it multiplies the spot (brightness only). Not from the cursor (until 0.2.6):
+ * the bump IS the picture's high-passed luminance, so relief lit along the direction to the cursor equals the picture shifted
+ * radially - measured 1 px inward on average, 2.5 px (p90 4) of swim as the light passes (owner: "a lens under the cursor").
+ */
+export const DETAIL_LIGHT = Object.freeze([-0.4243, -0.4243]);
+/**
+ * The texture's steady relief (owner 2026-12-04 "on the whole map"): everywhere, not only in the spot, the ambient is lit by the
+ * texture's slope x DETAIL_STEADY from the same DETAIL_LIGHT (brightness only; the spot's own relief is unchanged). It follows the
+ * strength linearly (the slope already does) and the light's fade-in; switches as the texture; used on "whole" (DETAIL_WHERE_KEY).
+ * 0.2 (agent's choice, clips dev/shots/steady, strength 0.8): 0.35 read as an emboss filter over plain concrete, 0.12 barely
+ * showed; at 0.2 paving and seams read as relief, concrete only gains a little grain. The spot keeps the full relief (1x).
+ */
+export const DETAIL_STEADY = 0.2;
+/** uSteady (filter.mjs): DETAIL_STEADY x the light's fade (`amount`) on "whole", else 0 (only in the light). */
+export const steadyOf = (whole, amount = 1) => (whole ? DETAIL_STEADY * clamp(Number(amount) || 0, 0, 1) : 0);
 
 const lumaOf = (rgba, n) => {
   const Y = new Float32Array(n);
@@ -285,6 +324,34 @@ export const detailSigma = (texPerSquare) => Math.max(1, DETAIL_HP_SQUARES * (Nu
 /** A setting's strength cleaned into its range. */
 export const cleanDetailStrength = (v) => num(v, DETAIL_STRENGTH_RANGE, DETAIL_STRENGTH_DEFAULT);
 
+/** The scene flag (any shape) -> {mode: DETAIL_MODES, strength: the scene's own (used by "own"), where: DETAIL_WHERE_MODES}. */
+export function cleanDetailFlag(raw) {
+  const f = raw && typeof raw === "object" ? raw : {};
+  return { mode: DETAIL_MODES.includes(f.detail) ? f.detail : "world", strength: cleanDetailStrength(f.detailStrength),
+    where: DETAIL_WHERE_MODES.includes(f.detailWhere) ? f.detailWhere : "world" };
+}
+
+/**
+ * The surface texture this client uses on a scene: {on, strength, why} (why: "" = on, else what turned it off: "client",
+ * "world", "scene"). The world switch is the master (like the world's parallax and light switches); the scene's own strength
+ * replaces the world's default.
+ */
+export function detailChoice({ worldOn = DETAIL_DEFAULT, worldStrength = DETAIL_STRENGTH_DEFAULT, worldWhere = DETAIL_WHERE_DEFAULT, flag = null, clientOff = false } = {}) {
+  const s = cleanDetailFlag(flag), strength = s.mode === "own" ? s.strength : cleanDetailStrength(worldStrength);
+  const why = clientOff === true ? "client" : worldOn === false ? "world" : s.mode === "off" ? "scene" : "";
+  const where = s.where === "world" ? cleanDetailWhere(worldWhere) : s.where;
+  return { on: !why, strength, why, whole: !why && where === "whole" };
+}
+
+/**
+ * One-time move of the old client settings (<= 0.2.6; raw stored values, undefined = never stored): an old "off" becomes the
+ * client's "off for me". The old client strength is dropped on every client, also a GM's: the owner set the world's default
+ * (0.8) at the same time, and a strength left in some GM browser (lanes, tests) must not override it. -> {clientOff: true | null}
+ */
+export function detailMigration({ oldOn } = {}) {
+  return { clientOff: oldOn === false || oldOn === "false" ? true : null };
+}
+
 // Tiles (owner 2026-12-03): each tile's own picture gives its own texture (the same bake, depth-io.mjs "tileDetail", once per
 // picture and bake size; tiles-live.mjs), lit through the tile's own uv; the weather's ground layer reads the map's texture
 // at its map uv (not the damage: its rubble hides that ground, dev/surface-detail.md). Both tile-program variants take one vec4
@@ -321,5 +388,30 @@ export function tileDetailM(out, m, iw, ih, W, H, strength, sqPx) {
 export function mapDetailM(out, detailK) {
   const k = (Number(detailK) || 0) / 127;
   out[0] = k; out[1] = 0; out[2] = 0; out[3] = k;
+  return out;
+}
+
+// The damage's own relief (owner 2026-12-03 "texture for the destruction, its edges and debris"; drape.mjs): moinen-maps' rubble
+// is drawn live (entries, chips, plates), so it has no baked texture, and the map's would show the hidden ground's seams through
+// it. Its own drawing gives the bump instead: in the light (and weakly everywhere on "whole"), the layer's luminance around the surface point (one art px each
+// way, bright = high) is a slope lit like the map's texture (DETAIL_LIGHT). The same switch and strength as the map's texture.
+/**
+ * Slope per unit of luminance difference across two art px at strength 1. 8 until 2026-12-04 (plate edges about as strong as the
+ * map's seams); the owner found it too subtle ("może wzmocnić"): 14 with SELF_CLIP 2.5 (agent's choice from in-motion A/B,
+ * dev/shots/steady/sbs-damage-before-after.webm): weak relief +75 %, the strongest edges +40 % (cap 4 -> 5.6), no plastic bevel.
+ */
+export const SELF_GAIN = 14;
+/** Soft clip: the added slope approaches SELF_GAIN / SELF_CLIP x strength (a black crack on white dust stays a groove, not a cliff). */
+export const SELF_CLIP = 2.5;
+
+/**
+ * uSelf of the "self" program (filter.mjs): [gain, step px, soft clip]. `artPx` = screen px per art px of the drawing (0:
+ * unknown, then a 32nd of a square, `sqPx` = screen px per square), `res` = device px per screen px (the step never goes below
+ * one device px; a longer step in art px lowers the gain so the slope stays per art px). Written into `out`.
+ */
+export function selfDetailU(out, strength, sqPx, artPx, res = 1) {
+  const a = artPx > 0 ? artPx : (Number(sqPx) || 0) / 32, step = Math.max(a, 1 / Math.max(1, Number(res) || 1));
+  const s = Number(strength) > 0 && a > 0 ? strength : 0;
+  out[0] = (s * SELF_GAIN * a) / step; out[1] = step; out[2] = SELF_CLIP;
   return out;
 }

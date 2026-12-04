@@ -19,9 +19,10 @@ export function createTilesLive({ current, live, needed, frameState, detailOn, r
   function warmTiles(v) {
     if (v.tileLinkP) return;
     const isLive = () => live(v), t0 = performance.now(), r = canvas.app.renderer;
-    // (the surface texture: the tiles' own and the map's under moinen-maps' layers; off: only the plain tile program, as before)
-    const ps = [program(v.d.light, true), ...(detailFor(v) ? [program(true, true, "tile"), program(true, true, "map")] : [])];
-    // (PIXI takes them over with the map's program, once the depth is on the GPU: program-warm.mjs)
+    // (the surface texture: the tiles' own, the map's under moinen-maps' weather ground, the damage's own relief; off: only the plain
+    // tile program, as before)
+    const ps = [program(v.d.light, true), ...(detailFor(v) ? [program(true, true, "tile"), program(true, true, "map"), program(true, true, "self")] : [])];
+    // (PIXI takes them over with the map's program, once the depth is on the GPU: filter.mjs warmProgram)
     const ready = () => needed(v);
     v.tileLinkP = Promise.all(ps.map((p) => warmProgram(r, p, isLive, { ready }).catch(() => false)))
       .finally(() => { v.tileLinked = true; v.times.tileLink = performance.now() - t0; });

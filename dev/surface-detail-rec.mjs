@@ -41,8 +41,8 @@ export async function live(ms = 30000) {
 }
 
 export async function mode(m, { strength = null } = {}) {
-  await game.settings.set(MOD, "lightDetail", m !== "off");
-  if (strength !== null) await game.settings.set(MOD, "lightDetailStrength", strength);
+  await game.settings.set(MOD, "detail", m !== "off");
+  if (strength !== null) await game.settings.set(MOD, "detailStrength", strength);
   api().refresh();
   await wait(300);
   const s = await live();
@@ -76,11 +76,12 @@ export function tileFilters(which = "tiles") {
 
 /**
  * GPU ms of the filter passes and of the whole frame (medians over n frames), the light at `light` screen px. `which`: "map" (the
- * background's filter), "tiles" (all tile filters together per frame) or "drape" (moinen-maps' layers together).
+ * background's filter), "tiles" (all tile filters together per frame), "drape" (moinen-maps' layers together) or a function giving the
+ * filters to time (the tilt-shift: dev/tiltshift-rec.mjs).
  */
 export async function cost({ n = 120, warm = 30, light = null, which = "map" } = {}) {
   const R = canvas.app.renderer, gl = R.gl, ext = gl.getExtension("EXT_disjoint_timer_query_webgl2");
-  const fs = which === "map" ? [filterOf()].filter(Boolean) : tileFilters(which);
+  const fs = typeof which === "function" ? which().filter(Boolean) : which === "map" ? [filterOf()].filter(Boolean) : tileFilters(which);
   if (!ext || !fs.length) return { error: !ext ? "no timer query" : "no filter" };
   const at = light ?? { x: R.screen.width / 2, y: R.screen.height / 2 };
   const each = () => pointer(at.x, at.y);
@@ -114,7 +115,7 @@ export async function cost({ n = 120, warm = 30, light = null, which = "map" } =
   await ready(gl, frame);
   const read = (l) => { const o = []; for (const q of l) { if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) o.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6); gl.deleteQuery(q); } return o; };
   const p = pass, fr = read(frame);
-  return { which, filters: fs.length, pass: r3(med(p)), passMean: r3(p.reduce((a, b) => a + b, 0) / Math.max(1, p.length)), frame: r3(med(fr)), n: p.length, dpr: R.resolution };
+  return { which: typeof which === "function" ? "custom" : which, filters: fs.length, pass: r3(med(p)), passMean: r3(p.reduce((a, b) => a + b, 0) / Math.max(1, p.length)), frame: r3(med(fr)), n: p.length, dpr: R.resolution };
 }
 
 /** Record a camera / light path (see the header) as `name` (webm, 60 fps), uploaded to the lane's Data/mm-rec. */

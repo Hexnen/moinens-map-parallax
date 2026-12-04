@@ -3,6 +3,18 @@
 import { MODULE_ID } from "./main.mjs";
 import { footHeight, elevHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS, cleanTokenHeight, heightFor, FOOT_SHARE, FOOT_BUDGET, TOP_SHARE, TOP_QUANT } from "./tokens.mjs";
 import { heightRev } from "./token-config.mjs";
+import { AIGEN_ID } from "./aigen.mjs";
+import { RELIEF_SQUARES } from "./light.mjs";
+
+/**
+ * ai-gen's thick tokens (soft link: its api.parallax.tokens.coins.liftSquares, ai-gen 0.1.30+): token -> the thickness (grid squares)
+ * of the coin it draws under that token's picture on this client now, or null without. Owner 2026-12-04: the picture is drawn one
+ * coin thickness above where the token stands (the coin's top face), not at the ground with the coin sunk below it.
+ */
+function coinLift() {
+  const f = game.modules?.get?.(AIGEN_ID)?.api?.parallax?.tokens?.coins?.liftSquares;
+  return typeof f === "function" ? f : null;
+}
 
 /** deps = { current(v): is `v` the live view, tokensOn(), frameState(), mapRect() }. */
 export function createTokensLive({ current, tokensOn, frameState, mapRect }) {
@@ -38,11 +50,13 @@ export function createTokensLive({ current, tokensOn, frameState, mapRect }) {
     const halos = haloMap(v);
     let n = 0, moved = 0;
     const hRev = heightRev();
+    const coin = coinLift();
     for (const t of tokenList()) {
       const mesh = t.mesh, doc = t.document;
       if (t.destroyed || !mesh || mesh.destroyed || !doc) continue;
       let e = st.get(t);
-      if (!e) { e = { key: "", mapH: ground, h: NaN, tH: 0, sx: 0, sy: 0 }; st.set(t, e); }
+      // (h: where it stands, eased; c: the coin under its picture, height units, eased; it is drawn at h + c)
+      if (!e) { e = { key: "", mapH: ground, h: NaN, c: NaN, tH: 0, sx: 0, sy: 0 }; st.set(t, e); }
       seen.add(t);
       const ctr = doc.getCenterPoint(), size = doc.getSize?.() ?? { width: t.w, height: t.h };
       const key = footKey(ctr.x, ctr.y, size.width, size.height, doc.elevation, bottom);
@@ -61,10 +75,14 @@ export function createTokensLive({ current, tokensOn, frameState, mapRect }) {
         e.mapH = footHeight(q, v.info.w, v.info.h, ctr.x, ctr.y, size.width, size.height, mapR, ground, top ? TOP_SHARE : FOOT_SHARE, FOOT_BUDGET, top ? TOP_QUANT : 0.5, v.info.lo);
         e.elevH = elevHeight(doc.elevation, bottom, distance, ground);
       }
-      e.h = easeHeight(e.h, heightFor(e.cfg, e.mapH, e.elevH, ground, distance), e.tH ? now - e.tH : 0);
+      const dt = e.tH ? now - e.tH : 0;
+      e.h = easeHeight(e.h, heightFor(e.cfg, e.mapH, e.elevH, ground, distance), dt);
+      let cs = 0;
+      if (coin && e.cfg.mode !== "off") { try { cs = Number(coin(t)) || 0; } catch { cs = 0; } }
+      e.c = easeHeight(e.c, Math.max(0, cs) / RELIEF_SQUARES, dt);
       e.tH = now;
       const p = { x: (ctr.x - px) * zoom + ox, y: (ctr.y - py) * zoom + oy };
-      const s = rigidShift(p, c, fs.kz, fs.cap, e.h, ground);
+      const s = rigidShift(p, c, fs.kz, fs.cap, e.h + e.c, ground);
       let dx = s.x / zoom, dy = s.y / zoom;
       if (Math.abs(dx) < SHIFT_EPS && Math.abs(dy) < SHIFT_EPS) dx = dy = 0;
       e.sx = dx; e.sy = dy;

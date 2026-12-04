@@ -38,7 +38,7 @@
 //   becomes known later ("shaped") is patched again. Nothing per frame.
 import {
   linkUsable, weatherLinkUsable, holeCells, holeDiff, holesBoth, patchJob, patchRects, texelsToScene, writeRect, updateBlocks, screenArea, viewScene, rimTexels,
-  hasPit, pitCode
+  hasPit, pitCode, rubbleTexels, ART_PER_MASK
 } from "./drape-core.mjs";
 import { capPx, hByte, codeLut } from "./core.mjs";
 import { tilePadding, flatUnder } from "./tiles.mjs";
@@ -83,7 +83,13 @@ export function createDrape(host) {
   let reach = 0;        // scene px a drawn outline may reach past its painted cells (holes().reach; only grows)
   const hidden = () => !!host.hidden?.();
   const live = () => current === api && v.phase === "live" && !!v.filter;
-  const rimOf = (tw) => rimTexels(canvas?.dimensions?.size ?? canvas?.scene?.grid?.size, host.mapRect().w, tw);
+  const gridPx = () => canvas?.dimensions?.size ?? canvas?.scene?.grid?.size;
+  const rimOf = (tw) => rimTexels(gridPx(), host.mapRect().w, tw);
+  const rubbleOf = (tw) => rubbleTexels(gridPx(), host.mapRect().w, tw);
+  // (scene px per art px of moinen-maps' drawing: its mask cell is ART_PER_MASK art px; the damage's own relief steps one of them)
+  let artPx = 0;
+  const artOf = (H) => { if (H?.mpx > 0) artPx = H.mpx / ART_PER_MASK; };
+  artOf(link.holes?.());
   /** The drawn shape of a scene px rect (depthLink.shape), or null (an older moinen-maps, or CONFIG.moinensMapParallax.noShape for A/B: the cells). */
   const shapeOf = (r) => (typeof link.shape === "function" && !globalThis.CONFIG?.moinensMapParallax?.noShape ? link.shape(r) : null);
   const reachOf = (H) => (reach = Math.max(reach, Number(H?.reach) || 0));
@@ -93,8 +99,10 @@ export function createDrape(host) {
       // the light's surface texture (dev/surface-detail.md): the weather's ground lies on the map and reads the map's texture under
       // it (one fetch, no texture of its own); the damage does not (its rubble hides that ground: the hidden map's seams and curbs
       // came through it as ghost relief), nor the effects layer (fire, smoke: no surface)
-      const dt = slot === wx ? v.detailTex ?? null : null;
-      slot.filter = new (host.tileFilterClass())(v.depthTex, v.info, host.frameState, v.slopeTex, dt, "map");
+      // the damage (owner 2026-12-03): a relief of its own instead, from its drawn rubble's luminance (filter.mjs "self", lighting
+      // only; with the texture on): crater edges, plates and chips catch the light, the hidden map's seams do not (quietDetail)
+      const dt = slot === wx ? v.detailTex ?? null : null, own = slot === objs && !!v.detailTex;
+      slot.filter = new (host.tileFilterClass())(v.depthTex, v.info, host.frameState, v.slopeTex, dt, own ? "self" : "map");
       slot.filter.container = true;
       slot.filter.padding = 0;
     }
@@ -152,6 +160,7 @@ export function createDrape(host) {
     const L = link.layers();
     if (!L?.objs || L.objs.destroyed) { detach(objs); detach(fx); key = ""; cpuMs += performance.now() - t0; return; }
     const k = `${viewT.pivotX},${viewT.pivotY},${viewT.zoom},${viewT.posX},${viewT.posY},${sw},${sh},${pad},${rev},${v.d.light}`;
+    if (objs.filter?.detail === "self") objs.filter.artPx = artPx * Math.max(1e-3, viewT.zoom);
     if (k !== key || L.objs !== objs.on) {
       key = k;
       const zoom = Math.max(1e-3, viewT.zoom);
@@ -203,13 +212,14 @@ export function createDrape(host) {
     if (!H?.mask?.length) return null;
     const cells = holeCells(H.mask);
     if (!cells.some((x) => x)) return null;
-    const geo = { mpx: H.mpx, ox: H.ox, oy: H.oy }, map = host.mapRect(), sigma = slopeSigma(w, h), rim = rimOf(w), rch = reachOf(H);
+    const geo = { mpx: H.mpx, ox: H.ox, oy: H.oy }, map = host.mapRect(), sigma = slopeSigma(w, h), rim = rimOf(w), rch = reachOf(H), rubble = rubbleOf(w);
+    artOf(H);
     // the drawn shape over the rect the worker's patch reads (with the slope's reach: the light may be on)
     const t0 = performance.now();
-    const { read } = patchRects({ tw: w, th: h, geo, map, change: holeDiff(null, cells, H.mw), sigma, rim, slope: true, reach: rch });
+    const { read } = patchRects({ tw: w, th: h, geo, map, change: holeDiff(null, cells, H.mw), sigma, rim, slope: true, reach: rch, rubble });
     const shape = read.w > 0 && read.h > 0 ? shapeOf(texelsToScene(read, map, w, h)) : null;
     loadShapeMs = performance.now() - t0;
-    return { cells, mw: H.mw, mh: H.mh, geo, map, sigma, rim, reach: rch, shape };
+    return { cells, mw: H.mw, mh: H.mh, geo, map, sigma, rim, rubble, reach: rch, shape };
   }
   let loadShapeMs = 0;
   /** The load job came back (main.mjs load): what it flattened is what the depth holds. */
@@ -231,7 +241,7 @@ export function createDrape(host) {
     if (busy) { again = true; return; }
     clearTimeout(timer); timer = 0;
     const H = link.holes?.();
-    reachOf(H);
+    reachOf(H); artOf(H);
     const target = H?.mask?.length && !hidden() ? holeCells(H.mask) : null;
     const g2 = H ? { mw: H.mw, mh: H.mh, mpx: H.mpx, ox: H.ox, oy: H.oy } : geo;
     const sameGeo = !geo || !g2 || (geo.mw === g2.mw && geo.mh === g2.mh && geo.mpx === g2.mpx && geo.ox === g2.ox && geo.oy === g2.oy);
@@ -258,15 +268,15 @@ export function createDrape(host) {
   async function apply(cells, change, g) {
     busy = true;
     try {
-      const t0 = performance.now(), base = v.base, slope = v.slopeBase, tw = v.info.w, th = v.info.h;
-      pristine ??= { q: base.resource.data.slice(), g: slope ? slope.resource.data.slice() : null };
+      const t0 = performance.now(), base = v.base, slope = v.slopeBase, detail = v.detailBase ?? null, tw = v.info.w, th = v.info.h;
+      pristine ??= { q: base.resource.data.slice(), g: slope ? slope.resource.data.slice() : null, dt: detail ? detail.resource.data.slice() : null };
       // the first pit of this depth: every live byte goes to the signed code (from the untouched copy, which has no holes: the
       // patch then covers every hole of `cells`)
       const lo0 = v.info.lo ?? 0, lo = hasPit(cells) ? Math.min(lo0, pitCode(v.info.ground)) : lo0, recode = lo < lo0;
       if (recode) change = holeDiff(null, cells, g.mw);
       const P = patchJob({
-        q: pristine.q, g: slope ? pristine.g : null, tw, th, cells, mw: g.mw, mh: g.mh, geo: g, map: host.mapRect(), change,
-        ground: v.info.ground, hi: v.info.hMax ?? 1, lo, sigma: slopeSigma(tw, th), rim: rimOf(tw), reach,
+        q: pristine.q, g: slope ? pristine.g : null, dt: detail ? pristine.dt : null, tw, th, cells, mw: g.mw, mh: g.mh, geo: g, map: host.mapRect(), change,
+        ground: v.info.ground, hi: v.info.hMax ?? 1, lo, sigma: slopeSigma(tw, th), rim: rimOf(tw), rubble: rubbleOf(tw), reach,
         shapeOf: cells ? shapeOf : null
       });
       if (!(P.write.w > 0 && P.write.h > 0)) { applied = cells; geo = g; return; }
@@ -282,6 +292,7 @@ export function createDrape(host) {
       writeRect(base.resource.data, tw, P.write, r.q);
       host.uploadRect(canvas.app.renderer, base, recode ? all : P.write);
       if (slope && r.g) { writeRect(slope.resource.data, tw, P.write, r.g, 2); host.uploadRect(canvas.app.renderer, slope, recode ? all : P.write); }
+      if (detail && r.dt && v.detailBase === detail) { writeRect(detail.resource.data, tw, P.write, r.dt, 2); host.uploadRect(canvas.app.renderer, detail, P.write); }
       updateBlocks(v.blocks, base.resource.data, tw, th, recode ? all : P.write);
       // a pit below everything so far: the march range reaches it at once (and keeps it: v.pitLow, until the next load)
       if (r.low !== null) { const h = r.low; if (!(v.pitLow <= h)) v.pitLow = h; if (h < v.info.hMin) v.info.hMin = h; }

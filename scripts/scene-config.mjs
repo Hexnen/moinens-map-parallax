@@ -1,14 +1,20 @@
 // GM switches of one scene, in the scene configuration's own Parallax tab: parallax on / off and the cursor light on / off
 // (together they give the mode: both, parallax only, light only), the depth map (empty = found automatically), the ground
 // level (empty = the most common height), the gentle clean-up, the stored alignment with a button to align again, strength
-// and lean cap (empty = the world's), and the look of the cursor light (strength, radius, shade outside the light, colour).
+// and lean cap (empty = the world's), the look of the cursor light (strength, radius, shade outside the light, colour) and its
+// surface texture (as in the world, its own strength, or off; where it shows: as in the world, only in the light, the whole map;
+// light.mjs detailChoice).
 // The tab is a real ApplicationV2 tab: an entry in SceneConfig.TABS and a part in SceneConfig.PARTS (an empty template that
 // the render hook fills), so Foundry switches, remembers and re-renders it like its own. The inputs are named
 // `flags.<module>.<key>` and sit inside the window's form, so the window's own Save writes them; nothing else is touched.
 // Every change is also shown at once on this client only (live preview, main.mjs setPreview); closing without Save puts the
 // saved values back. The preview writes nothing.
 import { cleanFlag, autoEntryOf, sceneMapSrc, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
-import { cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE } from "./light.mjs";
+import {
+  cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE, cleanDetailFlag, detailChoice, DETAIL_MODES, DETAIL_STRENGTH_RANGE,
+  DETAIL_KEY, DETAIL_STRENGTH_KEY, DETAIL_WHERE_KEY, DETAIL_WHERE_MODES, DETAIL_WHERE_DEFAULT, cleanDetailWhere
+} from "./light.mjs";
+import { settingGet } from "./sync/settings.mjs";
 import { VIEW_MODES } from "./depth-view-core.mjs";
 import { esc, escTextOf } from "./util.mjs";
 import { flagPatch } from "./sync/lib.mjs";
@@ -67,7 +73,9 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
       // a sheet class that does not use Foundry's tabs (no part of ours): fall back to the end of the first tab
       if (!tab && !tabbed) tab = root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]');
       if (!tab || tab.querySelector(".mmpx-scene")) return;   // a partial re-render that left our part in place
-      const f = cleanFlag(scene.flags?.[MODULE_ID]), lt = cleanLight(scene.flags?.[MODULE_ID]);
+      const f = cleanFlag(scene.flags?.[MODULE_ID]), lt = cleanLight(scene.flags?.[MODULE_ID]), dt = cleanDetailFlag(scene.flags?.[MODULE_ID]);
+      // the world's surface texture (what "as in the world" gives; the world switch is the master)
+      const dw = detailChoice({ worldOn: settingGet(DETAIL_KEY, true, MODULE_ID) !== false, worldStrength: settingGet(DETAIL_STRENGTH_KEY, undefined, MODULE_ID) });
       // the depth preview and the Depth layer work on the scene on the board only
       const onCanvas = !!canvas?.ready && canvas.scene?.id === scene.id;
       const range = (k, [min, max, step], v) => `<range-picker name="${n(k)}" min="${min}" max="${max}" step="${step}" value="${v}"></range-picker>`;
@@ -163,6 +171,20 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
           <label>${L("LightColor")}</label>
           <div class="form-fields"><color-picker name="${n("lightColor")}" value="${esc(lt.color)}"></color-picker></div>
         </div>
+        <div class="form-group">
+          <label>${L("Detail")}</label>
+          <div class="form-fields"><select name="${n("detail")}">${DETAIL_MODES.map((m) => `<option value="${m}"${dt.mode === m ? " selected" : ""}>${L(`DetailMode.${m}`)}</option>`).join("")}</select></div>
+        </div>
+        <div class="form-group">
+          <label>${L("DetailStrength")}</label>
+          <div class="form-fields">${range("detailStrength", DETAIL_STRENGTH_RANGE, dt.mode === "own" ? dt.strength : dw.strength)}</div>
+          <p class="hint">${dw.on ? esc(game.i18n.format("MMPX.Scene.DetailWorld", { strength: dw.strength })) : L("DetailWorldOff")}</p>
+        </div>
+        <div class="form-group">
+          <label>${L("DetailWhere")}</label>
+          <div class="form-fields"><select name="${n("detailWhere")}">${DETAIL_WHERE_MODES.map((m) => `<option value="${m}"${dt.where === m ? " selected" : ""}>${m === "world" ? L("DetailMode.world") : game.i18n.localize(`MMPX.Settings.DetailWhere.${m}`)}</option>`).join("")}</select></div>
+          <p class="hint">${esc(game.i18n.format("MMPX.Scene.DetailWhereWorld", { where: game.i18n.localize(`MMPX.Settings.DetailWhere.${cleanDetailWhere(settingGet(DETAIL_WHERE_KEY, DETAIL_WHERE_DEFAULT, MODULE_ID))}`) }))}</p>
+        </div>
         </fieldset>
         <fieldset class="mmpx-others">
         <legend>${L("OthersLegend")}</legend>
@@ -178,6 +200,11 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
       pBox.addEventListener("change", showMode);
       lBox.addEventListener("change", showMode);
       showMode();
+      // the texture's own strength only with "own" (a disabled field is not saved: the scene keeps its stored one)
+      const dSel = wrap.querySelector(`select[name="${n("detail")}"]`), dStr = wrap.querySelector(`[name="${n("detailStrength")}"]`);
+      const showDetail = () => { if (dStr) dStr.disabled = dSel?.value !== "own"; };
+      dSel?.addEventListener("change", showDetail);
+      showDetail();
       // live preview: every change of the tab's fields, at most once a frame, goes to this client's view (nothing is written)
       const prefix = `flags.${MODULE_ID}.`;
       const values = () => {

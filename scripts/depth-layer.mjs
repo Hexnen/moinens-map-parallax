@@ -130,7 +130,7 @@ export function registerDepthLayer(MODULE_ID, host) {
     if (!want) {
       if (v?.preview) { try { v.preview.destroy(); } catch { /* gone */ } v.preview = null; }
       // a view that loaded the depth only for the preview gives it back
-      if (v?.d?.depthOnly) host.refresh("preview");
+      if (v?.d?.depthOnly && !host.keepDepth?.()) host.refresh("preview");   // (unless the tilt-shift still reads it)
       return;
     }
     // the scene shows no effect (its switches): load the depth for the preview only (main.mjs start)

@@ -7,8 +7,10 @@
 //   surface.ground()           the depth's ground height (0..1 units), or null without a loaded depth
 //   surface.heightAt(x, y, s)  the map's height at scene point (x, y): the median over an s x s scene px square (default half a
 //                              grid square), the same reader tokens use; null without a loaded depth
-//   surface.tokenHeight(t)     the height a token is drawn at now (map, elevation, its height settings, eased), or null when this
+//   surface.tokenHeight(t)     the height a token's picture is drawn at now (map, elevation, its height settings, ai-gen's coin, eased), or null when this
 //                              client does not shift it (tokens off, parallax off, not tracked yet)
+//   surface.tokenFoot(t)       (optional in v1, 2026-12-04) the height the token stands at: tokenHeight minus the thickness of ai-gen's
+//                              coin under its picture (ai-gen's coinApi.liftSquares; the same as tokenHeight without coins), or null
 //   surface.tokenShift(t)      the rigid shift (scene px) the token is drawn with now ({x, y}; 0 when none)
 //   surface.shiftAt(x, y, h)   the rigid shift (scene px) of something at scene point (x, y) standing at height h (default: the
 //                              map's height there), this frame: exactly the formula tokens use (tokens.mjs rigidShift)
@@ -77,6 +79,10 @@ export function createSurface({ view, frameState, mapRect, stage, grid }) {
     ground: () => { const g = view()?.info?.ground; return Number.isFinite(g) ? g : null; },
     heightAt,
     tokenHeight(token) {
+      const v = live(), e = v?.tokSt?.get(tokenOf(token));
+      return e && Number.isFinite(e.h) ? e.h + (Number.isFinite(e.c) ? e.c : 0) : null;
+    },
+    tokenFoot(token) {
       const v = live(), e = v?.tokSt?.get(tokenOf(token));
       return e && Number.isFinite(e.h) ? e.h : null;
     },

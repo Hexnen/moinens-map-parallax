@@ -336,3 +336,23 @@ Nic nie zacommitowane.
 - Pochylenie: dół czyta się jak dziura ze ścianami (podgląd szary i rampa pokazują misę).
 - **Shader / światło**: problemu funkcjonalnego nie ma. Uwagi: na scenach z gruntem < 0,3 dno jest płaskie na 0 (płytszy dół niż zamówiony), a ściany dołu mają zwykłe rozciągnięcie tekstury pola wysokości przy dużym pochyleniu.
 - Niesprawdzone: gracz połączony w trakcie wybuchu (limit instancji), sceny z wysokim gruntem (pełne −0,3 widoczne bez ucięcia).
+
+## Właściciel 2026-12-03: faktura zniszczeń + gruz podnosi głębię
+
+„Faktura do zniszczeń, ich krawędzi i odłamków” oraz „albo żeby te odłamki podnosiły głębię też”. Relief (sam światło) opisany w
+`surface-detail.md` (wariant `"self"`, wyciszenie faktury ukrytej mapy pod dziurami). Tu: wysokość gruzu.
+
+- **Rodzaje** (`drape-core.mjs`): nowy `HOLE.PLATE` (7): bit płyty z `shape()` moinen-maps nad dziurą (był PŁASKO). Gruz
+  (`isRubble`) = PLATE, LIP (podniesiona płyta w dziurze), RIDGE (płyta na całym gruncie).
+- **Kopce**: udział gruzu wokół teksla (`rubbleShare`: rozmyty wskaźnik gruzu, promień `rubbleTexels` = 0,12 pola, 1-32 tekseli)
+  podnosi gruz o `RUBBLE_RISE` 0,07 jednostki × min(1, udział / `RUBBLE_FULL` 0,6) ponad grunt (+ `LIP_RISE` dla LIP/RIDGE), do
+  góry głębi. Gęsty gruz rośnie w kopiec, pojedyncza płyta prawie płasko. Nic poniżej gruntu nie jest podnoszone (dół zostaje
+  dołem, malowany kanał też), RIDGE bierze max z bazą.
+- **Deterministycznie**: prostokąty łatki rosną o zasięg rozmycia gruzu; łatanie w kawałkach = jedna łatka (q, g i bajty faktury),
+  cofnięcie przywraca bajty bazy (test „rubble heaps” w `dev/test-drape.mjs`). Ładowanie (`depth-io flattenAll`) robi to samo w
+  workerze.
+- **Na żywo** [Z] (lane 8, ZZ-mpx-debris = ulica + lądowanie): kopiec gruzu przy kraterze +0,1 jednostki ponad grunt, w
+  przechyleniu do ~5 px wychylenia na brzegu ekranu przy maks. limicie; kopiec przesuwa się z paralaksą razem z rysunkiem gruzu.
+  Klip: `dev/shots/damage-relief/zz-lean-*.webm` / `sbs-lean.webm`.
+- **Koszt**: tylko w łatce workera (te same zadania, większy prostokąt o zasięg rozmycia); GPU na klatkę bez zmian. Dodatkowa
+  kopia CPU bajtów faktury (`pristine.dt`, ~2 B na teksel, np. 16 MB przy 4096²) na scenach z dziurami i włączoną fakturą.

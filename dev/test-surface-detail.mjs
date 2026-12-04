@@ -6,11 +6,13 @@ import "./aigen-libs.mjs";
 import {
   detailMap, decodeDetail, detailGain, detailSigma, cleanDetailStrength, shadeAt, DETAIL_DEFAULT, DETAIL_STRENGTH_DEFAULT, DETAIL_GMAX,
   DETAIL_AMP_SQUARES, DETAIL_KEY, DETAIL_STRENGTH_KEY, detailBump, detailGrad, tileDetailSize, tileDetailM, mapDetailM,
-  TILE_DETAIL_MAX_SIDE, TILE_DETAIL_TEX_PER_SQUARE
+  TILE_DETAIL_MAX_SIDE, TILE_DETAIL_TEX_PER_SQUARE, DETAIL_OFF_KEY, DETAIL_OLD_KEY, DETAIL_FLAG_KEYS, cleanDetailFlag, detailChoice, detailMigration,
+  DETAIL_WHERE_KEY, DETAIL_WHERE, DETAIL_WHERE_MODES, DETAIL_WHERE_DEFAULT, DETAIL_STEADY, steadyOf
 } from "../scripts/light.mjs";
 import { evictable, tileDetailJob } from "../scripts/tile-detail.mjs";
 import { cacheKey } from "../scripts/depth-io.mjs";
 import { fragmentSource, detailOf } from "../scripts/filter.mjs";
+import { plainLight } from "./shader-strip.mjs";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -28,9 +30,45 @@ const maxAbs = (m, x0, x1) => { let a = 0; for (let y = 4; y < H - 4; y++) for (
 const bricks = (x, y) => ((x % 8 === 0 || y % 6 === 0) ? 70 : 170 + ((x * 7 + y * 13) % 5));
 
 t("settings: on by default, strength in range, junk = default", () => {
-  assert.equal(DETAIL_DEFAULT, true); assert.equal(DETAIL_KEY, "lightDetail"); assert.equal(DETAIL_STRENGTH_KEY, "lightDetailStrength");
+  assert.equal(DETAIL_DEFAULT, true); assert.equal(DETAIL_STRENGTH_DEFAULT, 0.8);
+  // new keys: the old client ones (lightDetail*) would read the client's stored values under the world scope
+  assert.equal(DETAIL_KEY, "detail"); assert.equal(DETAIL_STRENGTH_KEY, "detailStrength"); assert.equal(DETAIL_OFF_KEY, "detailOff");
+  assert.equal(DETAIL_OLD_KEY, "lightDetail"); assert.deepEqual([...DETAIL_FLAG_KEYS], ["detail", "detailStrength", "detailWhere"]);
   assert.equal(cleanDetailStrength("x"), DETAIL_STRENGTH_DEFAULT); assert.equal(cleanDetailStrength(9), 1); assert.equal(cleanDetailStrength(0), 0.05);
   near(cleanDetailStrength(0.33), 0.35, 1e-9);
+});
+
+t("who decides: world master switch and default, scene world / own / off, client off for me", () => {
+  assert.deepEqual(cleanDetailFlag(null), { mode: "world", strength: DETAIL_STRENGTH_DEFAULT, where: "world" });
+  assert.deepEqual(cleanDetailFlag({ detail: "junk", detailStrength: 0.42, detailWhere: "junk" }), { mode: "world", strength: 0.4, where: "world" });
+  const W0 = DETAIL_WHERE_DEFAULT === "whole";
+  assert.deepEqual(detailChoice(), { on: true, strength: 0.8, why: "", whole: W0 });
+  assert.deepEqual(detailChoice({ worldStrength: 0.5, worldWhere: "light" }), { on: true, strength: 0.5, why: "", whole: false });
+  assert.deepEqual(detailChoice({ worldStrength: 0.5, worldWhere: "light", flag: { detail: "world", detailStrength: 0.2 } }), { on: true, strength: 0.5, why: "", whole: false }, "world: the scene's stored strength is ignored");
+  assert.deepEqual(detailChoice({ worldStrength: 0.5, worldWhere: "light", flag: { detail: "own", detailStrength: 0.2 } }), { on: true, strength: 0.2, why: "", whole: false });
+  // where (owner 2026-12-04, a choice): the world's default, the scene's own, junk = as in the world; off is never "whole"
+  assert.equal(DETAIL_WHERE_KEY, "detailWhere"); assert.deepEqual([...DETAIL_WHERE], ["light", "whole"]); assert.deepEqual([...DETAIL_WHERE_MODES], ["world", "light", "whole"]);
+  assert.equal(detailChoice({ worldWhere: "whole" }).whole, true);
+  assert.equal(detailChoice({ worldWhere: "junk" }).whole, W0, "junk world value = the default");
+  assert.equal(detailChoice({ worldWhere: "whole", flag: { detailWhere: "light" } }).whole, false, "the scene's own");
+  assert.equal(detailChoice({ worldWhere: "light", flag: { detailWhere: "whole" } }).whole, true);
+  assert.equal(detailChoice({ worldWhere: "light", flag: { detailWhere: "world" } }).whole, false);
+  assert.equal(detailChoice({ worldWhere: "whole", flag: { detail: "off" } }).whole, false, "off is off");
+  assert.equal(detailChoice({ worldWhere: "whole", clientOff: true }).whole, false);
+  assert.equal(steadyOf(false, 1), 0); assert.equal(steadyOf(true, 1), DETAIL_STEADY); assert.equal(steadyOf(true, 0.5), DETAIL_STEADY / 2, "follows the light's fade");
+  assert.equal(steadyOf(true, 2), DETAIL_STEADY); assert.equal(steadyOf(true, NaN), 0);
+  assert.equal(detailChoice({ flag: { detail: "off" } }).why, "scene");
+  assert.equal(detailChoice({ worldOn: false, flag: { detail: "own", detailStrength: 0.2 } }).why, "world", "the world switch is the master");
+  assert.equal(detailChoice({ clientOff: true, flag: { detail: "own" } }).why, "client");
+  assert.equal(detailChoice({ clientOff: true }).on, false);
+});
+
+t("migration of the old client settings: off -> off for me, the strength dropped", () => {
+  assert.deepEqual(detailMigration({ oldOn: false }), { clientOff: true });
+  assert.deepEqual(detailMigration({ oldOn: "false" }), { clientOff: true });
+  assert.deepEqual(detailMigration({ oldOn: true }), { clientOff: null });
+  assert.deepEqual(detailMigration({}), { clientOff: null });
+  assert.deepEqual(detailMigration({ oldOn: undefined, oldStrength: 0.6 }), { clientOff: null }, "no world strength from a client");
 });
 
 t("a flat picture is flat (every byte 128)", () => {
@@ -88,12 +126,22 @@ t("shader: only the background's light program reads the texture; off = the prog
   const s = fragmentSource(true, false, true);
   assert.ok(s.includes("uniform sampler2D uDetail") && s.includes("uniform float uDetailK"));
   assert.equal((s.match(/texture(Lod)?\(uDetail/g) ?? []).length, 1, "one fetch");
-  // the read sits in direct() after the spot's early return: pixels outside the light never fetch it
-  const dIdx = s.indexOf("float direct("), att = s.indexOf("if (att < 0.004) return 0.0;", dIdx), fetch = s.indexOf("uDetail, puv");
-  assert.ok(dIdx > 0 && att > dIdx && fetch > att, "after the spot test");
-  // removing the inserted lines gives the plain light program back exactly
-  const strip = s.split("\n").filter((l) => !/uDetail/.test(l)).join("\n");
-  assert.equal(strip, fragmentSource(true, false));
+  // "whole map" (owner 2026-12-04): one read per pixel, shared by the spot; "only in the light" (uSteady 0): read in direct() after
+  // the spot test only (pixels outside the light read nothing, as before)
+  assert.equal((s.match(/detailSlope\(/g) ?? []).length, 3, "defined once, two uniform-branched calls");
+  assert.ok(s.indexOf("vec2 sd = uSteady > 0.0 ? detailSlope(vScreen + d) : vec2(0.0);") < s.indexOf("direct(vScreen + d, h, sd)"), "the spot gets the same slope");
+  const dIdx = s.indexOf("float direct("), att = s.indexOf("if (att < 0.004) return 0.0;", dIdx);
+  assert.ok(att > dIdx && s.indexOf("if (uSteady <= 0.0) sd = detailSlope(P);", dIdx) > att, "only in the light: after the spot test");
+  // no lens (owner 2026-12-03): the texture is lit from the fixed DETAIL_LIGHT, never along the direction to the cursor (v) and
+  // never through the light's normal (its relief would be the picture shifted radially around the cursor)
+  for (const src of [s, fragmentSource(true, true, "tile"), fragmentSource(true, true, "map"), fragmentSource(true, true, "self")]) {
+    const lines = src.split("\n").filter((l) => /\bsd\b|relief\(/.test(l));
+    assert.ok(lines.some((l) => /float relief\(vec2 s\).*-0\.4243, -0\.4243/.test(l)) && !lines.some((l) => /\bv\b|nrm|sl \+=/.test(l)), "fixed direction");
+    // the steady relief: on the ambient only (brightness), the same fixed light, scaled by uSteady
+    assert.ok(src.includes("float amb = uAmb * relief(uSteady * sd);") && !src.includes("(uAmb + "), "steady on the ambient");
+  }
+  // removing the inserted pieces gives the plain light program back exactly
+  assert.equal(plainLight(s), fragmentSource(true, false));
 });
 
 t("the light's texture is the bump's gradient; the depth's cache key never changes with it", () => {
@@ -103,19 +151,17 @@ t("the light's texture is the bump's gradient; the depth's cache key never chang
   assert.equal(cacheKey({ ...job, detail: { url: "m", sigma: 4 } }), cacheKey(job));
 });
 
-t("tile programs: the tile's own texture or the map's; off / no light = the plain tile program; one fetch after the spot test", () => {
+t("tile programs: the tile's own texture or the map's; off / no light = the plain tile program; one fetch per pixel", () => {
   for (const m of ["tile", "map"]) {
     assert.equal(fragmentSource(false, true, m), fragmentSource(false, true), "no light: nothing");
     const src = fragmentSource(true, true, m);
     assert.ok(src.includes("uniform sampler2D uDetail") && src.includes("uniform vec4 uDetailM") && !src.includes("uDetailK"));
     assert.equal((src.match(/texture(Lod)?\(uDetail/g) ?? []).length, 1, "one fetch");
-    const dIdx = src.indexOf("float direct("), att = src.indexOf("if (att < 0.004) return 0.0;", dIdx), raised = src.indexOf("if (uTileH >= 0.0) sl = vec2(0.0);");
-    assert.ok(att > dIdx && src.indexOf("uDetail, ", dIdx) > att && src.indexOf("uDetail, ", dIdx) > raised, "after the spot test and the raised plane");
-    const strip = src.split("\n").filter((l) => !/uDetail|vec2 dg = /.test(l)).join("\n");
-    assert.equal(strip, fragmentSource(true, true), "removing the inserted lines gives the plain tile program back");
+    assert.ok(src.includes("uniform float uSteady") && src.includes("vec2 sd = uSteady > 0.0 ? detailSlope(vScreen + d)"), "steady everywhere");
+    assert.equal(plainLight(src), fragmentSource(true, true), "removing the inserted pieces gives the plain tile program back");
   }
   assert.ok(fragmentSource(true, true, "tile").includes("(otherMatrix * vec3(vTextureCoord + (P - vScreen) * inputSize.zw, 1.0)).xy, 0.0)"), "tile uv of the lit surface");
-  assert.ok(fragmentSource(true, true, "map").includes("textureLod(uDetail, puv, 0.0)"), "map uv");
+  assert.ok(fragmentSource(true, true, "map").includes("textureLod(uDetail, uvOf(P - vScreen), 0.0)"), "map uv");
   assert.equal(detailOf(true, false, "tile"), true); assert.equal(detailOf(true, true, true), false); assert.equal(detailOf(false, true, "tile"), false);
   assert.equal(fragmentSource(true, false, "tile"), fragmentSource(true, false, true), "background: one variant");
 });

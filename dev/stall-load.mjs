@@ -7,7 +7,8 @@
 // cold, home, again warm), depth (GM: the depth of the home scene found + aligned again, as after a new depth file).
 // Env: MPX_HOME (scene name, default "The Warehouse"), MPX_OTHER (scene to switch to; default the first other scene with the flag),
 //      MPX_USER (user name to join as, default "claude"), MPX_TAIL (ms measured after the view is live, default 6000),
-//      MPX_NOPROF=1 (no CPU profiler: page numbers only), MPX_SHOT=<tag>: a still of the home scene (camera + pointer pinned, ticker stopped, one frame) to dev/shots/stall-<tag>.png
+//      MPX_NOPROF=1 (no CPU profiler: page numbers only), MPX_GLMS (GL calls logged from this many ms, default 100; every one >= 15 ms is
+//      in the JSON with its stack and, for program calls, #hash of its sources: row.src[hash] = [vertex, fragment]), MPX_SHOT=<tag>: a still of the home scene (camera + pointer pinned, ticker stopped, one frame) to dev/shots/stall-<tag>.png
 //   node dev-shared/harness/run.mjs ../../../modules/moinens-map-parallax/dev/stall-load --port 30020 --agent <holder> --angle
 // (the report lands next to this file as stall-load-<stamp>.json/.txt: gitignored)
 import fs from "node:fs";
@@ -26,17 +27,20 @@ const PRE = String.raw`(() => { if (window.__ms) return; const R = (window.__ms 
   // frame gaps > 50 ms, and the view's phase changes (page time, polled every frame): which phase a long frame falls in
   R.ph = []; let ph = "";
   let last = 0; const loop = (t) => { if (last && t - last > 50) R.lf.push([Math.round(last), Math.round(t - last)]); last = t;
-    try { const v = globalThis.game?.modules?.get("moinens-map-parallax")?.api?.status?.(); const k = v ? v.status + (v.fade >= 1 ? "+" : "") : ""; if (k !== ph) { R.ph.push([Math.round(t), k]); ph = k; } } catch {}
+    try { const v = globalThis.game?.modules?.get("moinens-map-parallax")?.api?.status?.(); const k = (v ? v.status + (v.fade >= 1 ? "+" : "") : "") + (globalThis.canvas?.ready ? "" : "~loading") + (globalThis.game?.modules?.get("moinen-maps")?.api?.arrival?.status?.()?.holding ? "~held" : ""); if (k !== ph) { R.ph.push([Math.round(t), k]); ph = k; } } catch {}
     requestAnimationFrame(loop); }; requestAnimationFrame(loop);
-  const shLab = new WeakMap(), prLab = new WeakMap();
+  const shLab = new WeakMap(), prLab = new WeakMap(), shSrc = new WeakMap(), prSrc = new WeakMap();
+  // (a blocking program's sources, once per program text: R.src[hash] = [vertex, fragment] - which program it was, exactly)
+  R.src = {}; const hashOf = (t) => { let h = 2166136261; for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+  const srcOf = (pr) => { const ss = prSrc.get(pr); if (!ss) return undefined; const k = hashOf(ss.join("|")); R.src[k] ??= ss.map((x) => x.slice(0, 6000)); return k; };
   const labelOf = (src) => [...String(src).matchAll(/uniform\s+\w+\s+(\w+)/g)].map((m) => m[1]).filter((n) => !/^(projectionMatrix|translationMatrix|uSampler|filterArea|filterClamp|outputFrame|inputSize|inputPixel|inputClamp|globals|tint|uColor|uAlpha)$/.test(n)).slice(0, 4).join(",") || String(src).length + "ch";
   const st = () => String(new Error().stack).split("\n").slice(3).filter((l) => /\/modules\//.test(l)).slice(0, 6).map((l) => l.trim().replace(/^at /, "").replace(/https?:\/\/[^/]+\/modules\//, "")).join(" < ");
   for (const C of [globalThis.WebGL2RenderingContext, globalThis.WebGLRenderingContext]) { if (!C) continue; const P = C.prototype;
     const ss = P.shaderSource, at = P.attachShader;
-    P.shaderSource = function (sh, src) { try { shLab.set(sh, labelOf(src)); } catch {} return ss.apply(this, arguments); };
-    P.attachShader = function (pr, sh) { try { prLab.set(pr, ((prLab.get(pr) ?? "") + "|" + (shLab.get(sh) ?? "?")).slice(0, 120)); } catch {} return at.apply(this, arguments); };
+    P.shaderSource = function (sh, src) { try { shLab.set(sh, labelOf(src)); shSrc.set(sh, String(src)); } catch {} return ss.apply(this, arguments); };
+    P.attachShader = function (pr, sh) { try { prLab.set(pr, ((prLab.get(pr) ?? "") + "|" + (shLab.get(sh) ?? "?")).slice(0, 120)); prSrc.set(pr, [...(prSrc.get(pr) ?? []), shSrc.get(sh) ?? ""]); } catch {} return at.apply(this, arguments); };
     for (const k of ["getProgramParameter", "getShaderParameter", "linkProgram", "compileShader", "texImage2D", "texSubImage2D", "readPixels", "finish", "getError", "getUniformLocation", "getActiveUniform", "getAttribLocation", "getParameter", "useProgram", "drawElements", "drawArrays", "bufferData", "getSyncParameter", "fenceSync", "deleteSync", "getActiveAttrib"]) { const f = P[k]; if (typeof f !== "function") continue;
-      P[k] = function () { const t0 = performance.now(); const r = f.apply(this, arguments); const d = performance.now() - t0; if (d >= 15) R.gl.push({ k, at: Math.round(t0), ms: Math.round(d), st: st(), prog: /Program|Uniform|Attrib/.test(k) ? prLab.get(arguments[0]) : undefined }); return r; }; } }
+      P[k] = function () { const t0 = performance.now(); const r = f.apply(this, arguments); const d = performance.now() - t0; if (d >= 15) { const isP = /Program|Uniform|Attrib/.test(k); R.gl.push({ k, at: Math.round(t0), ms: Math.round(d), st: st(), prog: isP ? prLab.get(arguments[0]) : undefined, h: isP ? srcOf(arguments[0]) : undefined }); } return r; }; } }
 })();`;
 
 /**
@@ -99,7 +103,7 @@ export async function run({ b, opts, log }) {
     const t0 = Date.now(); let r = null, error = null;
     try { r = await fn(); } catch (e) { error = String(e?.message ?? e).slice(0, 500); }
     await sleep(TAIL);
-    const page = await A.ev(`const R = window.__ms ?? { long: [], lf: [], gl: [] }; const ph = (R.ph ?? []).splice(0); return { long: R.long.slice(), lf: R.lf.slice(), gl: R.gl.slice(), ph };`).catch((e) => ({ error: String(e) }));
+    const page = await A.ev(`const R = window.__ms ?? { long: [], lf: [], gl: [] }; const ph = (R.ph ?? []).splice(0); return { long: R.long.slice(), lf: R.lf.slice(), gl: R.gl.slice(), ph, src: R.src ?? {} };`).catch((e) => ({ error: String(e) }));
     const { profile } = NOPROF ? { profile: { nodes: [], samples: [], timeDeltas: [], startTime: 0 } } : await A.s("Profiler.stop");
     fs.mkdirSync(path.join(HERE, "shots"), { recursive: true });
     fs.writeFileSync(path.join(HERE, "shots", `stall-${stamp}-${id}.cpuprofile`), JSON.stringify(profile));
@@ -111,13 +115,13 @@ export async function run({ b, opts, log }) {
       longTasks: page.long?.length, longMax: Math.max(0, ...(page.long ?? []).map((x) => x[1])), over50: page.lf?.length, maxFrame: Math.max(0, ...(page.lf ?? []).map((x) => x[1])),
       mpxIncl: Math.max(0, ...inc.map((x) => x.incl)), mpxInclStretch: Math.max(0, ...inc.filter((x) => x.incl >= 10).map((x) => x.ms)),
       mpxStretches: own.length, mpxLongest: Math.max(0, ...own.map((x) => x.ms)), mpxOver50: own.filter((x) => x.ms > 50).length, mpxOwnMax: Math.max(0, ...own.map((x) => x.mods[MPX])),
-      glOwn };
+      glOwn, gl: page.gl ?? [], long: page.long ?? [], lf: page.lf ?? [], src: page.src ?? {} };
     rows.push(row);
     log(`== ${id} ${error ? "ERROR " + error : ""} r=${JSON.stringify(r)?.slice(0, 600)}`);
     log(`   page: long tasks ${row.longTasks} (max ${row.longMax}) ${JSON.stringify(page.long?.filter((x) => x[1] >= 50))} frames>50 ${row.over50} (max ${row.maxFrame})`);
     log(`   phases ${JSON.stringify(page.ph)} long frames ${JSON.stringify(page.lf)}`);
     log(`   map-parallax stretches >=30: ${own.length}, longest ${row.mpxLongest} ms, >50: ${row.mpxOver50}, most mpx ms in one: ${row.mpxOwnMax}`);
-    for (const g of page.gl ?? []) if (g.st.includes(MPX) || g.ms >= 100 || /uDepth|uKz|uCap/.test(g.prog ?? "")) log(`   GL ${g.k} ${g.ms} ms @${g.at} {${g.prog ?? ""}} ${g.st || "[no module frame]"}`);
+    for (const g of page.gl ?? []) if (g.st.includes(MPX) || g.ms >= (Number(process.env.MPX_GLMS) || 100) || /uDepth|uKz|uCap/.test(g.prog ?? "")) log(`   GL ${g.k} ${g.ms} ms @${g.at} {${g.prog ?? ""}}${g.h ? " #" + g.h : ""} ${g.st || "[no module frame]"}`);
     if (r?.times) log(`   mpx times ${JSON.stringify(r.times)}`);
     for (const x of inc) log(`   mpx-incl ${x.incl} ms in a ${x.ms} ms stretch @${x.at}: ${x.top.map(([f, v]) => `${v} ${f}`).join(" | ")}`);
     for (const x of own) log(`   stretch ${x.ms} ms @${x.at} [mpx ${x.mods[MPX]}, other ${x.other}]\n      owner: ${x.top.slice(0, 8).map(([f, v]) => `${v} ${f}`).join(" | ")}\n      self: ${x.self.slice(0, 6).map(([f, v]) => `${v} ${f}`).join(" | ")}`);
@@ -178,7 +182,7 @@ export async function run({ b, opts, log }) {
   // the surface texture switched off / on (another program variant + bake): 3 rounds
   if (only.includes("mode") && USER === "claude") {
     await goHome(); await live();
-    for (const k of [1, 2, 3]) for (const on of [false, true]) await measure(`detail-${on ? "on" : "off"}${k}`, async () => { await A.ev(`await game.settings.set("${MPX}", "lightDetail", ${on}); return 1;`); await sleep(300); return live(); });
+    for (const k of [1, 2, 3]) for (const on of [false, true]) await measure(`detail-${on ? "on" : "off"}${k}`, async () => { await A.ev(`await game.settings.set("${MPX}", "detail", ${on}); return 1;`); await sleep(300); return live(); });
   }
   // the look of the programs the warm handed to PIXI (adopted background links) against PIXI's own compile of the same source:
   // ticker stopped, the map layer rendered twice (noise), then every map-parallax program dropped from PIXI so it compiles anew

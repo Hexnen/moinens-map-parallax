@@ -14,7 +14,7 @@
 import { MAX_STEPS, BISECT } from "./core.mjs";
 import { settingGet, UNSET } from "./sync/settings.mjs";
 import { lib } from "./aigen.mjs";
-import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1, tileDetailM, mapDetailM } from "./light.mjs";
+import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1, DETAIL_LIGHT, tileDetailM, mapDetailM, selfDetailU } from "./light.mjs";
 import {
   PROBE_TEXELS, WALL_PX, STRETCH, WALL_TOP, WALL_FOOT, GROUND_SHADE, GROUND_TAPS, SAME_AS_GROUND, WALL_CONTRAST,
   EDGES_KEY, EDGES_DEFAULT, OLD_EDGE_KEYS, edgeModeFor
@@ -119,6 +119,15 @@ uniform float uAmb;           // 1 - shade * fade
 uniform float uDetailK;       // byte units -> slope (light.mjs detailGain)
 ` : ""}${detail === "tile" || detail === "map" ? `uniform sampler2D uDetail;  // RG8 surface texture (light.mjs detailMap): ${detail === "tile" ? "the tile picture's own, at tile uv" : "the map's, at map uv"}
 uniform vec4 uDetailM;        // (byte - 128) -> screen slope: x = dot(xy, g), y = dot(zw, g) (light.mjs ${detail === "tile" ? "tileDetailM" : "mapDetailM"})
+` : ""}${detail === "self" ? `uniform vec3 uSelf;          // the layer's own relief (light.mjs selfDetailU): gain, step (screen px), soft clip
+// the drawn luminance at input coord tc (premultiplied input, unpremultiplied here); where the layer is (partly) empty it leans to
+// f (the centre's), so the layer's own outline over the map is no bevel
+float selfLum(vec2 tc, float f){
+  vec4 c = textureLod(uSampler, clamp(tc, inputClamp.xy, inputClamp.zw), 0.0);
+  float y = c.a > 0.004 ? dot(c.rgb / c.a, vec3(0.2126, 0.7152, 0.0722)) : f;
+  return mix(f, y, clamp(c.a, 0.0, 1.0));
+}
+` : ""}${detail ? `uniform float uSteady;        // "whole map" (light.mjs steadyOf): share of the texture's slope lighting the ambient everywhere; 0 = only in the light
 ` : ""}
 float H(vec2 uv){ return mix(uLo, 1.0, textureLod(uDepth, uv, 0.0).r); }
 vec2 uvOf(vec2 d){ return vMapUv + vec2(uS2U.x * d.x + uS2U.z * d.y, uS2U.y * d.x + uS2U.w * d.y); }
@@ -191,9 +200,25 @@ ${tile ? `  // the tile moves with the surface it lies on: where that surface sh
   return c;` : `  if (c.a <= 0.004) { d = vec2(0.0); return orig; }
   return vec4(c.rgb / c.a * orig.a, orig.a);`}
 }
-${light ? `
-// direct light at the surface (flat position P, height h): spot * Lambert * shadow
-float direct(vec2 P, float h){
+${light ? `${detail ? `
+// the surface texture's slope at flat position P (no pixel moves; lighting only)
+vec2 detailSlope(vec2 P){${detail === true ? `
+  return (textureLod(uDetail, uvOf(P - vScreen), 0.0).rg * 255.0 - 128.0) * (uDetailK / 127.0);` : ""}${detail === "tile" || detail === "map" ? `
+  vec2 dg = textureLod(uDetail, ${detail === "tile" ? "(otherMatrix * vec3(vTextureCoord + (P - vScreen) * inputSize.zw, 1.0)).xy" : "uvOf(P - vScreen)"}, 0.0).rg * 255.0 - 128.0;
+  return vec2(dot(uDetailM.xy, dg), dot(uDetailM.zw, dg));` : ""}${detail === "self" ? `
+  // the layer's own relief (moinen-maps' damage, drape.mjs): its drawn luminance as a bump (bright = high), central differences one
+  // art px around the surface point, soft-clipped
+  vec2 sc = vTextureCoord + (P - vScreen) * inputSize.zw, st = uSelf.y * inputSize.zw;
+  vec4 c0 = textureLod(uSampler, clamp(sc, inputClamp.xy, inputClamp.zw), 0.0);
+  float y0 = c0.a > 0.004 ? dot(c0.rgb / c0.a, vec3(0.2126, 0.7152, 0.0722)) : 0.0;
+  vec2 sg = vec2(selfLum(sc + vec2(st.x, 0.0), y0) - selfLum(sc - vec2(st.x, 0.0), y0), selfLum(sc + vec2(0.0, st.y), y0) - selfLum(sc - vec2(0.0, st.y), y0));
+  return sg * (uSelf.x / (1.0 + length(sg) * uSelf.z));` : ""}
+}
+// a slope s lit from DETAIL_LIGHT, not the cursor (no lens): brightness only, 1 on flat ground
+float relief(vec2 s){ return max(0.0, 1.0 - dot(s, vec2(${DETAIL_LIGHT.map((x) => x.toFixed(4)).join(", ")}))) * inversesqrt(1.0 + dot(s, s)); }
+` : ""}
+// direct light at the surface (flat position P, height h): spot * Lambert * shadow${detail ? " (* the texture's relief, slope sd)" : ""}
+float direct(vec2 P, float h${detail ? ", vec2 sd" : ""}){
   vec2 v = uLightS - P;
   float dd = dot(v, v);
   float att = exp(-dd / (uLightR * uLightR));
@@ -201,10 +226,9 @@ float direct(vec2 P, float h){
   vec2 puv = uvOf(P - vScreen);
   vec2 e = clamp((textureLod(uSlope, puv, 0.0).rg * 255.0 - 128.0) / 127.0, -1.0, 1.0);
   vec2 sl = sign(e) * e * e * ${SLOPE_MAX.toFixed(6)} * (uZR * uTexPerPx);   // screen px of height per screen px${tile ? `
-  if (uTileH >= 0.0) sl = vec2(0.0);   // (a raised tile is a flat plane)` : ""}${detail === true ? `
-  sl += (textureLod(uDetail, puv, 0.0).rg * 255.0 - 128.0) * (uDetailK / 127.0);   // the surface texture (no pixel moves)` : ""}${detail === "tile" || detail === "map" ? `
-  vec2 dg = textureLod(uDetail, ${detail === "tile" ? "(otherMatrix * vec3(vTextureCoord + (P - vScreen) * inputSize.zw, 1.0)).xy" : "puv"}, 0.0).rg * 255.0 - 128.0;
-  sl += vec2(dot(uDetailM.xy, dg), dot(uDetailM.zw, dg));   // the surface texture (no pixel moves)` : ""}
+  if (uTileH >= 0.0) sl = vec2(0.0);   // (a raised tile is a flat plane)` : ""}${detail ? `
+  if (uSteady <= 0.0) sd = detailSlope(P);   // ("only in the light": read here, after the spot test)
+  att *= relief(sd);` : ""}
   vec3 nrm = vec3(-sl, 1.0);
   float z = (h - uGround) * uZR;
   vec3 Lv = vec3(v, uLightZ - z);
@@ -238,11 +262,13 @@ ${tile ? "" : `  if (orig.a <= 0.0) { fragColor = orig; return; }
 `}  vec2 d; float h;
   vec4 c = lean(orig, gx, gy, d, h);
 ${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0)) { fragColor = vec4(0.0); return; }
-` : ""}${light ? `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;${tile ? `
+` : ""}${light ? `${detail ? `  vec2 sd = uSteady > 0.0 ? detailSlope(vScreen + d) : vec2(0.0);
+  float amb = uAmb * relief(uSteady * sd);   // "whole map": the steady relief on the whole surface, weak, the same fixed light
+  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h, sd) : 0.0;` : `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;`}${tile ? `
   // (a linear layer: its add lit like the map under it, its cover glowing like the map; no unpremultiply, no knee)
-  if (uLinear > 0.5) { fragColor = vec4(c.rgb * (uAmb + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k * c.a, c.a); return; }` : ""}
+  if (uLinear > 0.5) { fragColor = vec4(c.rgb * (${detail ? "amb" : "uAmb"} + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k * c.a, c.a); return; }` : ""}
   vec3 a = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
-  vec3 x = a * (uAmb + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k;
+  vec3 x = a * (${detail ? "amb" : "uAmb"} + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k;
   // highlights roll off above max(knee, the map's own colour) instead of clipping: lit concrete keeps its texture
   vec3 th = max(vec3(${KNEE.toFixed(4)}), a), sp = max(vec3(1.0) - th, vec3(1e-4));
   // (max: the exp of the unused branch must stay finite, or mix() gives NaN where x < th)
@@ -250,8 +276,14 @@ ${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0))
   fragColor = vec4(x * c.a, c.a);` : "  fragColor = c;"}
 }`;
 }
-/** Link program `p` in the background while `live()`, PIXI gets it once needed (program-warm.mjs). -> Promise<boolean> PIXI has it */
-export { warmProgram } from "./program-warm.mjs";
+/**
+ * Link program `p` in the background while `live()`; PIXI gets it once `ready()` says it is needed and the GPU has caught up (a fence),
+ * then adopts the linked program (no second compile): the shared moinen-glwarm library's gated adoption (scripts/shared/glwarm/twin.mjs,
+ * vendored byte-identically from Data/dev-shared/moinen-glwarm; it came from this module's own program-warm.mjs, 0.2.6, stall fix
+ * 2026-12-03 dev/stall-load.mjs: PIXI's synchronous compile waited 117-154 ms behind a cold scene load's GPU work).
+ * -> Promise<"ready"|"linked"|"compiled"|"noext"|"failed"|"gone">
+ */
+export { warmProgram } from "./shared/glwarm/index.mjs";
 
 /** The shared program (PIXI caches programs by source: the filter built later gets this same object, warmed or not). */
 export const program = (light = false, tile = false, detail = false) => {
@@ -262,13 +294,14 @@ export const program = (light = false, tile = false, detail = false) => {
 
 /**
  * The surface texture variant of a program (dev/surface-detail.md): none (false) without the light; the background: true (any
- * truthy `detail`, the map's texture); tile programs: "tile" (the tile picture's own texture) or "map" (moinen-maps' weather
- * ground layer: the map's texture under it), anything else none.
+ * truthy `detail`, the map's texture); tile programs: "tile" (the tile picture's own texture), "map" (moinen-maps' weather
+ * ground layer: the map's texture under it) or "self" (moinen-maps' damage layer: a relief from its own drawing, no texture),
+ * anything else none.
  */
 export function detailOf(light, tile, detail) {
   if (!light || !detail) return false;
   if (!tile) return true;
-  return detail === "tile" || detail === "map" ? detail : false;
+  return detail === "tile" || detail === "map" || detail === "self" ? detail : false;
 }
 
 let StripClass = null;
@@ -371,7 +404,7 @@ export function filterClass() {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
         } : {}),
-        ...(detail ? { uDetail: detailTex, uDetailK: 0 } : {})
+        ...(detail ? { uDetail: detailTex, uDetailK: 0, uSteady: 0 } : {})
       });
       this.light = light;
       this.detail = detail;
@@ -405,12 +438,13 @@ export function filterClass() {
           if (l) {
             u.uLightS[0] = l.x; u.uLightS[1] = l.y; u.uLightR = Math.max(1, l.radius); u.uLightZ = Math.max(1, l.lz); u.uZR = Math.max(1e-3, l.zr);
             u.uLightCol[0] = l.col[0]; u.uLightCol[1] = l.col[1]; u.uLightCol[2] = l.col[2]; u.uAmb = l.amb;
-            if (this.detail) u.uDetailK = l.detailK ?? 0;
-          } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+            if (this.detail) { u.uDetailK = l.detailK ?? 0; u.uSteady = l.steady ?? 0; }
+          } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; if (this.detail) u.uSteady = 0; }
         }
       } else {
         u.uKZ = 0;
         if (this.light) { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+        if (this.detail) u.uSteady = 0;
       }
       u.uEdge = edgeModeFor(edgeLook.on);
       this.applies++;
@@ -431,7 +465,7 @@ export function tileFilterClass() {
   if (TileFilterClass) return TileFilterClass;
   TileFilterClass = class MapParallaxTileFilter extends PIXI.Filter {
     constructor(depthTex, info, state, slopeTex = null, detailTex = null, detailMode = null) {
-      const light = !!slopeTex, detail = detailTex ? detailOf(light, true, detailMode) : false;
+      const light = !!slopeTex, detail = detailTex || detailMode === "self" ? detailOf(light, true, detailMode) : false;
       super(VS_TILE, fragmentSource(light, true, detail), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uAlpha: 1, uTileH: -1, uLinear: 0,
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
@@ -440,10 +474,10 @@ export function tileFilterClass() {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
         } : {}),
-        ...(detail ? { uDetail: detailTex, uDetailM: new Float32Array(4) } : {})
+        ...(detail === "self" ? { uSelf: new Float32Array(3), uSteady: 0 } : detail ? { uDetail: detailTex, uDetailM: new Float32Array(4), uSteady: 0 } : {})
       });
       this.light = light;
-      /** the surface texture: false, "tile" (its own picture's, `detailSize` = its bake [w, h]) or "map" */
+      /** the surface texture: false, "tile" (its own picture's, `detailSize` = its bake [w, h]), "map" or "self" (`artPx`: screen px per art px of the layer's drawing, drape.mjs) */
       this.detail = detail;
       this.detailSize = detail === "tile" ? [detailTex.baseTexture?.width ?? detailTex.width, detailTex.baseTexture?.height ?? detailTex.height] : null;
       this.padding = 0;
@@ -458,6 +492,7 @@ export function tileFilterClass() {
       /** A linear (add, 1 - k) layer (moinen-maps' weather ground, drape.mjs): additive pixels kept, lit linearly */
       this.linear = false;
       this._m = new PIXI.Matrix();
+      this.artPx = 0;
       this.applies = 0;
     }
 
@@ -484,12 +519,15 @@ export function tileFilterClass() {
             u.uLightCol[0] = l.col[0]; u.uLightCol[1] = l.col[1]; u.uLightCol[2] = l.col[2]; u.uAmb = l.amb;
             if (this.detail === "tile") tileDetailM(u.uDetailM, u.otherMatrix, input.width, input.height, this.detailSize[0], this.detailSize[1], l.detailS ?? 0, l.sqPx ?? 0);
             else if (this.detail === "map") mapDetailM(u.uDetailM, l.detailK ?? 0);
-          } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+            else if (this.detail === "self") selfDetailU(u.uSelf, l.detailS ?? 0, l.sqPx ?? 0, this.artPx, input.resolution ?? filterManager.renderer.resolution ?? 1);
+            if (this.detail) u.uSteady = l.steady ?? 0;
+          } else { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; if (this.detail) u.uSteady = 0; }
         }
       } else {
         // (no background this frame: the tile as drawn)
         u.uKZ = 0;
         if (this.light) { u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0; u.uAmb = 1; }
+        if (this.detail) u.uSteady = 0;
       }
       // (destruction containers: the ground; tiles: as the map)
       u.uEdge = edgeModeFor(edgeLook.on, this.container);
