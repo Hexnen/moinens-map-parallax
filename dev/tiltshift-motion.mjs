@@ -11,7 +11,8 @@
 // Output: dev/shots/tiltshift/motion-<clip>.webm (1280 x 720, 30 fps), stills of every 15th frame and of every hand-over in
 // dev/shots/tiltshift/frames/<clip>/, and dev/shots/tiltshift/frames/<clip>/trace.json: per frame the state (focus, focal height,
 // band, sigma, ...) and the mean luma difference to the previous frame (for spotting jumps). Needs ffmpeg on PATH.
-// Clips: miniature gentle cursor token cinematic switch (default: all).
+// Clips: miniature gentle cursor token cinematic switch zoom-<preset> (default: all). zoom-<preset>: max zoom (3 grid rows over
+// the screen) -> the overview -> back, the look following the zoom (tiltshift-core ZOOM_CURVES; GRID map px a square).
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -21,13 +22,17 @@ import { VS } from "../scripts/filter.mjs";
 import { FRAG_BLUR, FRAG_MIX } from "../scripts/tiltshift.mjs";
 import { follow } from "../scripts/light.mjs";
 import * as core from "../scripts/tiltshift-core.mjs";
-const { PRESETS, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, handoverTarget, DEPTH_SHARE, QUALITY, TRANS_MS } = core;
+const { PRESETS, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, handoverTarget, DEPTH_SHARE, QUALITY, TRANS_MS, ZOOM_TAU, ZOOM_ROWS, zoomRows, zoomScale } = core;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const W0 = path.resolve(HERE, "../../../worlds/invincible/maps");
-const MAP = path.join(W0, "industrial-yard.webp"), DEP = path.join(W0, "industrial-yard_depth.webp");
+// (TM_MAP / TM_DEP: another map and its depth, e.g. a large one for the zoom clips: dev/proto/warehouse_src.png + warehouse_depth16.png)
+const MAP = process.env.TM_MAP ? path.resolve(process.env.TM_MAP) : path.join(W0, "industrial-yard.webp");
+const DEP = process.env.TM_DEP ? path.resolve(process.env.TM_DEP) : path.join(W0, "industrial-yard_depth.webp");
 const OUT = path.join(HERE, "shots", "tiltshift");
 const W = 1280, H = 720, FPS = 30, DT = 1 / FPS, ZOOM = 2.4, BATCH = 15, STILL_EVERY = 15;
+// map px a grid square (for the zoom: grid rows over the screen height, tiltshift-core zoomRows): ZOOM 2.4 = 12 rows, play
+const GRID = Number(process.env.TM_GRID) || H / (ZOOM * ZOOM_ROWS[2]);   // (TM_GRID: another map's own grid)
 
 // the two private constants of tiltshift.mjs (not exported: read from its source so the clips follow any change)
 const TS_SRC = fs.readFileSync(path.join(HERE, "../scripts/tiltshift.mjs"), "utf8");
@@ -150,7 +155,7 @@ const PAGE_INIT = async (VS, FB, FM, mapUrl, depUrl, W, H, quality) => {
  * {x, y, h} in screen px / depth units (h null = the ground). Returns the shader inputs, or {on: false} while detached.
  */
 function makeTilt(ground) {
-  const st = { id: null, cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, lastT: 0, attached: false };
+  const st = { id: null, cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, lastT: 0, attached: false, zl: null, zs: {} };
   return {
     st,
     setPreset(id, now) {
@@ -167,7 +172,7 @@ function makeTilt(ground) {
       st.from = shown; st.to = to; st.t0 = now; st.off = false;
       st.attached = true;
     },
-    step(now, targetOf) {
+    step(now, targetOf, zoom = ZOOM) {
       if (!st.attached) return { on: false };
       const dt = st.lastT ? Math.min(0.25, (now - st.lastT) / 1000) : 0;
       st.lastT = now;
@@ -183,9 +188,13 @@ function makeTilt(ground) {
       st.focus = st.focus ? follow(st.focus, tg, dt, tau) : { x: tg.x, y: tg.y };
       const fhTarget = ground + (tg.h !== null && Number.isFinite(tg.h) ? (tg.h - ground) * c.fh : 0);
       st.fh = st.fh === null ? fhTarget : follow({ x: st.fh, y: 0 }, { x: fhTarget, y: 0 }, dt, RACK_TAU).x;
-      const sigma = sigmaMax(c, H), ax = axisOf(c.angle);
+      // the zoom (tiltshift.mjs frame(): rows followed over ZOOM_TAU; the GM's switch is always on here)
+      const lr = Math.log(zoomRows(zoom, GRID, H));
+      st.zl = st.zl === null ? lr : follow({ x: st.zl, y: 0 }, { x: lr, y: 0 }, dt, ZOOM_TAU).x;
+      const zs = zoomScale(c, st.zl, 1, st.zs);
+      const sigma = sigmaMax(c, H) * zs.blur, ax = axisOf(c.angle);
       return {
-        on: true, fx: st.focus.x, fy: st.focus.y, ax: ax.x, ay: ax.y, band: c.band * H, ramp: c.ramp * H, spot: c.spot, aspect: c.aspect,
+        on: true, fx: st.focus.x, fy: st.focus.y, ax: ax.x, ay: ax.y, band: c.band * zs.band * H, ramp: c.ramp * zs.ramp * H, spot: c.spot, aspect: c.aspect, rows: Math.exp(st.zl),
         depthK: c.depth * DEPTH_SHARE * H, fh: st.fh, dil: DILATE * sigma, sigma, aniso: Math.max(0.25, c.aniso), bokeh: Math.max(0, c.bokeh),
         sat: c.sat, con: c.con, vig: c.vig, tau, fhTarget, kind
       };
@@ -260,6 +269,23 @@ function clips(info) {
   const curS = legsPath([{ x: 210, y: 250 }, { x: 150, y: 205 }, { x: 300, y: 320 }, { x: 395, y: 300 }, { x: 260, y: 380 }, { x: 120, y: 330 }, { x: 300, y: 230 }], 1.1, 0.45, 0.12, 0.3);
   const tokS = walkPath([{ x: 330, y: 215 }, { x: 305, y: 260 }, { x: 275, y: 310 }, { x: 255, y: 360 }, { x: 240, y: 395 }], 0.2, 10.4);
   C.switch = { secs: first + ids.length * hold + 1.4, view: fixed(14, 150), schedule: sched, cursor: curS, token: tokS, sub: "Tilt-shift: zmiana presetu (700 ms)" };
+  // the zoom (tiltshift-core ZOOM_CURVES): every preset, a slow zoom from Foundry's max zoom (3 rows) out to the overview (the whole
+  // map, at most 40 rows) and back, centred on the map's middle; the cursor / token sit there (the token walks a little)
+  const zClose = H / (ZOOM_ROWS[0] * GRID), zFar = Math.max(H / (40 * GRID), W / info.mapW, H / info.mapH);
+  const mc = { x: info.mapW * 0.5, y: info.mapH * 0.5 }, zHold = 1, zLeg = 5;
+  const zoomAt = (t) => {   // log-linear between the ends, sine in-out: a steady feel of distance
+    const u = t < zHold ? 0 : t < zHold + zLeg ? inOut((t - zHold) / zLeg) : t < 2 * zHold + zLeg ? 1 : 1 - inOut((t - 2 * zHold - zLeg) / zLeg);
+    return Math.exp(lerp(Math.log(zClose), Math.log(zFar), u));
+  };
+  const zView = (t) => { const z = zoomAt(t), vw = W / z, vh = H / z;
+    return { zoom: z, vx: Math.max(0, Math.min(info.mapW - vw, mc.x - vw / 2)), vy: Math.max(0, Math.min(info.mapH - vh, mc.y - vh / 2)) }; };
+  const zSecs = 3 * zHold + 2 * zLeg;
+  const zSub = (u) => `Tilt-shift: przybliżenie, ${u.rows?.toFixed(1) ?? "-"} rzędów siatki`;
+  for (const id of ["miniature", "gentle", "cursor", "token", "cinematic"]) {
+    C[`zoom-${id}`] = { secs: zSecs, view: zView, schedule: [[-1, id]], subOf: zSub,
+      cursor: id === "cursor" ? () => ({ x: mc.x + GRID * 0.6, y: mc.y - GRID * 0.4 }) : null,
+      token: id === "token" ? walkPath([{ x: mc.x - GRID, y: mc.y }, { x: mc.x + GRID, y: mc.y + GRID * 0.5 }], 1, zSecs - 1) : null };
+  }
   return C;
 }
 
@@ -318,17 +344,17 @@ try {
         if (clip.schedule[si][0] > 0) for (const f of [0, 0.25, 0.5, 0.75, 1]) switches.add(i + Math.round(f * TRANS_MS / 1000 * FPS));
         si++;
       }
-      const view = clip.view(tSec), toScr = (p) => ({ x: (p.x - view.vx) * ZOOM, y: (p.y - view.vy) * ZOOM });
+      const view = clip.view(tSec), zoom = view.zoom ?? ZOOM, toScr = (p) => ({ x: (p.x - view.vx) * zoom, y: (p.y - view.vy) * zoom });
       const curM = clip.cursor ? clip.cursor(tSec) : null, tokM = clip.token ? clip.token(tSec) : null;
       const targetOf = (kind) => {
         if (kind === "cursor" && curM) return { ...toScr(curM), h: heightAt(curM.x, curM.y) };
         if (kind === "token" && tokM) return { ...toScr(tokM), h: heightAt(tokM.x, tokM.y) };
         return { x: W / 2, y: H / 2, h: null };
       };
-      const u = tilt.step(now, targetOf);
-      const c = { ...u, vx: view.vx, vy: view.vy, zoom: ZOOM, cursor: curM ? toScr(curM) : null, token: tokM ? { ...tokM, r: 11 } : null,
-        label: nameOf(tilt.st.id), sub: clip.sub };
-      trace.push({ i, t: +tSec.toFixed(4), id: tilt.st.id, on: u.on, fx: u.fx, fy: u.fy, fh: u.fh, fhT: u.fhTarget, band: u.band, sigma: u.sigma, spot: u.spot, tau: u.tau,
+      const u = tilt.step(now, targetOf, zoom);
+      const c = { ...u, vx: view.vx, vy: view.vy, zoom, cursor: curM ? toScr(curM) : null, token: tokM ? { ...tokM, r: 11 } : null,
+        label: nameOf(tilt.st.id), sub: clip.subOf ? clip.subOf(u) : clip.sub };
+      trace.push({ i, t: +tSec.toFixed(4), id: tilt.st.id, on: u.on, fx: u.fx, fy: u.fy, fh: u.fh, fhT: u.fhTarget, band: u.band, ramp: u.ramp, sigma: u.sigma, rows: u.rows, zoom, spot: u.spot, tau: u.tau,
         vx: view.vx, vy: view.vy, cx: c.cursor?.x, cy: c.cursor?.y });
       batch.push({ i, c });
       if (batch.length >= BATCH) await flush();

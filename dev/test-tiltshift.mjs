@@ -154,4 +154,115 @@ t("hand-over: frame() aims at handoverTarget while the follow kind changes", () 
   assert.match(src, /st\.fromKind = st\.attached \? st\.kind :/);
 });
 
+// ------------------------------------------------------------------ the zoom (owner 2026-12-04: artistic curves per preset)
+
+const Z = await import("../scripts/tiltshift-core.mjs");
+const { ZOOM_ROWS, ZOOM_CURVES, ZOOM_NUMERIC, ZOOM_TAU, TILT_ZOOM_FLAG, TILT_FLAGS, zoomRows, zoomScale, decideZoom, zoomChoice } = Z;
+const zAt = (id, rows, w = 1) => zoomScale(paramsOf(id), Math.log(rows), w);
+
+t("zoom: rows normalise the camera (Foundry's max zoom = 3 rows on any grid), bad input = play", () => {
+  // board.mjs: max scale = min(W / gx, H / gy) / 3 -> on a landscape screen H / (scale x grid) = 3
+  for (const [g, H] of [[100, 1080], [350, 1080], [50, 2160], [140, 720]]) near(zoomRows((H / g) / 3, g, H), 3, 1e-9, `grid ${g}`);
+  near(zoomRows(1, 100, 1080), 10.8, 1e-9);
+  near(zoomRows(-0.5, 100, 1000), 20, 1e-9, "a mirrored stage: |scale|");
+  for (const bad of [[0, 100, 1080], [NaN, 100, 1080], [1, 0, 1080], [1, undefined, 1080]]) assert.equal(zoomRows(...bad), ZOOM_ROWS[2], String(bad));
+});
+
+t("zoom: every preset has a curve; play (12 rows) is the preset as drawn; the ends clamp", () => {
+  assert.deepEqual(Object.keys(ZOOM_CURVES).sort(), [...PRESET_IDS].sort());
+  for (const id of PRESET_IDS) {
+    for (const part of ["band", "ramp", "blur"]) {
+      const c = ZOOM_CURVES[id][part];
+      assert.equal(c.length, ZOOM_ROWS.length, `${id}.${part}`);
+      assert.ok(c.every((v) => v > 0), `${id}.${part} > 0`);
+      assert.equal(c[2], 1, `${id}.${part}: x 1 at play`);
+    }
+    const p = zAt(id, 12);
+    for (const part of ["band", "ramp", "blur"]) near(p[part], 1, 1e-12, `${id}.${part} at 12 rows`);
+    // anchors are hit, the curve is flat past both ends
+    ZOOM_ROWS.forEach((r, i) => { const s = zAt(id, r); near(s.band, ZOOM_CURVES[id].band[i], 1e-12); near(s.blur, ZOOM_CURVES[id].blur[i], 1e-12); });
+    assert.deepEqual(zAt(id, 1), zAt(id, 3), `${id}: closer than max zoom = max zoom`);
+    assert.deepEqual(zAt(id, 200), zAt(id, 24), `${id}: farther than the overview = the overview`);
+  }
+});
+
+t("zoom: the artistic shape - far = stronger miniature, close = wide band and almost no blur (Kinowy: gentle)", () => {
+  for (const id of ["miniature", "gentle", "cursor", "token"]) {
+    const close = zAt(id, 3), far = zAt(id, 24);
+    assert.ok(close.band >= 2 && close.blur <= 0.2, `${id} close: ${JSON.stringify(close)}`);
+    assert.ok(far.band < 1 && far.blur > 1, `${id} far: ${JSON.stringify(far)}`);
+    // the absolute look at max zoom: the sharp zone at least ~ a third of the screen height, the blur sigma at most ~2 px at 1080
+    const P = PRESETS[id];
+    assert.ok(2 * P.band * close.band >= 0.3, `${id}: sharp zone at max zoom ${(2 * P.band * close.band).toFixed(2)} H`);
+    assert.ok(P.blur * close.blur * BLUR_SHARE * 1080 <= 2, `${id}: sigma at max zoom`);
+  }
+  // the miniature is the strongest when far
+  assert.ok(PRESETS.miniature.band * zAt("miniature", 24).band <= Math.min(...["gentle", "cursor", "token"].map((id) => PRESETS[id].band * zAt(id, 24).band)));
+  const k = ZOOM_CURVES.cinematic;
+  for (const part of ["band", "ramp", "blur"]) for (const v of k[part]) assert.ok(v >= 0.7 && v <= 1.45, `cinematic ${part} ${v}`);
+});
+
+t("zoom: smooth and monotone over the whole range (no step, no bump through an anchor)", () => {
+  for (const id of PRESET_IDS) for (const part of ["band", "ramp", "blur"]) {
+    const c = ZOOM_CURVES[id][part], inc = c[3] >= c[0];
+    let prev = null, prevD = null, maxJump = 0, maxKink = 0;
+    // 1% zoom steps from 2 to 60 rows: a 5% wheel step is 5 of them
+    for (let lr = Math.log(2); lr <= Math.log(60); lr += 0.01) {
+      const v = zoomScale(paramsOf(id), lr)[part];
+      if (prev !== null) {
+        const d = v - prev;
+        assert.ok(inc ? d >= -1e-12 : d <= 1e-12, `${id}.${part} not monotone at ${Math.exp(lr).toFixed(2)} rows`);
+        maxJump = Math.max(maxJump, Math.abs(d));
+        if (prevD !== null) maxKink = Math.max(maxKink, Math.abs(d - prevD));
+        prevD = d;
+      }
+      prev = v;
+    }
+    const span = Math.max(...c) - Math.min(...c);
+    assert.ok(maxJump <= 0.035 * Math.max(span, 0.01) + 1e-9, `${id}.${part}: a 1% zoom step moves ${maxJump.toFixed(4)} (span ${span})`);
+    // C1: the slope never changes abruptly between two 1% steps
+    assert.ok(maxKink <= 0.004 * Math.max(span, 0.01) + 1e-9, `${id}.${part}: kink ${maxKink.toFixed(5)}`);
+  }
+});
+
+t("zoom: the GM's switch weighs the curve (0 = as drawn), a hand-over eases one curve into the next", () => {
+  for (const id of PRESET_IDS) {
+    const s0 = zAt(id, 3, 0), s5 = zAt(id, 3, 0.5), s1 = zAt(id, 3, 1);
+    for (const part of ["band", "ramp", "blur"]) { near(s0[part], 1, 1e-12); near(s5[part], (1 + s1[part]) / 2, 1e-12); }
+  }
+  assert.deepEqual(zoomScale(null, Math.log(3)), { band: 1, ramp: 1, blur: 1 }, "no parameters: as drawn");
+  assert.deepEqual(zoomScale(paramsOf("miniature"), NaN), { band: 1, ramp: 1, blur: 1 }, "no zoom: as drawn");
+  // paramsOf carries the curves as eased numbers; neutralOf keeps them (only the strength fades)
+  const a = paramsOf("miniature"), b = paramsOf("cinematic");
+  for (const k of ZOOM_NUMERIC) { assert.ok(Number.isFinite(a[k]) && Number.isFinite(b[k]), k); assert.equal(neutralOf(a)[k], a[k], k); }
+  const mid = mixParams(a, b, 0.5), e = Z.ease(0.5);
+  near(zoomScale(mid, Math.log(3)).band, ZOOM_CURVES.miniature.band[0] + (ZOOM_CURVES.cinematic.band[0] - ZOOM_CURVES.miniature.band[0]) * e, 1e-12, "anchor eased");
+  assert.ok(ZOOM_TAU > 0 && ZOOM_TAU < 0.5);
+});
+
+t("zoom: the decision - world switch (default on), the scene's on / off wins, junk = as the world", () => {
+  assert.equal(decideZoom({}), true);
+  assert.equal(decideZoom({ world: false }), false);
+  assert.equal(decideZoom({ world: false, flag: { [TILT_ZOOM_FLAG]: "on" } }), true);
+  assert.equal(decideZoom({ world: true, flag: { [TILT_ZOOM_FLAG]: "off" } }), false);
+  assert.equal(decideZoom({ world: true, flag: { [TILT_ZOOM_FLAG]: "world" } }), true);
+  assert.equal(zoomChoice({ [TILT_ZOOM_FLAG]: "junk" }), "world");
+  assert.equal(zoomChoice(null), "world");
+  assert.ok(TILT_FLAGS.includes(TILT_FLAG) && TILT_FLAGS.includes(TILT_ZOOM_FLAG));
+});
+
+t("zoom: frame() scales band, ramp and blur by the followed zoom; main.mjs leaves both tilt flags alone; lang keys", () => {
+  const src = readFileSync(new URL("../scripts/tiltshift.mjs", import.meta.url), "utf8");
+  assert.match(src, /follow\(\{ x: st\.zl, y: 0 \}, \{ x: lr, y: 0 \}, dt, ZOOM_TAU\)/);
+  assert.match(src, /const sigma = sigmaMax\(c, H\) \* zs\.blur/);
+  assert.match(src, /c\.band \* zs\.band \* H/);
+  assert.match(src, /c\.ramp \* zs\.ramp \* H/);
+  const main = readFileSync(new URL("../scripts/main.mjs", import.meta.url), "utf8");
+  assert.match(main, /!TILT_FLAGS\.includes\(k\)/);
+  for (const l of ["en", "pl"]) {
+    const o = JSON.parse(readFileSync(new URL(`../lang/${l}.json`, import.meta.url), "utf8"));
+    for (const k of ["MMPX.Settings.TiltZoom.Name", "MMPX.Settings.TiltZoom.Hint", "MMPX.Tilt.Zoom", "MMPX.Tilt.ZoomHint", ...Z.ZOOM_CHOICES.map((c) => `MMPX.Tilt.ZoomChoice.${c}`)]) assert.ok(o[k], `${l} ${k}`);
+  }
+});
+
 console.log(`test-tiltshift: ${n} ok`);

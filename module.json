@@ -2,7 +2,7 @@
   "id": "moinens-map-parallax",
   "title": "Moinen's Map Parallax",
   "description": "Depth parallax for whole scene maps: the background leans with the camera (per client, no sync). Ground pixels never move, so tokens, walls, grid and fog stay aligned; roofs and crates lean away from the middle of the screen as you pan and zoom.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "compatibility": { "minimum": "14", "verified": "14" },
   "authors": [{ "name": "Moinen" }],
   "esmodules": ["scripts/main.mjs"],
@@ -19,6 +19,6 @@
   },
   "url": "https://github.com/Hexnen/moinens-map-parallax",
   "manifest": "https://github.com/Hexnen/moinens-map-parallax/releases/latest/download/module.json",
-  "download": "https://github.com/Hexnen/moinens-map-parallax/releases/download/v0.3.0/module.zip",
+  "download": "https://github.com/Hexnen/moinens-map-parallax/releases/download/v0.4.0/module.zip",
   "bugs": "https://github.com/Hexnen/moinens-map-parallax/issues"
 }

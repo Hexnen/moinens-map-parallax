@@ -35,8 +35,6 @@ const BRUSH_SETTING = "depthBrush";
 /** Old world list of uploaded stamp pictures (data paths); only read now, new ones go per key on the adding GM's User (MPX-5). */
 export const STAMPS_SETTING = "depthStamps";
 const drawable = (t) => BRUSHES.includes(t) || SHAPES.includes(t) || t === "pick";
-/** Reasons a scene shows no effect that a GM's preview may still load the depth for (switches only; not video / no map). */
-export const PREVIEW_ONLY_WHY = new Set(["world", "scene", "client", "reducedMotion", "worldLight", "lightClient", "strength"]);
 /** The layer's keys (action -> default binding). */
 export const PAINT_KEYS = Object.freeze({
   depthPreview: [{ key: "KeyV" }],
@@ -129,12 +127,12 @@ export function registerDepthLayer(MODULE_ID, host) {
     v?.paint?.wantDiff(want?.mode === "diff");
     if (!want) {
       if (v?.preview) { try { v.preview.destroy(); } catch { /* gone */ } v.preview = null; }
-      // a view that loaded the depth only for the preview gives it back
-      if (v?.d?.depthOnly && !host.keepDepth?.()) host.refresh("preview");   // (unless the tilt-shift still reads it)
+      // a view that loaded the depth only for the preview gives it back, unless another reader still reads it (main.mjs depthNeed)
+      host.depthNeed("preview");
       return;
     }
     // the scene shows no effect (its switches): load the depth for the preview only (main.mjs start)
-    if (v && !v.d?.on && PREVIEW_ONLY_WHY.has(v.d?.why)) { host.refresh("preview"); return; }
+    if (host.depthNeed("preview")) return;
     if (!canvas?.ready && !v) return;
     if (!v) { host.refresh("preview"); return; }
     if (v.phase !== "live") return;   // viewLive() comes back here

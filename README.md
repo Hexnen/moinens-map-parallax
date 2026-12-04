@@ -28,6 +28,22 @@ Under a moving camera: a focus on the map (the Token oval) moves with the map wh
 
 A preset's vignette darkens the whole screen, not only the map: the padding, the margin past it (Moinen's Map Edge Glow draws there, when it is on) and the fog all darken the same way, so no step shows at the map's edge when you zoom out. The grid, token borders, bars and names, rulers and the UI stay as they are.
 
+### Following the zoom
+
+The look follows how far the camera is (an artistic choice, not optics). Far out, over the whole map, it is the full miniature: a narrower band and a stronger blur. At the zoom people play at it is the preset as described above. Zoomed in close the band widens and the blur fades to almost nothing at Foundry's maximum zoom, so it reads as a focus on the scene, not a blurred screen. Cinematic changes only a little (it is for openings, not play).
+
+Distance is measured in **grid squares seen over the screen height**, so it means the same on every scene, grid size and screen: Foundry's maximum zoom always shows 3 squares, its default view about 22 on a 1080 px screen. The band, the ramp and the blur are multiplied by each preset's curve (smooth and monotone through the anchors, flat past both ends):
+
+| Squares over the screen height | 3 (max zoom) | 6 | 12 (play) | 24+ (overview) |
+|---|---|---|---|---|
+| Miniature: band / blur | x4 / x0.1 | x1.9 / x0.5 | x1 / x1 | x0.75 / x1.3 |
+| Gentle | x2.4 / x0.15 | x1.5 / x0.55 | x1 / x1 | x0.85 / x1.25 |
+| Cursor | x3.5 / x0.12 | x1.8 / x0.5 | x1 / x1 | x0.8 / x1.25 |
+| Token | x2.4 / x0.15 | x1.5 / x0.55 | x1 / x1 | x0.85 / x1.2 |
+| Cinematic | x1.4 / x0.75 | x1.15 / x0.9 | x1 / x1 | x1 / x1.05 |
+
+A wheel step (a 5% jump of the picture) is glided over 0.2 s; an animated pan, a camera client's moves and a hand-over between presets stay smooth too (the curves ease with the rest of the preset). The world setting **"Tilt-shift follows the zoom"** (default on) and the scene's **"Follows the zoom"** (Parallax tab: *As in the world*, *On*, *Off*) keep a constant look instead; switching fades over 0.7 s.
+
 ### Camera clients (virtual cursor)
 
 A client that nobody moves the mouse on (moinens-obs-director's **Kamera**, a recording player browser) can hand this module the subject of its current shot. Its pointer then becomes **virtual**: an invisible hand that travels to the subject on an eased path when the shot changes (from wherever it is, never jumping), then stays on it with a short lag while it walks; it rides with the map when the camera pans or zooms, and keeps its place on the screen across a cut. Everything here that follows a pointer takes the hand: the **cursor light** and its surface texture, the **Cursor** preset's band and the **Token** preset's oval (which then holds the whole subject and focuses at its height: the tokens' mean). The centre presets (Miniature, Gentle, Cinematic) are unchanged: the camera already frames the action in the middle. Nothing is drawn, and Foundry's own pointer (hover, the cursor other users see) is never touched. Without a subject (the director's take-over) the hand goes to the middle of the screen.
@@ -36,6 +52,7 @@ A client that nobody moves the mouse on (moinens-obs-director's **Kamera**, a re
 
 - **World setting "Tilt-shift"** (GM): the preset every scene uses, default **Off**.
 - **Scene configuration, Parallax tab, "Tilt-shift"** (GM): *As in the world*, *Off* or any preset. The choice is shown at once on the GM's own screen (live preview) and saved with the scene.
+- **World setting "Tilt-shift follows the zoom"** (GM): default **on**; **scene configuration, Parallax tab, "Follows the zoom"**: *As in the world*, *On* or *Off* (see *Following the zoom*).
 - **World setting "Players may turn the tilt-shift off"** (GM): default **on**.
 - **Client setting "Turn the tilt-shift off for me"**: for a GM always, for players only while the GM allows it.
 - **Client setting "Map parallax quality"**: *Light* also makes the tilt-shift cheaper (a quarter-resolution blur with fewer taps).
@@ -49,7 +66,7 @@ The tilt-shift is one filter on Foundry's primary canvas group, after this modul
 `game.modules.get("moinens-map-parallax").api.tiltShift`:
 
 - `presets`: the preset ids (`miniature`, `gentle`, `cursor`, `token`, `cinematic`).
-- `status()`: what this client shows now (`preset`, `why` it is off, `focus`, `focusHeight`, `sigma`, `quality`, ...).
+- `status()`: what this client shows now (`preset`, `why` it is off, `focus`, `focusHeight`, `sigma`, `band`, `ramp`, `zoom` {`on`, `weight`, `rows`, `band`, `ramp`, `blur`}, `quality`, ...).
 - `preview(id)`: this client only, never saved: show preset `id` (or `"off"`) whatever the world and scene say; `preview(null)` goes back to them.
 
 `game.modules.get("moinens-map-parallax").api`:

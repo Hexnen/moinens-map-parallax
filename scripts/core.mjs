@@ -254,6 +254,23 @@ export function decide({ world = true, worldLight = true, flag = {}, clientOff =
  */
 export const needsRestart = (prev, next) => !prev?.on || !next?.on || !!prev.light !== !!next.light;
 
+/** Reasons a scene shows no effect that a depth reader may still load the depth for (switches only; not video / no map). */
+export const PREVIEW_ONLY_WHY = new Set(["world", "scene", "client", "reducedMotion", "worldLight", "lightClient", "strength"]);
+
+/**
+ * The depth-only view (main.mjs start): the depth loaded with nothing of the parallax drawn, for the readers of a scene whose
+ * parallax and cursor light are off by their switches (the GM's depth preview, the tilt-shift, Foundry's lights in relief).
+ * ONE decision for all of them (main.mjs depthNeed; before 2026-12-04 each reader gave the view back on its own and the depth
+ * preview's check knew only the tilt-shift: a view the lamps read was stopped on going live and loaded again, in a loop).
+ * `d` = the running view's decision, `readers` = does any reader want the depth now.
+ * @returns {"start" | "stop" | null} start: load a depth-only view; stop: give it back; null: the running view already serves
+ */
+export function depthOnlyMove(d, readers) {
+  if (!d) return null;
+  if (d.depthOnly) return readers ? null : "stop";
+  return !d.on && PREVIEW_ONLY_WHY.has(d.why) && readers ? "start" : null;
+}
+
 /**
  * The parallax ramp on a live view: `lin` 0..1 moves towards 1 (parallax on) or 0 (off) by dtMs / dur; returns the new value.
  * The lean uses smoothstep(lin). 0 is exact: no lean at all (light only = the map does not move).

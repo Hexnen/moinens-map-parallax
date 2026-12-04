@@ -95,3 +95,23 @@ The owner confirmed all provisional choices: on by default in the world; light h
 token's foot); surface texture share 0.1 in Foundry's lights; a player "off for me" switch; grazing light on roofs near a lamp's
 height (same model as the cursor light, no inverse-square falloff); coloration keeps the full shadow march steps; darkness sources
 and the global light are not shaded; the Polish labels as written.
+
+## Owner confirmation: cameras (2026-12-04)
+
+The owner confirmed all of the tilt-cam agent's provisional choices: the Kamera's virtual cursor drives the cursor light, the surface
+texture and the Cursor / Token presets (centre presets stay centred); canvas.mousePosition and the cursor broadcast are untouched;
+a group's height is the mean of its tokens; no subject or a planner hold sends the hand to the screen centre; 700 ms travel + 0.18 s
+lag; subject floor capped at 0.3 x screen height (also for the GM's Token preset); no blur change at high zoom (open question below);
+the real mouse keeps the Cursor glide (tau 0.22); the vignette quad also darkens fog and light colours.
+
+## Depth restart loop with the parallax off (fixed 2026-12-04)
+
+A scene with the parallax and the cursor light off but the lamps on loaded a depth-only view for the lamps; when it went live,
+`depth.viewLive` -> depth-layer `apply()` saw no depth preview and gave the view back (its check knew only the tilt-shift), and
+`start()` loaded it again for the lamps: a restart loop on every seat (player and GM). Each reader (depth preview, tilt-shift, lamps)
+used to decide on its own when to give the view back. Now one decision: `core.mjs depthOnlyMove` + `main.mjs depthReaders /
+depthNeed`, used by `start()`, `updateLook()`, depth-layer `apply()` and tiltshift `update()`; a view that serves its readers is
+never restarted, a loaded depth is reused. `forLamps` and the tilt-shift's own lamps exception are gone. A view started without the
+slope map restarts once when the lamps come (the worker makes the slope map at load); one that asked for it is not loaded again.
+Test: dev/test-depth-readers.mjs (real main.mjs on stubs; 64 combinations). Live lane 20: parallax off + lamps on, 60 s after a
+scene load: 1 load, 0 restarts (GM and Test Gracz 1); tilt on / off, depth preview on / off: 0 loads; lamps off for me: given back.

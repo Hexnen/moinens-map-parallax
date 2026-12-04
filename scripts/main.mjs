@@ -15,7 +15,7 @@
 // (aigen.mjs). They load once, on the first view; until then (and when ai-gen cannot serve them) nothing runs.
 import {
   decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
-  mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc,
+  mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc, depthOnlyMove,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, uploadRect, registerEdgeSettings, warmProgram } from "./filter.mjs";
@@ -29,7 +29,7 @@ import { leanUnit } from "./tokens.mjs";
 import { registerTokenConfig } from "./token-config.mjs";
 import { createSurface } from "./surface.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
-import { registerDepthLayer, PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
+import { registerDepthLayer } from "./depth-layer.mjs";
 import { bakedOf } from "./depth-shape-core.mjs";
 import { settingGet } from "./sync/settings.mjs";
 import { AIGEN_ID, aigen, loadAigen, lib } from "./aigen.mjs";
@@ -39,7 +39,7 @@ import { createTilesLive } from "./tiles-live.mjs";
 import { createTokensLive } from "./tokens-live.mjs";
 import { createTiltShift } from "./tiltshift.mjs";
 import { createVirtualCursor } from "./virtual-cursor.mjs";
-import { TILT_FLAG } from "./tiltshift-core.mjs";
+import { TILT_FLAGS } from "./tiltshift-core.mjs";
 import { createSceneLights } from "./scene-lights.mjs";
 import { LAMP_FLAG_KEYS, cleanLampFlag } from "./scene-lights-core.mjs";
 
@@ -430,12 +430,12 @@ function updateLook() {
   lamps.read();
   if (!view) return refresh("look");
   const d = decision();
-  // Foundry's lights in relief (scene-lights.mjs) need the depth and its slope map (and the texture when it is on): a view without
-  // them restarts once they are wanted; a depth-only view loaded for them alone stops when they are not
+  // Foundry's lights in relief (scene-lights.mjs) need the depth and its slope map (and the texture when it is on): a view loaded
+  // without the slope map restarts once they are wanted (a view that asked for it and did not get it is not loaded again)
   const lw = lamps.wants(view.scene);
-  if (lw && view.phase !== "off" && (view.phase === "live" ? !view.lampTex?.slope : !view.wantSlope)) return refresh("look");
-  if (lw && !view.d.on && !view.d.depthOnly && !view.chores) return refresh("look");
-  if (view.d.depthOnly && view.d.forLamps && !lw && !depth?.wanted() && !tilt.wantsDepth(view.scene)) return refresh("look");
+  if (lw && view.phase !== "off" && !view.wantSlope) return refresh("look");
+  // a depth-only view for its readers (the lamps among them): started / given back by the one decision (depthNeed)
+  if (depthNeed("look")) return;
   // a view loaded for a GM's depth preview only (no effect on this scene): restart once an effect is switched on
   if (view.d.depthOnly) { if (d.on || (detailMoved && lw)) refresh("look"); return; }
   if (needsRestart(view.d, d) || (detailMoved && (view.d.light || lw))) return refresh("look");
@@ -516,13 +516,10 @@ function start(cold) {
     return;
   }
   let d = decision(scene);
-  // a GM's depth preview (depth-layer.mjs) on a scene that shows no effect (its switches only): the depth is loaded and
+  // the depth's other readers (depthReaders) on a scene that shows no effect (its switches only): the depth is loaded and
   // uploaded as usual, but nothing is drawn with it (no filter on the map, tiles, tokens or damage)
-  // (the tilt-shift reads the depth too: tiltshift.mjs)
   lamps.read(scene);
-  if (!d.on && PREVIEW_ONLY_WHY.has(d.why) && (depth?.wanted() || tilt.wantsDepth(scene) || lamps.wants(scene))) {
-    d = { ...d, on: true, why: "", parallax: false, light: false, depthOnly: true, forLamps: lamps.wants(scene) };
-  }
+  if (depthOnlyMove(d, depthReaders(scene)) === "start") d = { ...d, on: true, why: "", parallax: false, light: false, depthOnly: true };
   const my = job;
   const v = view = {
     scene, d, my, status: d.on ? "waiting" : `off:${d.why}`, phase: d.on ? "wait" : "off", frames: 0, waitFrames: 0,
@@ -813,6 +810,26 @@ function refresh(why = "") {
   if (view) view.why = why;
 }
 
+/**
+ * Does anything besides the parallax and the cursor light read this scene's depth on this client now: the GM's depth preview
+ * (depth-layer.mjs), the tilt-shift (tiltshift.mjs), Foundry's lights in relief (scene-lights.mjs)?
+ */
+const depthReaders = (scene = canvas?.scene) => !!depth?.wanted() || tilt.wantsDepth(scene) || lamps.wants(scene);
+
+/**
+ * A reader of the depth came or went (`why`: who asks): start a depth-only view when the scene shows no effect and one is read
+ * now, give it back when none is. The ONE place that decides it (core.mjs depthOnlyMove, the same test start() makes), so a
+ * view that already serves its readers is never restarted and its loaded depth is reused (dev/scene-lights.md: the restart loop
+ * of 2026-12-04). @returns {boolean} the view restarted
+ */
+function depthNeed(why) {
+  const v = view;
+  if (!v || !canvas?.ready || v.scene !== canvas.scene) return false;
+  if (!depthOnlyMove(v.d, depthReaders(v.scene))) return false;
+  refresh(why);
+  return true;
+}
+
 // ------------------------------------------------------------------ hooks
 
 // api.surface (surface.mjs): other modules (pixel-vfx effects) ride the parallax like the tokens; called after syncTokens
@@ -823,9 +840,9 @@ const surface = createSurface({ view: () => view, frameState, mapRect, grid: () 
 const hand = createVirtualCursor({ heightAt: (x, y) => surface.api.heightAt(x, y), tokenHeight: (t) => surface.api.tokenHeight(t),
   ground: () => view?.info?.ground ?? 0 });
 // the tilt-shift (tiltshift.mjs): its own filter on the whole primary group, reading this view's depth when there is one
-const tilt = createTiltShift({ MODULE_ID, view: () => view, refresh, background, frameState, rawFlag, hand,
+const tilt = createTiltShift({ MODULE_ID, view: () => view, background, frameState, rawFlag, hand,
   heightAt: (x, y) => surface.api.heightAt(x, y), tokenHeight: (t) => surface.api.tokenHeight(t), tokenShift: (t) => surface.api.tokenShift(t),
-  depthWanted: () => !!depth?.wanted() });
+  depthNeed });
 
 // Foundry's own lights in relief (scene-lights.mjs): their meshes shaded from the depth, their layers moved with the parallax
 const lamps = createSceneLights({ MODULE_ID, view: () => view, frameState, mapping: lampMapping, rawFlag, surface: surface.api,
@@ -845,8 +862,8 @@ Hooks.once("init", () => {
       hideDamage: (on) => { if (damageHidden === !!on) return; damageHidden = !!on; view?.drape?.changed(); },
       hasDamage: () => !!view?.drape,
       distance: () => canvas?.dimensions?.distance ?? canvas?.scene?.grid?.distance ?? 5,
-      /** a view loaded for the depth only stays while the tilt-shift reads it */
-      keepDepth: () => tilt.wantsDepth()
+      /** a reader came or went: main.mjs decides whether the depth-only view starts, stays or goes */
+      depthNeed
     });
   } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
   registerSceneConfig(MODULE_ID, { setPreview, depth });
@@ -1011,7 +1028,7 @@ Hooks.on("updateScene", (scene, change) => {
   if (f && !isOp(f) && view) {
     // the hand-painted depth (depth-paint.md §3.5): a new save is patched into the running view (no reload, no fade); the
     // painters' lock (phase 3) changes nothing on the map
-    const keys = Object.keys(f).filter((k) => k !== "edits" && k !== "editLock" && k !== TILT_FLAG);   // (the tilt-shift takes its own)
+    const keys = Object.keys(f).filter((k) => k !== "edits" && k !== "editLock" && !TILT_FLAGS.includes(k));   // (the tilt-shift takes its own)
     if ("editLock" in f) depth?.lockChanged(scene);
     // a bake / undo bake (auto.<map>.baked with its edits entry in one update): the depth is loaded again, no hot swap first
     const bakeMoved = "auto" in f && !isOp(f.auto) && !autoUnchanged(scene, view) && view.depth

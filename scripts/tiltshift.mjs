@@ -18,11 +18,11 @@ import { VS, warmProgram } from "./filter.mjs";
 import { follow } from "./light.mjs";
 import { screenToUv } from "./tiles.mjs";
 import { settingGet } from "./sync/settings.mjs";
-import { PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 import { esc } from "./util.mjs";
 import {
   TILT_FLAG, TILT_KEY, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY, MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, PRESETS, PRESET_IDS, WORLD_CHOICES,
-  SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease, handoverTarget, subjectBandPx
+  SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease, handoverTarget, subjectBandPx,
+  TILT_ZOOM_FLAG, TILT_ZOOM_KEY, ZOOM_CHOICES, ZOOM_TAU, zoomRows, zoomScale, zoomChoice, decideZoom
 } from "./tiltshift-core.mjs";
 import { apply, unapply, carry, clampToScreen, stageMatrix, copyM, rebase, CUT_SHARE, EDGE_SHARE } from "./virtual-cursor-core.mjs";
 
@@ -160,9 +160,10 @@ void main() {
 }`;
 
 /**
- * deps (main.mjs): MODULE_ID, view() = the parallax's live view (its depth), refresh(why), background() = the scene's background mesh,
+ * deps (main.mjs): MODULE_ID, view() = the parallax's live view (its depth), background() = the scene's background mesh,
  * frameState() = the parallax's per-frame lean, heightAt(x, y) / tokenHeight(t) / tokenShift(t) = api.surface's, rawFlag(scene) =
- * the scene's flag with the scene configuration's unsaved values on top, depthWanted() = the GM's depth preview wants the depth,
+ * the scene's flag with the scene configuration's unsaved values on top, depthNeed(why) = our need of the depth may have changed (main.mjs
+ * decides for all the depth's readers whether a depth-only view starts, stays or goes),
  * hand = the virtual cursor (virtual-cursor.mjs; optional): while a camera client's subject provider is set, the Cursor preset
  * follows its hand and the Token preset its subject.
  */
@@ -173,7 +174,9 @@ export function createTiltShift(deps) {
   let override;                  // api.tiltShift.preview(id): this client only, not saved (undefined = none)
   let filter = null, blurF = null, vig = null, linked = false, linkP = null;
   // the live state: the shown parameters (eased from `from` to `to` since t0), the focus point and its height, the fade of the depth
-  const st = { id: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null, prevM: null, tgPrev: null };
+  // (zoom: the GM's switch (zoomOn), ln of the rows seen now, followed (zl), the switch's eased weight (zw); tiltshift-core.mjs)
+  const st = { id: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null, prevM: null, tgPrev: null,
+    zoomOn: true, zl: null, zw: null, zs: {} };
   const fs = { on: false };      // this frame's uniforms (prerender)
   const stats = { applies: 0, cpuMs: 0, attaches: 0, detaches: 0 };
 
@@ -313,7 +316,10 @@ export function createTiltShift(deps) {
     const scene = canvas?.scene;
     const d = scene && canvas.ready ? decision(scene) : { id: null, why: "noScene" };
     st.why = d.why;
-    depthNeed(d);
+    st.zoomOn = !!scene && decideZoom({ world: get(TILT_ZOOM_KEY, true), flag: deps.rawFlag(scene) });   // (eased in frame())
+    // the parallax view loads the depth for us when only we need it and gives it back when no reader does (main.mjs depthNeed:
+    // it reads wantsDepth(), and the depth's other readers, itself)
+    deps.depthNeed?.("tilt");
     if (d.id === st.id) return;
     const now = performance.now();
     const to = d.id ? paramsOf(d.id) : null;
@@ -335,19 +341,11 @@ export function createTiltShift(deps) {
     attach();
   }
 
-  /** The parallax view loads the depth for us when only we need it, and gives it back when nobody does (main.mjs start). */
-  function depthNeed(d) {
-    const v = deps.view();
-    if (!v || !canvas?.ready) return;
-    const want = !!d.id && PRESETS[d.id].depth > 0;
-    if (want && !v.d?.on && PREVIEW_ONLY_WHY.has(v.d?.why)) deps.refresh("tilt");
-    else if (!want && v.d?.depthOnly && !v.d.forLamps && !deps.depthWanted()) deps.refresh("tilt");   // (not one Foundry's lights in relief read)
-  }
 
   /** The scene went away: everything off at once (no fade), the focus forgotten. */
   function tearDown() {
     detach();
-    Object.assign(st, { id: null, cur: null, from: null, to: null, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, prevM: null, tgPrev: null });
+    Object.assign(st, { id: null, cur: null, from: null, to: null, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, prevM: null, tgPrev: null, zl: null, zw: null });
     deps.hand?.reset();
   }
 
@@ -447,10 +445,15 @@ export function createTiltShift(deps) {
     st.focus = st.focus ? follow(st.focus, tg, dt, c.tau) : { x: tg.x, y: tg.y };
     const fhTarget = ground + (tg.h !== null && Number.isFinite(tg.h) ? (tg.h - ground) * c.fh : 0);
     st.fh = st.fh === null || !dn ? fhTarget : follow({ x: st.fh, y: 0 }, { x: fhTarget, y: 0 }, dt, RACK_TAU).x;
-    const sigma = sigmaMax(c, H), ax = axisOf(c.angle);
+    // the zoom (tiltshift-core.mjs ZOOM_CURVES): the grid rows seen now, followed (a wheel step glides, no pop), the GM's switch eased
+    const lr = Math.log(zoomRows(M.a, canvas.grid?.sizeY || canvas.dimensions?.size, H));
+    st.zl = st.zl === null ? lr : follow({ x: st.zl, y: 0 }, { x: lr, y: 0 }, dt, ZOOM_TAU).x;
+    st.zw = st.zw === null ? (st.zoomOn ? 1 : 0) : Math.max(0, Math.min(1, st.zw + (st.zoomOn ? dt : -dt) * 1000 / TRANS_MS));
+    const zs = zoomScale(c, st.zl, ease(st.zw), st.zs);
+    const sigma = sigmaMax(c, H) * zs.blur, ax = axisOf(c.angle);
     const cu = fs.coc ??= cocUniforms();
     cu.uFocus[0] = st.focus.x; cu.uFocus[1] = st.focus.y; cu.uAxis[0] = ax.x; cu.uAxis[1] = ax.y;
-    cu.uBandPx = Math.max(c.band * H, subjectBandPx(c, tg.sw, tg.sh, H)); cu.uRampPx = c.ramp * H; cu.uSpot = c.spot; cu.uAspect = c.aspect;
+    cu.uBandPx = Math.max(c.band * zs.band * H, subjectBandPx(c, tg.sw, tg.sh, H)); cu.uRampPx = c.ramp * zs.ramp * H; cu.uSpot = c.spot; cu.uAspect = c.aspect;
     cu.uDepthK = dn ? c.depth * DEPTH_SHARE * H * ease(st.depthW) : 0;
     if (dn) {
       cu.uDepth = dn.tex; cu.uS2M.set(dn.m.a, dn.m.b, dn.m.c, dn.m.d, dn.m.tx, dn.m.ty);
@@ -472,6 +475,10 @@ export function createTiltShift(deps) {
     game.settings.register(MOD, TILT_KEY, {
       name: "MMPX.Settings.Tilt.Name", hint: "MMPX.Settings.Tilt.Hint", scope: "world", config: true,
       type: new F.StringField({ choices: Object.fromEntries(WORLD_CHOICES.map((k) => [k, L(k)])), initial: "off" }), onChange
+    });
+    game.settings.register(MOD, TILT_ZOOM_KEY, {
+      name: "MMPX.Settings.TiltZoom.Name", hint: "MMPX.Settings.TiltZoom.Hint", scope: "world", config: true,
+      type: new F.BooleanField({ initial: true }), onChange
     });
     game.settings.register(MOD, TILT_OPT_OUT_KEY, {
       name: "MMPX.Settings.TiltOptOut.Name", hint: "MMPX.Settings.TiltOptOut.Hint", scope: "world", config: true,
@@ -504,6 +511,8 @@ export function createTiltShift(deps) {
       const T = (k) => esc(game.i18n.localize(`MMPX.Tilt.${k}`));
       const cur = sceneChoice(app.document?.flags?.[MOD]);
       const world = game.i18n.localize(`MMPX.Tilt.Preset.${get(TILT_KEY, "off")}`);
+      const zoomCur = zoomChoice(app.document?.flags?.[MOD]);
+      const zoomWorld = game.i18n.localize(`MMPX.Tilt.ZoomChoice.${get(TILT_ZOOM_KEY, true) !== false ? "on" : "off"}`);
       const fsEl = document.createElement("fieldset");
       fsEl.className = "mmpx-tilt";
       fsEl.innerHTML = `
@@ -513,6 +522,11 @@ export function createTiltShift(deps) {
           <div class="form-fields"><select name="flags.${MOD}.${TILT_FLAG}">${SCENE_CHOICES.map((k) => `<option value="${k}"${k === cur ? " selected" : ""}>${T(`Preset.${k}`)}</option>`).join("")}</select></div>
           <p class="hint">${esc(game.i18n.format("MMPX.Tilt.SceneHint", { world }))}</p>
           <p class="hint mmpx-tilt-about"></p>
+        </div>
+        <div class="form-group">
+          <label>${T("Zoom")}</label>
+          <div class="form-fields"><select name="flags.${MOD}.${TILT_ZOOM_FLAG}">${ZOOM_CHOICES.map((k) => `<option value="${k}"${k === zoomCur ? " selected" : ""}>${T(`ZoomChoice.${k}`)}</option>`).join("")}</select></div>
+          <p class="hint">${esc(game.i18n.format("MMPX.Tilt.ZoomHint", { world: zoomWorld }))}</p>
         </div>`;
       const sel = fsEl.querySelector("select"), about = fsEl.querySelector(".mmpx-tilt-about");
       const show = () => {
@@ -533,7 +547,8 @@ export function createTiltShift(deps) {
     status: () => ({
       preset: st.id, why: st.why, attached: st.attached, linked, fading: !!st.cur && (performance.now() - st.t0) < TRANS_MS, off: st.off,
       focus: st.focus ? { x: Math.round(st.focus.x), y: Math.round(st.focus.y) } : null, focusHeight: st.fh, depth: st.depthW,
-      sigma: fs.on ? fs.sigma : 0, band: fs.on ? fs.coc.uBandPx : 0, quality: quality === QUALITY.light ? "light" : "full", stats: { ...stats }
+      sigma: fs.on ? fs.sigma : 0, band: fs.on ? fs.coc.uBandPx : 0, ramp: fs.on ? fs.coc.uRampPx : 0,
+      zoom: { on: st.zoomOn, weight: st.zw, rows: st.zl === null ? null : Math.exp(st.zl), ...st.zs }, quality: quality === QUALITY.light ? "light" : "full", stats: { ...stats }
     }),
     /** This client only, never saved: show preset `id` (or "off") whatever the world and scene say; null = back to them. */
     preview(id = null) { override = id === null ? undefined : (PRESET_IDS.includes(id) ? id : ""); update(); }

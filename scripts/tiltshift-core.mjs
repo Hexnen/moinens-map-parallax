@@ -15,6 +15,10 @@ export const TILT_FLAG = "tiltShift";          // scene: "world" (default) | "of
 export const TILT_KEY = "tiltShift";           // world: "off" | a preset id (every scene that says "world")
 export const TILT_OPT_OUT_KEY = "tiltShiftOptOut";   // world: players may turn it off for themselves
 export const TILT_OFF_KEY = "tiltShiftOff";    // client: "off for me"
+export const TILT_ZOOM_FLAG = "tiltZoom";      // scene: "world" (default) | "on" | "off": the look follows the camera's zoom
+export const TILT_ZOOM_KEY = "tiltShiftZoom";  // world: true (default) | false
+/** Every scene flag key of the tilt-shift (main.mjs leaves them to tiltshift.mjs: none of them touches the depth). */
+export const TILT_FLAGS = Object.freeze([TILT_FLAG, TILT_ZOOM_FLAG]);
 
 /** Full blur sigma at `blur` 1, as a share of the screen height (1080 px: ~11 px). */
 export const BLUR_SHARE = 0.010;
@@ -48,6 +52,91 @@ export const PRESETS = Object.freeze({
   cinematic: Object.freeze({ shape: "band", follow: "centre", band: 0.05, ramp: 0.3, blur: 1.0, depth: 1.0, focusHeight: false, angle: -15, aspect: 1.6, tau: 0, sat: 0.92, con: 1.08, vig: 0.32, bokeh: 1.0, aniso: 1.3 })
 });
 export const PRESET_IDS = Object.freeze(Object.keys(PRESETS));
+
+// ------------------------------------------------------------------ the zoom (owner 2026-12-04: artistic, not physical)
+//
+// How far the camera is: grid ROWS seen over the screen height, H / (stage scale x grid px). The same on every scene and screen:
+// Foundry's max zoom shows 3 squares across the smaller side (board.mjs #getDimensions: min(W / gx, H / gy) / 3), its default
+// 50 px a square (~22 rows on 1080 px), play mostly 8-15 rows, a map overview 20 and more. Far: the full miniature (narrow band,
+// strong blur, the toy-town look); play: the preset as drawn; close: a wide band, almost no blur (a focus on the scene, not a
+// blurred screen). Each preset's band (sharp half-width / radius), ramp and blur are multiplied by its curve through ZOOM_ROWS.
+
+/** The curves' anchors, rows over the screen height: Foundry's max zoom, close, play (the preset as drawn: x 1), overview. */
+export const ZOOM_ROWS = Object.freeze([3, 6, 12, 24]);
+/** Seconds of the zoom's follow (a wheel step is a 5% jump of the picture: the look glides after it). */
+export const ZOOM_TAU = 0.2;
+const zc = (band, ramp, blur) => Object.freeze({ band: Object.freeze(band), ramp: Object.freeze(ramp), blur: Object.freeze(blur) });
+/** Per preset: multipliers of band, ramp and blur at ZOOM_ROWS (Kinowy, for openings: a very gentle curve). */
+export const ZOOM_CURVES = Object.freeze({
+  miniature: zc([4.0, 1.9, 1, 0.75], [1.6, 1.2, 1, 0.9], [0.1, 0.5, 1, 1.3]),
+  gentle: zc([2.4, 1.5, 1, 0.85], [1.3, 1.1, 1, 1], [0.15, 0.55, 1, 1.25]),
+  cursor: zc([3.5, 1.8, 1, 0.8], [1.5, 1.2, 1, 0.9], [0.12, 0.5, 1, 1.25]),
+  token: zc([2.4, 1.5, 1, 0.85], [1.4, 1.15, 1, 0.95], [0.15, 0.55, 1, 1.2]),
+  cinematic: zc([1.4, 1.15, 1, 1], [1.15, 1.05, 1, 1], [0.75, 0.9, 1, 1.05])
+});
+const ZOOM_PARTS = Object.freeze(["band", "ramp", "blur"]);
+/** The curves as eased numbers of a parameter set (paramsOf): z_band0 .. z_blur3 (a hand-over eases one curve into the next). */
+const ZK = Object.freeze(Object.fromEntries(ZOOM_PARTS.map((k) => [k, Object.freeze(ZOOM_ROWS.map((_, i) => `z_${k}${i}`))])));
+export const ZOOM_NUMERIC = Object.freeze(ZOOM_PARTS.flatMap((k) => ZK[k]));
+const LOG_ROWS = Object.freeze(ZOOM_ROWS.map(Math.log));
+
+/** Grid rows over a screen `h` px high at stage scale `scale` and `grid` px a square (NaN-safe: bad input = the play anchor). */
+export function zoomRows(scale, grid, h) {
+  const r = h / (Math.abs(scale) * grid);
+  return Number.isFinite(r) && r > 0 ? r : ZOOM_ROWS[2];
+}
+
+/** The scene's zoom choice: "world" | "on" | "off". */
+export const ZOOM_CHOICES = Object.freeze(["world", "on", "off"]);
+export const zoomChoice = (flag) => {
+  const v = flag && typeof flag === "object" ? flag[TILT_ZOOM_FLAG] : undefined;
+  return ZOOM_CHOICES.includes(v) ? v : "world";
+};
+/** Does the look follow the zoom on this scene? The scene's "on" / "off" wins, "world" takes the world's switch (default on). */
+export function decideZoom({ world = true, flag = null } = {}) {
+  const c = zoomChoice(flag);
+  return c === "world" ? world !== false : c === "on";
+}
+
+/**
+ * Monotone cubic (Fritsch-Carlson) through the four anchors (x = ln rows), y read from p[keys[i]]; flat outside. Smooth (C1) and
+ * never overshooting: no bump while the camera zooms through an anchor.
+ */
+function curveAt(p, keys, x) {
+  const X = LOG_ROWS, n = X.length;
+  if (!(x > X[0])) return p[keys[0]];
+  if (x >= X[n - 1]) return p[keys[n - 1]];
+  let i = 0;
+  while (x > X[i + 1]) i++;
+  const y0 = p[keys[i]], y1 = p[keys[i + 1]], h = X[i + 1] - X[i], d = (y1 - y0) / h;
+  const tan = (j) => {   // the tangent at anchor j: flat at both ends (the curve settles into its clamp without a kink) and at an
+    if (j === 0 || j === n - 1) return 0;   // extremum, else the weighted harmonic mean of the two secants
+    const a = (p[keys[j]] - p[keys[j - 1]]) / (X[j] - X[j - 1]), b = (p[keys[j + 1]] - p[keys[j]]) / (X[j + 1] - X[j]);
+    if (a * b <= 0) return 0;
+    const wa = 2 * (X[j + 1] - X[j]) + (X[j] - X[j - 1]), wb = (X[j + 1] - X[j]) + 2 * (X[j] - X[j - 1]);
+    return (wa + wb) / (wa / a + wb / b);
+  };
+  let m0 = tan(i), m1 = tan(i + 1);
+  // (Fritsch-Carlson: tangents no steeper than 3 x the secant keep the piece monotone)
+  if (d === 0) m0 = m1 = 0;
+  else { const a = m0 / d, b = m1 / d, s = a * a + b * b; if (s > 9) { const k = 3 / Math.sqrt(s); m0 = k * a * d; m1 = k * b * d; } }
+  const t = (x - X[i]) / h, t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * h * m0 + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * h * m1;
+}
+
+/**
+ * The zoom's multipliers {band, ramp, blur} of parameter set p (paramsOf / mixParams: its z_* numbers) at `logRows` = ln(rows),
+ * weighed by w 0..1 (0: x 1, the preset as drawn; the GM's switch eases it). out is reused (no garbage per frame).
+ */
+export function zoomScale(p, logRows, w = 1, out = {}) {
+  const k = Math.max(0, Math.min(1, Number(w) || 0));
+  for (const part of ZOOM_PARTS) {
+    const keys = ZK[part];
+    const v = p && Number.isFinite(p[keys[0]]) && Number.isFinite(logRows) ? curveAt(p, keys, logRows) : 1;
+    out[part] = 1 + (v - 1) * k;
+  }
+  return out;
+}
 /** The world setting's choices (off + presets) and the scene's (as the world + off + presets). */
 export const WORLD_CHOICES = Object.freeze(["off", ...PRESET_IDS]);
 export const SCENE_CHOICES = Object.freeze(["world", "off", ...PRESET_IDS]);
@@ -76,6 +165,8 @@ export function paramsOf(id) {
   if (!p) return null;
   const o = { spot: p.shape === "spot" ? 1 : 0, fh: p.focusHeight ? 1 : 0 };
   for (const k of NUMERIC) o[k] = p[k];
+  const z = ZOOM_CURVES[id];
+  for (const part of ZOOM_PARTS) ZK[part].forEach((key, i) => { o[key] = z ? z[part][i] : 1; });
   return o;
 }
 
@@ -88,7 +179,7 @@ export function neutralOf(a) {
 export const ease = easeRamp;
 
 /** Eased mix of two parameter sets (t 0..1, already eased or not: `ease` is applied here). */
-const MIXED = Object.freeze([...NUMERIC, "spot", "fh"]);
+const MIXED = Object.freeze([...NUMERIC, "spot", "fh", ...ZOOM_NUMERIC]);
 export function mixParams(a, b, t, out = {}) {
   const e = ease(t);
   for (const k of MIXED) out[k] = a[k] + (b[k] - a[k]) * e;

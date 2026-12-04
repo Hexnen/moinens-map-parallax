@@ -5,6 +5,8 @@
 //   gm      GM clips, every preset: an animatePan with a zoom 0.5 -> 3 -> 0.5 (the parallax leaning), a token walking under a pan,
 //           the cursor held still under a wheel zoom and a keyboard pan; real time (canvas.captureStream), with a per-frame trace
 //           (focus vs where it should be) -> dev/shots/tiltshift-camera/gm-<preset>.webm + -strip.jpg + .json
+//   zoom    every preset: a slow zoom from Foundry's max zoom to its min and back, the look following the zoom
+//           -> dev/shots/tiltshift-zoom/zoom-<preset>.webm + -strip.jpg + .json + -3.jpg (stills: max zoom, play, min zoom)
 //   player  the same Token clip on the player "Test Gracz 1" with his own token
 //   kamera  the Kamera (moinens-obs-director's camera user, a player) on a night scene with the cursor light on and the Token / Cursor
 //           presets, the GM moving tokens / pinging / rolling; the planner picks the shots, the virtual cursor follows them
@@ -22,7 +24,7 @@ const MPX = "moinens-map-parallax", OBSD = "moinens-obs-director";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SHOTS = path.join(HERE, "shots", "tiltshift-camera");
 const KSHOTS = path.resolve(HERE, "../../moinens-obs-director/dev/shots");
-export const scenarios = ["probe", "enable", "js", "gm", "player", "kamera", "vig"];
+export const scenarios = ["probe", "enable", "js", "gm", "zoom", "player", "kamera", "vig"];
 
 // page-side helpers: a real-time recording of the board (captureStream) with a per-frame trace; T = tiltshift-rec.mjs
 const PAGE = `
@@ -50,7 +52,7 @@ async function recRT(ms, drive, want = () => null) {
   // the trace after the render (focus as drawn this frame)
   const tick = () => { if (!run) return; const s = MP.tiltShift.status(), w = want(), h = MP.hand?.(), L = MP.status().light;
     trace.push({ t: Math.round(performance.now() - t0), f: s.focus, w: w ? { x: Math.round(w.x), y: Math.round(w.y) } : null, band: Math.round(s.band ?? 0),
-      sig: Math.round((s.sigma ?? 0) * 10) / 10, z: Math.round(canvas.stage.scale.x * 100) / 100, hand: h ? { x: h.x, y: h.y, k: h.key } : null,
+      sig: Math.round((s.sigma ?? 0) * 10) / 10, z: Math.round(canvas.stage.scale.x * 1000) / 1000, rows: s.zoom?.rows ? Math.round(s.zoom.rows * 100) / 100 : null, hand: h ? { x: h.x, y: h.y, k: h.key } : null,
       light: L?.pos ? { x: Math.round(L.pos.x), y: Math.round(L.pos.y) } : null }); };
   canvas.app.ticker.add(tick, null, -100);
   rc.start(1000); requestAnimationFrame(loop);
@@ -154,6 +156,48 @@ export async function run({ b, opts, log }) {
         }
       } finally {
         await G.ev(`canvas.tokens.releaseAll(); await canvas.scene.deleteEmbeddedDocuments("Token", [${JSON.stringify(tk)}]); await game.modules.get("${MPX}").api.tiltShift.preview(null); return 1;`).catch((e) => log(`gm cleanup ${e.message}`));
+      }
+    }
+
+    // ---------------------------------------------------------------- the look following the zoom (tiltshift-core ZOOM_CURVES)
+    // every preset: a slow smooth zoom (log-linear, sine in-out, canvas.pan every frame) from Foundry's max zoom out to its min
+    // (the whole scene) and back, centred on the scene; Cursor: the pointer held near the middle; Token: a controlled token there.
+    // -> dev/shots/tiltshift-zoom/zoom-<preset>.webm + -strip.jpg + .json, and zoom-<preset>-3.jpg: stills at max zoom, play, min zoom
+    if (only.includes("zoom")) {
+      const ZSHOTS = path.join(HERE, "shots", "tiltshift-zoom"); fs.mkdirSync(ZSHOTS, { recursive: true });
+      await G.ev(`await game.settings.set("${MPX}", "quality", "full"); if (game.paused) game.togglePause(false, { broadcast: true }); return 1;`);
+      // (daylight, no token vision: the whole map seen; the lane world is restored by lane-prep down)
+      const zSaved = await G.ev(`const s = { dark: canvas.scene.environment?.darknessLevel ?? 0, tv: canvas.scene.tokenVision }; await canvas.scene.update({ "environment.darknessLevel": 0, tokenVision: false });
+        await new Promise((r) => setTimeout(r, 2500)); return s;`);
+      log(`zoom range ${JSON.stringify(await G.ev(`const d = canvas.dimensions; return { min: d.scale.min, max: d.scale.max, grid: canvas.grid.sizeY, H: canvas.app.renderer.screen.height, W: canvas.app.renderer.screen.width };`))}`);
+      const tk = await G.ev(`const a = game.actors.find((x) => x.hasPlayerOwner) ?? game.actors.contents[0]; const r = canvas.dimensions.sceneRect, g = canvas.grid.size;
+        const [d] = await canvas.scene.createEmbeddedDocuments("Token", [{ ...a.prototypeToken.toObject(), actorId: a.id, name: "TC zoom", x: Math.round((r.x + r.width * 0.5) / g) * g - g / 2, y: Math.round((r.y + r.height * 0.5) / g) * g - g / 2 }]);
+        await new Promise((res) => setTimeout(res, 1200)); return d.id;`);
+      const ZMS = 16000, HOLD = 1.2, LEG = 6;
+      try {
+        for (const id of (process.env.TC_PRESETS ?? "miniature,gentle,cursor,token,cinematic").split(",")) {
+          const res = await G.ev(`${PAGE}
+            await T.preset(${JSON.stringify(id)});
+            const tok = canvas.tokens.get(${JSON.stringify(tk)}); ${id === "token" ? "tok.control({ releaseOthers: true });" : "canvas.tokens.releaseAll();"}
+            const W = canvas.app.renderer.screen.width, H = canvas.app.renderer.screen.height, d = canvas.dimensions;
+            const cx = tok.document.x + tok.w / 2, cy = tok.document.y + tok.h / 2, zMax = d.scale.max, zMin = d.scale.min;
+            const ease = (u) => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, u)));
+            const zAt = (t) => { const H1 = ${HOLD}, L = ${LEG}; const u = t < H1 ? 0 : t < H1 + L ? ease((t - H1) / L) : t < 2 * H1 + L ? 1 : 1 - ease((t - 2 * H1 - L) / L);
+              return Math.exp(Math.log(zMax) + (Math.log(zMin) - Math.log(zMax)) * u); };
+            canvas.pan({ x: cx, y: cy, scale: zMax }); ptr(W * 0.47, H * 0.46); await sleep(2500);
+            const r = await recRT(${ZMS}, (t) => canvas.pan({ x: cx, y: cy, scale: zAt(t) }), ${id === "cursor" ? "() => ({ x: W * 0.47, y: H * 0.46 })" : id === "token" ? "() => scr(tok.x + tok.w / 2, tok.y + tok.h / 2)" : "() => ({ x: W / 2, y: H / 2 })"});
+            r.range = { zMin, zMax, grid: canvas.grid.sizeY, H }; return r;`, ZMS + 60000);
+          await pull(G, ZSHOTS, `zoom-${id}.webm`, res, ZMS);
+          // three stills: max zoom (the first hold), play (~12 rows on the way out), min zoom (the middle hold)
+          const tr = res.trace.filter((x) => x.rows && x.t < (HOLD + LEG) * 1000), near12 = tr.reduce((a, x) => (Math.abs(Math.log(x.rows / 12)) < Math.abs(Math.log(a.rows / 12)) ? x : a), tr[0]);
+          const ts = [0.6, (near12?.t ?? 4000) / 1000, HOLD + LEG + HOLD / 2], dst = path.join(ZSHOTS, `zoom-${id}`);
+          ts.forEach((t, i) => spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-ss", String(t), "-i", `${dst}.webm`, "-frames:v", "1", "-vf", "scale=640:-2", `${dst}-s${i}.jpg`]));
+          spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-i", `${dst}-s0.jpg`, "-i", `${dst}-s1.jpg`, "-i", `${dst}-s2.jpg`, "-filter_complex", "hstack=inputs=3", `${dst}-3.jpg`]);
+          log(`zoom-${id} stills at ${ts.map((t) => t.toFixed(2)).join(", ")} s (rows ${tr[0]?.rows}, ${near12?.rows}, min zoom)`);
+        }
+      } finally {
+        await G.ev(`canvas.tokens.releaseAll(); await canvas.scene.deleteEmbeddedDocuments("Token", [${JSON.stringify(tk)}]); await game.modules.get("${MPX}").api.tiltShift.preview(null);
+          await canvas.scene.update({ "environment.darknessLevel": ${zSaved.dark}, tokenVision: ${zSaved.tv} }); return 1;`).catch((e) => log(`zoom cleanup ${e.message}`));
       }
     }
 

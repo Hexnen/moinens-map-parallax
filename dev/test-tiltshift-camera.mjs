@@ -40,8 +40,8 @@ const { createTiltShift } = await import("../scripts/tiltshift.mjs");
 const { createVirtualCursor } = await import("../scripts/virtual-cursor.mjs");
 const hand = createVirtualCursor({ heightAt: () => null, tokenHeight: () => null, ground: () => 0 });
 const ts = createTiltShift({
-  MODULE_ID: "moinens-map-parallax", view: () => null, refresh() {}, background: () => null, frameState: () => null,
-  heightAt: () => null, tokenHeight: () => null, tokenShift: () => null, rawFlag: () => null, depthWanted: () => false, hand
+  MODULE_ID: "moinens-map-parallax", view: () => null, background: () => null, frameState: () => null,
+  heightAt: () => null, tokenHeight: () => null, tokenShift: () => null, rawFlag: () => null, depthNeed() {}, hand
 });
 const A = ts.api;
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };

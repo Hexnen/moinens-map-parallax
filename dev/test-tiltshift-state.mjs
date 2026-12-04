@@ -40,8 +40,8 @@ globalThis.canvas = {
 };
 const { createTiltShift } = await import("../scripts/tiltshift.mjs");
 const ts = createTiltShift({
-  MODULE_ID: "moinens-map-parallax", view: () => null, refresh() {}, background: () => null, frameState: () => null,
-  heightAt: () => null, tokenHeight: () => null, tokenShift: () => null, rawFlag: () => null, depthWanted: () => false
+  MODULE_ID: "moinens-map-parallax", view: () => null, background: () => null, frameState: () => null,
+  heightAt: () => null, tokenHeight: () => null, tokenShift: () => null, rawFlag: () => null, depthNeed() {}
 });
 const A = ts.api;
 const ours = () => primary.filters.filter((f) => f.constructor?.name === "MapTiltShiftFilter").length;
