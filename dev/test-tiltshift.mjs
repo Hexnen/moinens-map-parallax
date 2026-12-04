@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   PRESETS, PRESET_IDS, WORLD_CHOICES, SCENE_CHOICES, NUMERIC, QUALITY, MAX_TAPS, TILT_FLAG, decideTilt, sceneChoice, paramsOf, neutralOf, mixParams,
-  cocAt, axisOf, sigmaMax, BLUR_SHARE
+  cocAt, axisOf, sigmaMax, BLUR_SHARE, handoverTarget, TRANS_MS
 } from "../scripts/tiltshift-core.mjs";
+import { follow } from "../scripts/light.mjs";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -106,6 +107,51 @@ t("lang: every key the tilt-shift uses exists in en and pl", () => {
   for (const k of SCENE_CHOICES) keys.add(`MMPX.Tilt.Preset.${k}`);
   for (const k of PRESET_IDS) keys.add(`MMPX.Tilt.About.${k}`);
   for (const k of keys) { assert.ok(k in en, `en ${k}`); assert.ok(k in pl, `pl ${k}`); }
+});
+
+t("hand-over target: eased from the old follow's target to the new one, ground for a missing height", () => {
+  const a = { x: 0, y: 0, h: null }, b = { x: 100, y: 50, h: 0.8 };
+  assert.deepEqual(handoverTarget(a, b, 0, 0.3), { x: 0, y: 0, h: 0.3 });
+  assert.deepEqual(handoverTarget(a, b, 1, 0.3), { x: 100, y: 50, h: 0.8 });
+  near(handoverTarget(a, b, 0.5, 0.3).x, 50, 1e-9);
+  assert.equal(handoverTarget(a, { x: 1, y: 1, h: null }, 0.5).h, null, "both on the ground: null");
+  assert.deepEqual(handoverTarget(a, b, -1, 0.3), handoverTarget(a, b, 0, 0.3), "clamped below");
+  assert.deepEqual(handoverTarget(a, b, 7, 0.3), handoverTarget(a, b, 1, 0.3), "clamped above");
+});
+
+// tiltshift.mjs frame()'s focus point over a hand-over at a fixed 60 fps: the per-frame step of the focus point
+function handoverSteps(fromId, toId, aim) {
+  const from = paramsOf(fromId), to = paramsOf(toId), centre = { x: 640, y: 360, h: null }, far = { x: 1100, y: 600, h: 0.6 };
+  const kindOf = (id) => PRESETS[id].follow, tgOf = (k) => (k === "centre" ? centre : far);
+  let focus = { x: tgOf(kindOf(fromId)).x, y: tgOf(kindOf(fromId)).y }, maxStep = 0, last = 0;
+  const dt = 1 / 60, c = {};
+  for (let i = 1; i <= 120; i++) {
+    const t = i * dt * 1000 / TRANS_MS;
+    mixParams(from, to, t, c);
+    const tg = aim(tgOf(kindOf(fromId)), tgOf(kindOf(toId)), t);
+    const nf = follow(focus, tg, dt, c.tau);
+    const step = Math.hypot(nf.x - focus.x, nf.y - focus.y);
+    maxStep = Math.max(maxStep, step); last = step; focus = nf;
+  }
+  return { maxStep, last, focus };
+}
+t("hand-over: the focus point glides (no jump) from a fixed preset to a following one and back", () => {
+  const dist = Math.hypot(1100 - 640, 600 - 360);
+  const eased = (a, b, t) => handoverTarget(a, b, t, 0.3);
+  // the bug (2026-12-04): aiming straight at the new target with the eased tau ~0 at the start = the whole way in one frame
+  assert.ok(handoverSteps("miniature", "cursor", (a, b) => b).maxStep > 0.9 * dist, "old behaviour jumped");
+  for (const [x, y] of [["miniature", "cursor"], ["gentle", "token"], ["cursor", "cinematic"], ["token", "miniature"], ["cursor", "token"]]) {
+    const r = handoverSteps(x, y, eased);
+    // smoothstep over TRANS_MS at 60 fps moves at most 1.5 x dist / 42 frames per frame; allow the follow's catch-up
+    assert.ok(r.maxStep < 0.08 * dist, `${x} -> ${y}: step ${r.maxStep.toFixed(1)} px of ${dist.toFixed(0)}`);
+    assert.ok(r.last < 0.5, `${x} -> ${y}: at rest at the end (${r.last.toFixed(2)})`);
+  }
+});
+
+t("hand-over: frame() aims at handoverTarget while the follow kind changes", () => {
+  const src = readFileSync(new URL("../scripts/tiltshift.mjs", import.meta.url), "utf8");
+  assert.match(src, /if \(t < 1 && st\.fromKind !== followKind\) tg = handoverTarget\(target\(st\.fromKind, W, H\), tg, t, ground\);/);
+  assert.match(src, /st\.fromKind = st\.attached \? st\.kind :/);
 });
 
 console.log(`test-tiltshift: ${n} ok`);

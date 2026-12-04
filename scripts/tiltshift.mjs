@@ -19,7 +19,7 @@ import { PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 import { esc } from "./util.mjs";
 import {
   TILT_FLAG, TILT_KEY, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY, MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, PRESETS, PRESET_IDS, WORLD_CHOICES,
-  SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease
+  SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease, handoverTarget
 } from "./tiltshift-core.mjs";
 
 /** Seconds of the focal plane's height follow (rack focus onto a roof / back to the ground). */
@@ -151,7 +151,7 @@ export function createTiltShift(deps) {
   let override;                  // api.tiltShift.preview(id): this client only, not saved (undefined = none)
   let filter = null, blurF = null, linked = false, linkP = null;
   // the live state: the shown parameters (eased from `from` to `to` since t0), the focus point and its height, the fade of the depth
-  const st = { id: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null };
+  const st = { id: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null };
   const fs = { on: false };      // this frame's uniforms (prerender)
   const stats = { applies: 0, cpuMs: 0, attaches: 0, detaches: 0 };
 
@@ -279,6 +279,8 @@ export function createTiltShift(deps) {
     // (from what is shown now; nothing shown: the target's own shape at no strength, so only the strength fades in)
     const shown = st.cur ? { ...st.cur } : to ? neutralOf(to) : null;
     st.id = d.id;
+    // (the focus point aims from what it followed into what it will follow: handoverTarget)
+    st.fromKind = st.attached ? st.kind : ((to ? PRESETS[d.id].follow : null) ?? "centre");
     if (!to) {
       if (!st.attached) { st.cur = null; return; }
       st.from = shown; st.to = neutralOf(shown); st.t0 = now; st.off = true;
@@ -302,7 +304,7 @@ export function createTiltShift(deps) {
   /** The scene went away: everything off at once (no fade), the focus forgotten. */
   function tearDown() {
     detach();
-    Object.assign(st, { id: null, cur: null, from: null, to: null, off: false, focus: null, fh: null, depthW: 0, lastT: 0 });
+    Object.assign(st, { id: null, cur: null, from: null, to: null, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0 });
   }
 
   // ------------------------------------------------------------------ per frame (prerender, only while attached)
@@ -352,12 +354,15 @@ export function createTiltShift(deps) {
     if (!p.filters?.includes(filter)) attach();   // (another module set the group's filters)
     const r = canvas.app.renderer, W = r.screen.width, H = r.screen.height, c = st.cur;
     const followKind = (st.off ? null : PRESETS[st.id]?.follow) ?? "centre";
-    const tg = target(followKind, W, H);
-    st.focus = st.focus ? follow(st.focus, tg, dt, c.tau) : { x: tg.x, y: tg.y };
+    st.kind = followKind;
     // the depth: fades in when it arrives (a scene whose depth loads after the tilt-shift is on), gone at once when it goes
     const dn = depthNow();
     st.depthW = dn ? Math.min(1, st.depthW + dt * 1000 / TRANS_MS) : 0;
     const ground = dn ? dn.info.ground : 0;
+    // during a hand-over between two kinds of follow, the target eases from the old one to the new one (no jump, no snap)
+    let tg = target(followKind, W, H);
+    if (t < 1 && st.fromKind !== followKind) tg = handoverTarget(target(st.fromKind, W, H), tg, t, ground);
+    st.focus = st.focus ? follow(st.focus, tg, dt, c.tau) : { x: tg.x, y: tg.y };
     const fhTarget = ground + (tg.h !== null && Number.isFinite(tg.h) ? (tg.h - ground) * c.fh : 0);
     st.fh = st.fh === null || !dn ? fhTarget : follow({ x: st.fh, y: 0 }, { x: fhTarget, y: 0 }, dt, RACK_TAU).x;
     const sigma = sigmaMax(c, H), ax = axisOf(c.angle);

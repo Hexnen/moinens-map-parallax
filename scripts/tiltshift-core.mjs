@@ -95,6 +95,22 @@ export function mixParams(a, b, t, out = {}) {
   return out;
 }
 
+/**
+ * Where the focus point aims during a hand-over: the old preset's target `a` eased into the new one's `b` over t 0..1 (both
+ * {x, y, h}; h null = the ground, `ground` its height). The focus point follows with the eased tau, which is ~0 at the start of a
+ * hand-over from a preset fixed to the screen: aiming straight at the new target made the focus point jump to the cursor / token in
+ * one frame (dev/tiltshift-motion.mjs, 2026-12-04: the band popped ~190 px) and, from a following preset to a fixed one, snap the
+ * last stretch at the end. Aiming at the eased mix starts and ends the glide at rest.
+ */
+export function handoverTarget(a, b, t, ground = 0, out = {}) {
+  const e = ease(t);
+  out.x = a.x + (b.x - a.x) * e;
+  out.y = a.y + (b.y - a.y) * e;
+  if (a.h === null && b.h === null) out.h = null;
+  else { const ha = a.h ?? ground, hb = b.h ?? ground; out.h = ha + (hb - ha) * e; }
+  return out;
+}
+
 /** Full blur sigma (screen px) of a parameter set on a screen `h` px high. */
 export const sigmaMax = (p, h) => Math.max(0, p.blur) * BLUR_SHARE * Math.max(1, h);
 
