@@ -282,7 +282,9 @@ export function createTiltShift(deps) {
     // (the focus point aims from what it followed into what it will follow: handoverTarget)
     st.fromKind = st.attached ? st.kind : ((to ? PRESETS[d.id].follow : null) ?? "centre");
     if (!to) {
-      if (!st.attached) { st.cur = null; return; }
+      // (nothing drawn yet - off before the first frame of a switch-on: removed at once. Fading from nothing gave neutralOf(null), the
+      // per-frame mix threw in the renderer's prerender and the canvas stopped rendering, the filter stuck on; live 2026-12-04)
+      if (!st.attached || !shown) { detach(); st.cur = null; st.off = false; return; }
       st.from = shown; st.to = neutralOf(shown); st.t0 = now; st.off = true;
       return;
     }
@@ -346,6 +348,8 @@ export function createTiltShift(deps) {
   function frame() {
     const p = primary();
     if (!p || !filter) return;
+    // (never throw here: this runs inside the renderer's render, a throw stops the canvas drawing)
+    if (!st.from || !st.to) { detach(); st.cur = null; st.off = false; return; }
     const now = performance.now(), dt = st.lastT ? Math.min(0.25, (now - st.lastT) / 1000) : 0;
     st.lastT = now;
     const t = (now - st.t0) / TRANS_MS;

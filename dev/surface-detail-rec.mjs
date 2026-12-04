@@ -9,8 +9,8 @@
 // `await R.setDPR(r)`: the renderer at device pixel ratio r.
 const MOD = "moinens-map-parallax";
 const FP = () => foundry.applications.apps.FilePicker.implementation;
-const tick_ = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
-const wait = async (ms) => { const end = performance.now() + ms; while (performance.now() < end) await tick_(); };
+// (timers, not a MessageChannel per tick: that spin made enough garbage for major GCs inside measured windows)
+const wait = async (ms) => { const end = performance.now() + ms; while (performance.now() < end) await new Promise((r) => setTimeout(r, Math.min(16, Math.max(1, end - performance.now())))); };
 const med = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
 const r3 = (x) => Math.round(x * 1000) / 1000;
 const api = () => game.modules.get(MOD).api;
@@ -119,7 +119,8 @@ export async function cost({ n = 120, warm = 30, light = null, which = "map" } =
 }
 
 /** Record a camera / light path (see the header) as `name` (webm, 60 fps), uploaded to the lane's Data/mm-rec. */
-export async function rec(name, { ms = 6000, fps = 60, pace = 25, path } = {}) {
+// keep: not uploaded (a player may not upload): the webm stays in window.__recBlob for the harness to pull (recChunk)
+export async function rec(name, { ms = 6000, fps = 60, pace = 25, path, keep = false } = {}) {
   const V = canvas.app.view, C = Object.assign(document.createElement("canvas"), { width: V.width, height: V.height }), g2 = C.getContext("2d");
   const st = C.captureStream(0), tr = st.getVideoTracks()[0], T = canvas.app.ticker, mf = T.maxFPS, started = T.started;
   const rc = new MediaRecorder(st, { mimeType: "video/webm;codecs=vp9", videoBitsPerSecond: 14e6 }), parts = [];
@@ -142,9 +143,19 @@ export async function rec(name, { ms = 6000, fps = 60, pace = 25, path } = {}) {
   } finally { T.maxFPS = mf; if (started) T.start(); }
   rc.stop(); await new Promise((r) => { rc.onstop = r; });
   const file = new File(parts, name, { type: "video/webm" });
+  if (keep) { window.__recBlob = new Uint8Array(await file.arrayBuffer()); return { bytes: file.size, kept: true, frames: n, longestStepMs: r3(long) }; }
   try { await FP().createDirectory("data", "mm-rec"); } catch { /* there */ }
   const r = await FP().upload("data", "mm-rec", file, {}, { notify: false });
   return { bytes: file.size, path: r?.path, frames: n, longestStepMs: r3(long) };
+}
+
+/** Base64 of bytes [i, i + n) of the last kept recording (rec keep: true). */
+export function recChunk(i, n = 2 << 20) {
+  const a = window.__recBlob?.subarray(i, i + n);
+  if (!a) return "";
+  let s = "";
+  for (let k = 0; k < a.length; k += 0x8000) s += String.fromCharCode.apply(null, a.subarray(k, k + 0x8000));
+  return btoa(s);
 }
 
 /** A straight pan from a to b (scene px) at `scale`, the light circling around the screen centre (radius `lr` screen px). */
