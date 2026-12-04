@@ -16,26 +16,27 @@
 // One background link per program at a time, shared by every caller (six token filters of one program link it once); a link nobody waits
 // for any more is freed. PIXI wanting the program before it is handed over finishes THAT link (adopt.mjs hookGenerate).
 import { linkJob, frame, idle, pixiCompile } from "./link.mjs";
-import { hookGenerate } from "./adopt.mjs";
+import { hookGenerate, linkingOf, borrow, borrowLive, release, unborrow } from "./adopt.mjs";
 import { whenCaughtUp } from "./gate.mjs";
 
-const links = new Map();       // PIXI.Program -> { uid, job, users, reg }: the background link of that program now (one at a time)
+const links = new Map();       // PIXI.Program -> { uid, job, users, reg, lent? }: the background link of that program now (one at a time)
 
 function share(r, gl, ext, uid, p) {
   let e = links.get(p);
-  if ( e && e.uid !== uid ) { drop(p, e); e = null; }
+  if ( e && (e.uid !== uid || (e.lent && !borrowLive(e.reg, p, e.lent))) ) { drop(p, e); e = null; }
   if ( !e ) {
-    e = { uid, job: linkJob(gl, ext, p), users: 0, reg: hookGenerate(r) };
-    e.reg?.set(p, e);
+    // (a live link of it by another warm-up of the page - the pool, another module's copy: borrowed, never linked twice; adopt.mjs)
+    const reg = hookGenerate(r), f = linkingOf(reg, p);
+    if ( f ) e = { uid, job: f.job, users: 0, reg, lent: borrow(f) };
+    else { e = { uid, job: linkJob(gl, ext, p), users: 0, reg, startAt: performance.now() }; reg?.set(p, e); }
     links.set(p, e);
   }
   e.users++;
   return e;
 }
 function drop(p, e) {
-  e.job.drop();
+  if ( e.lent ) unborrow(e.reg, p, e.lent); else release(e.reg, p, e);
   if ( links.get(p) === e ) links.delete(p);
-  if ( e.reg?.get(p) === e ) e.reg.delete(p);
 }
 function unshare(p, e) { if ( --e.users <= 0 ) drop(p, e); }
 
@@ -66,8 +67,11 @@ export async function warmProgram(renderer, p, live = () => true, { label = "par
   const over = () => (has() ? "linked" : !live() ? "gone" : lost() ? "failed" : null);
   // (behind the GPU gate, synchronous: a GLSL 1 program's attribute names read and its relink started -> null, polled again; else the
   // adoption, or "compile": PIXI's own compile is wanted)
+  // (a borrowed link its owner freed - an older copy of this library: this caller links the program itself, a new share)
+  const lent = () => !!e.lent && !borrowLive(e.reg, p, e.lent);
   const read = () => {
     if ( over() ) return over();
+    if ( lent() ) return "again";
     if ( !e.job.advance() ) return null;
     if ( e.job.adopt(renderer) || has() ) return "linked";
     if ( !gl.getProgramParameter(e.job.prog, gl.LINK_STATUS) ) {
@@ -78,8 +82,10 @@ export async function warmProgram(renderer, p, live = () => true, { label = "par
   };
   try {
     for ( ;; ) {
+      if ( lent() ) { unshare(p, e); e = null; e = share(renderer, gl, ext, uid, p); }
       // the link (and for GLSL 1 the relink PIXI does) off the main thread
-      while ( !over() && !e.job.poll() ) await frame();
+      while ( !over() && !lent() && !e.job.poll() ) await frame();
+      if ( lent() ) continue;
       // the caller needs it now
       while ( !over() && !ready() ) await frame();
       if ( over() ) return over();
@@ -89,9 +95,9 @@ export async function warmProgram(renderer, p, live = () => true, { label = "par
       const st = await whenCaughtUp(renderer, read);
       // (not adopted: PIXI compiles it itself - a program-cache hit - outside the render the gate ran in)
       if ( st === "compile" ) return over() ?? compile("linked");
-      if ( st ) return st;
+      if ( st && st !== "again" ) return st;
     }
-  } finally { unshare(p, e); }
+  } finally { if ( e ) unshare(p, e); }
 }
 
 /** A status of warmProgram that leaves the program usable now (PIXI has it). */

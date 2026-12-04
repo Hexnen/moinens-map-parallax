@@ -9,7 +9,7 @@
 // it a second time. configureWarm({ adopt: () => false }) goes back to the throwaway twin (A/B).
 import { cfg } from "./config.mjs";
 import { frame, idle, linkJob, pixiCompile } from "./link.mjs";
-import { adoptStats, hookGenerate } from "./adopt.mjs";
+import { adoptStats, hookGenerate, linkingOf, borrow, borrowLive, release, unborrow } from "./adopt.mjs";
 import { whenCaughtUp } from "./gate.mjs";
 import { canvasRenderer } from "./host.mjs";
 
@@ -48,9 +48,10 @@ function share(r, gl, ext, p) {
 }
 function unshare(p, e) {
   if ( --e.refs > 0 ) return;
-  e.done = true; e.job?.drop();
+  e.done = true;
+  // (a borrowed link goes back to its owner; an own one is freed, or left to its borrowers: adopt.mjs ONE LINK PER PROGRAM)
+  if ( e.lent ) unborrow(e.reg, p, e.lent); else release(e.reg, p, e);
   if ( shared.get(p) === e ) shared.delete(p);
-  if ( e.reg?.get(p) === e ) e.reg.delete(p);
 }
 
 /**
@@ -58,9 +59,11 @@ function unshare(p, e) {
  * relink reads its attributes - waits in the GPU process behind every link still queued there, finished program or not: with a cold
  * scene's ~70 links started at once, one adoption blocked the main thread 2 s on a fresh profile. So the main thread only reads from GL
  * (adopts, relinks) when NO background link runs (1.2.0: or only links running for a while, OLD LINKS below): while links run, the finished ones wait; when none runs, they are adopted (ADOPT_MS
- * per step) and the next links start. Completion is only polled (COMPLETION_STATUS_KHR never waits). All links start at once by default
- * (a cap of 6 was tried: the links took so much longer that the arrival hold ran out and PIXI waited for the lens's link in a frame,
- * 3.2 s); cfg.links() = n caps the links running at once (then once n finished ones wait, no new link starts).
+ * per step) and the next links start. Completion is only polled (COMPLETION_STATUS_KHR never waits). Up to 1.2.0 all links
+ * started at once (a cap of 6 was tried then: the links took so much longer that the arrival hold ran out and PIXI waited for the lens's
+ * link in a frame, 3.2 s - since moinen-maps 0.7.21 the hold waits while its links still move); since 1.3.0 cfg.links() = LINKS (12,
+ * config.mjs LINKS IN FLIGHT: a burst held every other module's links behind it) caps the links running at once (then once n finished
+ * ones wait, no new link starts).
  */
 const ADOPT_MS = 3;             // adoption time per poll step (ms): finished links beyond it are adopted in the next frames
 /**
@@ -74,7 +77,7 @@ const ADOPT_MS = 3;             // adoption time per poll step (ms): finished li
  */
 const SLOW_READ_MS = 25;
 let strict = false;
-export const poolStats = { reads: 0, readsBeside: 0, slowest: 0, strict: false };
+export const poolStats = { reads: 0, readsBeside: 0, slowest: 0, strict: false, borrowed: 0 };
 const READ_WAIT = 1500;         // ms a finished link may wait for its adoption while new links still start
 let pumping = false, reading = false;
 async function pump() {
@@ -89,6 +92,8 @@ function scan() {
   for ( const e of shared.values() ) {
     if ( e.done ) continue;
     if ( e.p.glPrograms?.[e.r.CONTEXT_UID] ) { e.done = true; continue; }       // (PIXI has it: compiled itself, or adopted by another way)
+    // (a borrowed link that its owner - an older copy of this library - freed: queued again, linked here)
+    if ( e.lent && !borrowLive(e.reg, e.p, e.lent) ) { unborrow(e.reg, e.p, e.lent); e.lent = null; e.job = null; }
     if ( !e.job ) { queued.push(e); continue; }
     try { if ( e.job.poll() ) { ready.push(e); e.readyAt ??= performance.now(); } else { busy++; if ( !(now - e.startAt >= old) ) young++; } } catch { e.done = true; }
   }
@@ -115,6 +120,10 @@ function drive() {
 function start(queued, busy, cap) {
   for ( const e of queued ) {
     if ( busy >= cap ) break;
+    // (another warm-up of the page - another module's copy of this library, or the single-program warm - links it already: borrowed,
+    // not linked a second time; adopt.mjs ONE LINK PER PROGRAM)
+    const f = linkingOf(e.reg, e.p);
+    if ( f && f !== e ) { e.job = f.job; e.lent = borrow(f); e.startAt = f.startAt ?? performance.now(); poolStats.borrowed++; busy++; continue; }
     try { e.job = linkJob(e.gl, e.ext, e.p); e.startAt = performance.now(); e.reg?.set(e.p, e); busy++; } catch { e.done = true; }
   }
 }
@@ -134,7 +143,7 @@ function readStep() {
   const took = performance.now() - t0;
   poolStats.reads++; if ( beside ) poolStats.readsBeside++; poolStats.slowest = Math.max(poolStats.slowest, took);
   if ( beside && took > SLOW_READ_MS ) strict = poolStats.strict = true;
-  for ( const [e, n] of re ) { try { e.job.relink(n); e.startAt = performance.now(); busy++; } catch { e.done = true; } }
+  for ( const [e, n] of re ) { try { e.job.relink(n); e.startAt = performance.now(); if ( e.lent ) e.lent.startAt = e.startAt; busy++; } catch { e.done = true; } }
   if ( !waiting ) start(queued, busy, cap);
 }
 

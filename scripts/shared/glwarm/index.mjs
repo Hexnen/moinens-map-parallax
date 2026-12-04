@@ -7,7 +7,7 @@
 //                                          defaults to canvas.app.renderer                                           (pool.mjs)
 //   warming(p) / warmingCount()           programs of the pool in flight now
 //   adoptStats                            { n, ms, failed, waited }                                                  (adopt.mjs)
-//   configureWarm({ links, adopt, readOld }) the pool's knobs as getters (default: all links at once, adoption on, finished links
+//   configureWarm({ links, adopt, readOld }) the pool's knobs as getters (default: LINKS (12) links at once, adoption on, finished links
 //                                          read beside links running 400 ms+)                                       (config.mjs)
 //   poolStats                             { reads, readsBeside, slowest, strict }: the pool's read steps             (pool.mjs)
 //   warmProgram(renderer, p, live, { label, noExt, ready })  ONE PIXI 7 program linked in the background (GLSL 1 relink too),
@@ -25,7 +25,7 @@
 //   afterReadyIdle(fn, ms)                run fn ms after every scene is ready, in an idle callback (-> off)         (host.mjs)
 export { VERSION } from "./version.mjs";
 export { STAMP } from "./stamp.mjs";
-export { configureWarm } from "./config.mjs";
+export { configureWarm, LINKS } from "./config.mjs";
 export { adoptStats, hookGenerate } from "./adopt.mjs";
 export { caughtUp, gpuCaughtUp, whenCaughtUp, MAX_FENCE_FRAMES } from "./gate.mjs";
 export { linkJob, linkDone, warmLink, frame, idle, GLSL3, pixiCompile } from "./link.mjs";

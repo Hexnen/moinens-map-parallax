@@ -36,7 +36,7 @@ export function pixiCompile(r, p) { r.shader.bind(new PIXI.Shader(p, {}), true);
  *   step()      poll + advance: true when finished (or failed)
  *   finish()    finish NOW, blocking (PIXI wants the program this frame): the rest of the link is waited for, no second compile
  *   adopt(r)    the finished program becomes PIXI's (renderer `r`, adopt.mjs): true when adopted
- *   drop()      frees the GL objects (an adopted program stays: PIXI owns it)
+ *   drop()      frees the GL objects (an adopted program stays: PIXI owns it); once (`dropped`)
  *   prog        the GL program
  */
 export function linkJob(gl, ext, p) {
@@ -72,8 +72,9 @@ export function linkJob(gl, ext, p) {
     kept = adoptProgram(r, p, prog, vs, fs);
     return kept;
   };
-  const drop = () => { over = true; if ( !kept ) gl.deleteProgram(prog); gl.deleteShader(vs); gl.deleteShader(fs); };
-  return { prog, vs, fs, step, poll, names, attribs, relink, advance, finish, adopt, drop, get kept() { return kept; } };
+  let dropped = false;
+  const drop = () => { if ( dropped ) return; dropped = over = true; if ( !kept ) gl.deleteProgram(prog); gl.deleteShader(vs); gl.deleteShader(fs); };
+  return { prog, vs, fs, step, poll, names, attribs, relink, advance, finish, adopt, drop, get kept() { return kept; }, get dropped() { return dropped; } };
 }
 
 /** One program compiled and linked in the background (linkJob), polled to the end while `live()` holds, then freed. */
