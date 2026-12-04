@@ -13,6 +13,7 @@ import { easeRamp } from "./core.mjs";
 /** Scene flag key and setting keys. */
 export const TILT_FLAG = "tiltShift";          // scene: "world" (default) | "off" | a preset id
 export const TILT_KEY = "tiltShift";           // world: "off" | a preset id (every scene that says "world")
+export const TILT_DEFAULT = "gentle";      // the world default (owner 2026-12-04: Gentle on unless the GM picks otherwise)
 export const TILT_OPT_OUT_KEY = "tiltShiftOptOut";   // world: players may turn it off for themselves
 export const TILT_OFF_KEY = "tiltShiftOff";    // client: "off for me"
 export const TILT_ZOOM_FLAG = "tiltZoom";      // scene: "world" (default) | "on" | "off": the look follows the camera's zoom

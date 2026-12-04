@@ -56,7 +56,7 @@ const link = { v: 1, layers: () => null, bounds: () => null, entering: () => fal
 globalThis.game = {
   user: { isGM: false },
   modules: new Map([["moinen-maps", mm], ["moinens-map-parallax", self], ["moinens-ai-gen", ai]]),
-  settings: { get() { throw new Error("unregistered"); }, register() {}, storage: { get: () => null } },
+  settings: { get(m, k) { if (k === "tiltShift") return "off"; throw new Error("unregistered"); }, register() {}, storage: { get: () => null } },
   keybindings: { register() {} }
 };
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });

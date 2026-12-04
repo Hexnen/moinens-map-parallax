@@ -50,7 +50,7 @@ A client that nobody moves the mouse on (moinens-obs-director's **Kamera**, a re
 
 ### Who controls it
 
-- **World setting "Tilt-shift"** (GM): the preset every scene uses, default **Off**.
+- **World setting "Tilt-shift"** (GM): the preset every scene uses, default **Gentle**.
 - **Scene configuration, Parallax tab, "Tilt-shift"** (GM): *As in the world*, *Off* or any preset. The choice is shown at once on the GM's own screen (live preview) and saved with the scene.
 - **World setting "Tilt-shift follows the zoom"** (GM): default **on**; **scene configuration, Parallax tab, "Follows the zoom"**: *As in the world*, *On* or *Off* (see *Following the zoom*).
 - **World setting "Players may turn the tilt-shift off"** (GM): default **on**.

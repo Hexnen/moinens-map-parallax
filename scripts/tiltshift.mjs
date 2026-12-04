@@ -20,7 +20,7 @@ import { screenToUv } from "./tiles.mjs";
 import { settingGet } from "./sync/settings.mjs";
 import { esc } from "./util.mjs";
 import {
-  TILT_FLAG, TILT_KEY, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY, MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, PRESETS, PRESET_IDS, WORLD_CHOICES,
+  TILT_FLAG, TILT_KEY, TILT_DEFAULT, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY, MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, PRESETS, PRESET_IDS, WORLD_CHOICES,
   SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease, handoverTarget, subjectBandPx,
   TILT_ZOOM_FLAG, TILT_ZOOM_KEY, ZOOM_CHOICES, ZOOM_TAU, zoomRows, zoomScale, zoomChoice, decideZoom
 } from "./tiltshift-core.mjs";
@@ -181,7 +181,7 @@ export function createTiltShift(deps) {
   const stats = { applies: 0, cpuMs: 0, attaches: 0, detaches: 0 };
 
   function decision(scene = canvas?.scene) {
-    const d = decideTilt({ world: get(TILT_KEY, "off"), flag: deps.rawFlag(scene), isGM: !!game.user?.isGM, optOut: get(TILT_OPT_OUT_KEY, true) !== false,
+    const d = decideTilt({ world: get(TILT_KEY, TILT_DEFAULT), flag: deps.rawFlag(scene), isGM: !!game.user?.isGM, optOut: get(TILT_OPT_OUT_KEY, true) !== false,
       clientOff: get(TILT_OFF_KEY, false) === true });
     if (override !== undefined) return override ? { id: override, why: "" } : { id: null, why: "client" };
     return d;
@@ -474,7 +474,7 @@ export function createTiltShift(deps) {
     const onChange = () => update();
     game.settings.register(MOD, TILT_KEY, {
       name: "MMPX.Settings.Tilt.Name", hint: "MMPX.Settings.Tilt.Hint", scope: "world", config: true,
-      type: new F.StringField({ choices: Object.fromEntries(WORLD_CHOICES.map((k) => [k, L(k)])), initial: "off" }), onChange
+      type: new F.StringField({ choices: Object.fromEntries(WORLD_CHOICES.map((k) => [k, L(k)])), initial: TILT_DEFAULT }), onChange
     });
     game.settings.register(MOD, TILT_ZOOM_KEY, {
       name: "MMPX.Settings.TiltZoom.Name", hint: "MMPX.Settings.TiltZoom.Hint", scope: "world", config: true,
@@ -510,7 +510,7 @@ export function createTiltShift(deps) {
       if (!wrap || wrap.querySelector(".mmpx-tilt")) return;
       const T = (k) => esc(game.i18n.localize(`MMPX.Tilt.${k}`));
       const cur = sceneChoice(app.document?.flags?.[MOD]);
-      const world = game.i18n.localize(`MMPX.Tilt.Preset.${get(TILT_KEY, "off")}`);
+      const world = game.i18n.localize(`MMPX.Tilt.Preset.${get(TILT_KEY, TILT_DEFAULT)}`);
       const zoomCur = zoomChoice(app.document?.flags?.[MOD]);
       const zoomWorld = game.i18n.localize(`MMPX.Tilt.ZoomChoice.${get(TILT_ZOOM_KEY, true) !== false ? "on" : "off"}`);
       const fsEl = document.createElement("fieldset");
@@ -530,7 +530,7 @@ export function createTiltShift(deps) {
         </div>`;
       const sel = fsEl.querySelector("select"), about = fsEl.querySelector(".mmpx-tilt-about");
       const show = () => {
-        const k = sel.value === "world" ? get(TILT_KEY, "off") : sel.value;
+        const k = sel.value === "world" ? get(TILT_KEY, TILT_DEFAULT) : sel.value;
         about.textContent = PRESET_IDS.includes(k) ? game.i18n.localize(`MMPX.Tilt.About.${k}`) : "";
       };
       sel.addEventListener("change", show);
