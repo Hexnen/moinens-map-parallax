@@ -14,7 +14,8 @@
 import { MAX_STEPS, BISECT } from "./core.mjs";
 import { settingGet, UNSET } from "./sync/settings.mjs";
 import { lib } from "./aigen.mjs";
-import { SLOPE_MAX, SHADOW_STEPS, GAIN, GLOW, KNEE, PEN0, PEN1, DETAIL_LIGHT, tileDetailM, mapDetailM, selfDetailU } from "./light.mjs";
+import { SHADOW_STEPS, GAIN, GLOW, KNEE, tileDetailM, mapDetailM, selfDetailU } from "./light.mjs";
+import { basicsGlsl, shadowGlsl, TEX3 } from "./shade-glsl.mjs";
 import {
   PROBE_TEXELS, WALL_PX, STRETCH, WALL_TOP, WALL_FOOT, GROUND_SHADE, GROUND_TAPS, SAME_AS_GROUND, WALL_CONTRAST,
   EDGES_KEY, EDGES_DEFAULT, OLD_EDGE_KEYS, edgeModeFor
@@ -200,7 +201,7 @@ ${tile ? `  // the tile moves with the surface it lies on: where that surface sh
   return c;` : `  if (c.a <= 0.004) { d = vec2(0.0); return orig; }
   return vec4(c.rgb / c.a * orig.a, orig.a);`}
 }
-${light ? `${detail ? `
+${light ? `${basicsGlsl(TEX3)}${shadowGlsl(TEX3, "mmpxShadow", SHADOW_STEPS)}${detail ? `
 // the surface texture's slope at flat position P (no pixel moves; lighting only)
 vec2 detailSlope(vec2 P){${detail === true ? `
   return (textureLod(uDetail, uvOf(P - vScreen), 0.0).rg * 255.0 - 128.0) * (uDetailK / 127.0);` : ""}${detail === "tile" || detail === "map" ? `
@@ -214,8 +215,8 @@ vec2 detailSlope(vec2 P){${detail === true ? `
   vec2 sg = vec2(selfLum(sc + vec2(st.x, 0.0), y0) - selfLum(sc - vec2(st.x, 0.0), y0), selfLum(sc + vec2(0.0, st.y), y0) - selfLum(sc - vec2(0.0, st.y), y0));
   return sg * (uSelf.x / (1.0 + length(sg) * uSelf.z));` : ""}
 }
-// a slope s lit from DETAIL_LIGHT, not the cursor (no lens): brightness only, 1 on flat ground
-float relief(vec2 s){ return max(0.0, 1.0 - dot(s, vec2(${DETAIL_LIGHT.map((x) => x.toFixed(4)).join(", ")}))) * inversesqrt(1.0 + dot(s, s)); }
+// a slope s lit from DETAIL_LIGHT, not the cursor (no lens): brightness only, 1 on flat ground (shade-glsl.mjs)
+float relief(vec2 s){ return mmpxTexRelief(s); }
 ` : ""}
 // direct light at the surface (flat position P, height h): spot * Lambert * shadow${detail ? " (* the texture's relief, slope sd)" : ""}
 float direct(vec2 P, float h${detail ? ", vec2 sd" : ""}){
@@ -224,33 +225,15 @@ float direct(vec2 P, float h${detail ? ", vec2 sd" : ""}){
   float att = exp(-dd / (uLightR * uLightR));
   if (att < 0.004) return 0.0;
   vec2 puv = uvOf(P - vScreen);
-  vec2 e = clamp((textureLod(uSlope, puv, 0.0).rg * 255.0 - 128.0) / 127.0, -1.0, 1.0);
-  vec2 sl = sign(e) * e * e * ${SLOPE_MAX.toFixed(6)} * (uZR * uTexPerPx);   // screen px of height per screen px${tile ? `
+  vec2 sl = mmpxSlopeAt(uSlope, puv, uZR * uTexPerPx);   // screen px of height per screen px${tile ? `
   if (uTileH >= 0.0) sl = vec2(0.0);   // (a raised tile is a flat plane)` : ""}${detail ? `
   if (uSteady <= 0.0) sd = detailSlope(P);   // ("only in the light": read here, after the spot test)
   att *= relief(sd);` : ""}
-  vec3 nrm = vec3(-sl, 1.0);
-  float z = (h - uGround) * uZR;
-  vec3 Lv = vec3(v, uLightZ - z);
-  float lam = dot(nrm, Lv) * inversesqrt(dot(nrm, nrm) * dot(Lv, Lv));
+  float lam = mmpxLambert(sl, vec3(v, uLightZ - (h - uGround) * uZR));
   if (lam <= 0.0) return 0.0;
-  float Lh = uGround + uLightZ / uZR;
-  float tEnd = Lh > h ? clamp((uHMax - h) / (Lh - h), 0.0, 1.0) : 0.0;
-  float vis = 1.0;
-  if (tEnd > 0.0) {
-    float dist = sqrt(dd);
-    // per-texel dither of the step positions (fixed to the map, so it never crawls while the camera moves)
-    vec2 tx = floor(puv * uDepthSize);
-    float j = fract(52.9829189 * fract(dot(tx, vec2(0.06711056, 0.00583715))));
-    for (int k = 1; k <= ${SHADOW_STEPS}; k++) {
-      float t = tEnd * (float(k) - j) / ${SHADOW_STEPS}.0;
-      float zq = mix(h, Lh, t);
-      float ex = (H(uvOf(P + v * t - vScreen)) - zq) * uZR - 1.5;
-      float w = ${PEN0.toFixed(3)} + ${PEN1.toFixed(3)} * t * dist;
-      vis = min(vis, clamp(0.5 - ex / w, 0.0, 1.0));
-      if (vis <= 0.0) break;
-    }
-  }
+  // the shadow march towards the light (shade-glsl.mjs; per-texel dither fixed to the map, so it never crawls while the camera moves)
+  vec2 duv = vec2(uS2U.x * v.x + uS2U.z * v.y, uS2U.y * v.x + uS2U.w * v.y);
+  float vis = mmpxShadow(uDepth, uLo, puv, duv, h, uGround + uLightZ / uZR, uHMax, uZR, sqrt(dd), mmpxDither(puv, uDepthSize), ${SHADOW_STEPS}.0);
   return att * lam * vis;
 }
 ` : ""}
@@ -536,6 +519,100 @@ export function tileFilterClass() {
     }
   };
   return TileFilterClass;
+}
+
+/**
+ * The lighting warp (scene-lights.mjs, dev/scene-lights.md): Foundry draws its lights (illumination, coloration, the background
+ * alterations, darkness) on the flat map; this filter, first on each of those layers, moves what they drew with the parallax: the
+ * pixel s shows the light of the flat point P = s + d the background shows there (the same march as the map, the same uniforms of
+ * the frame), so a light pool on a roof leans with the roof. Players: where P lies outside this client's vision (Foundry's vision
+ * mask, uVisOn), the pixel keeps what Foundry drew at s itself (the light of a place it does not see never shows). Off screen
+ * sources: the nearest edge pixel.
+ */
+export function warpSource() {
+  return `#version 300 es
+precision highp float;
+in vec2 vTextureCoord;
+in vec2 vMapUv;
+in vec2 vScreen;
+out vec4 fragColor;
+uniform sampler2D uSampler;   // the layer as Foundry drew it (flat)
+uniform sampler2D uDepth;
+uniform sampler2D uVision;    // Foundry's vision mask (red), screen sized
+uniform float uVisOn;         // 1: test the source's place against it (a player's vision)
+uniform vec2 uScreen;         // screen px (the mask's size)
+uniform float uLo;
+uniform vec4 inputSize;
+uniform vec4 inputClamp;
+uniform vec4 uS2U;
+uniform vec2 uCenter;
+uniform float uKZ;
+uniform float uCap;
+uniform float uGround;
+uniform float uHMin;
+uniform float uHMax;
+uniform float uTexPerPx;
+float H(vec2 uv){ return mix(uLo, 1.0, textureLod(uDepth, uv, 0.0).r); }
+vec2 uvOf(vec2 d){ return vMapUv + vec2(uS2U.x * d.x + uS2U.z * d.y, uS2U.y * d.x + uS2U.w * d.y); }
+${lib("parallax").marchGlsl({ name: "march", params: "vec2 L", at: (hh) => `uvOf(-L * (${hh} - uGround))`, maxSteps: MAX_STEPS, bisect: BISECT })}
+void main(void){
+  vec4 orig = textureLod(uSampler, vTextureCoord, 0.0);
+  vec2 L = uKZ * (vScreen - uCenter);
+  float m = length(L);
+  if (m > uCap) { L *= uCap / max(m, 1e-6); m = uCap; }
+  float travel = m * (uHMax - uHMin);
+  if (travel < 0.05 || vMapUv.x < 0.0 || vMapUv.y < 0.0 || vMapUv.x > 1.0 || vMapUv.y > 1.0) { fragColor = orig; return; }
+  float n = clamp(ceil(travel * uTexPerPx / 1.5) + 3.0, 3.0, ${MAX_STEPS.toFixed(1)});
+  float hit = -1.0, hitTop = 0.0;
+  float h = march(L, uHMax, uHMin, n, hit, hitTop);
+  vec2 d = -L * (h - uGround);
+  if (dot(d, d) < 1e-4) { fragColor = orig; return; }
+  vec4 c = textureLod(uSampler, clamp(vTextureCoord + d * inputSize.zw, inputClamp.xy, inputClamp.zw), 0.0);
+  if (uVisOn > 0.5) c = mix(orig, c, textureLod(uVision, (vScreen + d) / uScreen, 0.0).r);
+  fragColor = c;
+}`;
+}
+
+/** The warp's program (shared by the four layers' filters; linked in the background, filter.mjs warmProgram). */
+export const warpProgram = () => PIXI.Program.from(VS_TILE, warpSource(), "moinens-map-parallax-warp");
+
+let WarpFilterClass = null;
+/**
+ * One layer's warp (scene-lights.mjs). `state()` = {fs: main.mjs frameState (kz, cap, cx, cy), map: {s2m, texPerPx}, info, depthTex,
+ * vision: {tex, on}} or null (nothing to move: the filter passes the layer through).
+ */
+export function warpFilterClass() {
+  if (WarpFilterClass) return WarpFilterClass;
+  WarpFilterClass = class MapParallaxLightWarp extends PIXI.Filter {
+    constructor(state) {
+      super(VS_TILE, warpSource(), {
+        uDepth: PIXI.Texture.EMPTY, uVision: PIXI.Texture.EMPTY, uVisOn: 0, uScreen: new Float32Array([1, 1]),
+        otherMatrix: new PIXI.Matrix(), uScreenMap: new PIXI.Matrix(), uS2U: new Float32Array(4), uCenter: new Float32Array(2),
+        uKZ: 0, uCap: 0, uGround: 0, uHMin: 0, uHMax: 1, uLo: 0, uTexPerPx: 1
+      });
+      this.padding = 0;
+      this.frameState = state;
+      this.applies = 0;
+    }
+
+    apply(filterManager, input, output, clearMode) {
+      const s = this.frameState(), u = this.uniforms;
+      if (s?.map && s.fs?.kz > 0) {
+        const M = s.map.s2m, r = filterManager.renderer;
+        u.uScreenMap = M;
+        u.uS2U[0] = M.a; u.uS2U[1] = M.b; u.uS2U[2] = M.c; u.uS2U[3] = M.d;
+        u.uTexPerPx = s.map.texPerPx;
+        u.uCenter[0] = s.fs.cx; u.uCenter[1] = s.fs.cy; u.uKZ = s.fs.kz; u.uCap = s.fs.cap;
+        u.uGround = s.info.ground; u.uHMin = s.info.hMin; u.uHMax = s.info.hMax; u.uLo = s.info.lo ?? 0;
+        u.uDepth = s.depthTex;
+        u.uVision = s.vision?.tex ?? PIXI.Texture.EMPTY; u.uVisOn = s.vision?.on && s.vision.tex ? 1 : 0;
+        u.uScreen[0] = r.screen.width || 1; u.uScreen[1] = r.screen.height || 1;
+      } else u.uKZ = 0;
+      this.applies++;
+      filterManager.applyFilter(this, input, output, clearMode);
+    }
+  };
+  return WarpFilterClass;
 }
 
 /**

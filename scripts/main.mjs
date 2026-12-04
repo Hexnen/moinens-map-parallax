@@ -38,7 +38,10 @@ import { createEditsLive } from "./edits-live.mjs";
 import { createTilesLive } from "./tiles-live.mjs";
 import { createTokensLive } from "./tokens-live.mjs";
 import { createTiltShift } from "./tiltshift.mjs";
+import { createVirtualCursor } from "./virtual-cursor.mjs";
 import { TILT_FLAG } from "./tiltshift-core.mjs";
+import { createSceneLights } from "./scene-lights.mjs";
+import { LAMP_FLAG_KEYS, cleanLampFlag } from "./scene-lights-core.mjs";
 
 export const MODULE_ID = "moinens-map-parallax";
 const UPLOAD_BYTES = 1 << 20;          // per frame with room
@@ -382,6 +385,13 @@ function filterState(v) {
   };
 }
 
+/** Foundry's lights (scene-lights.mjs): the background mesh's mapping now, also for a view without the map filter (depth only). */
+function lampMapping(v) {
+  if (v.mesh) { const fs = frameState(); if (fs?.s2m) return fs; }
+  const mesh = background();
+  return mesh && !mesh.destroyed ? bgMapping({ ...v, mesh, s2m: v.lampS2m ??= new PIXI.Matrix() }) : null;
+}
+
 /** Tiles: screen px -> map uv of the background mesh (the uv at which the depth is read) and depth texels per screen px. */
 function bgMapping(v) {
   const mesh = v.mesh, o = mesh?._texture?.orig;
@@ -397,7 +407,9 @@ function bgMapping(v) {
 /** The light this frame: follows the pointer (screen px of the board), its uniforms (light.mjs). */
 function lightState(v, now, sw, sh, grid, zoom, amount) {
   let target = { x: sw / 2, y: sh / 2 };
-  if (ptr.has) {
+  const vp = hand.pointer();   // (a camera client's virtual cursor: virtual-cursor.mjs)
+  if (vp) target = { x: vp.x, y: vp.y };
+  else if (ptr.has) {
     if (!boardRect) boardRect = canvas.app.view.getBoundingClientRect?.() ?? { left: 0, top: 0 };
     target = { x: ptr.x - boardRect.left, y: ptr.y - boardRect.top };
   }
@@ -415,11 +427,18 @@ function lightState(v, now, sw, sh, grid, zoom, amount) {
 /** New settings / flags / reduced motion: the live view takes them (uniforms, the parallax ramp) unless the light changes. */
 function updateLook() {
   const detailMoved = readDetail();   // (its strength: read per frame from detailLook; on / off: another program and bake)
+  lamps.read();
   if (!view) return refresh("look");
   const d = decision();
+  // Foundry's lights in relief (scene-lights.mjs) need the depth and its slope map (and the texture when it is on): a view without
+  // them restarts once they are wanted; a depth-only view loaded for them alone stops when they are not
+  const lw = lamps.wants(view.scene);
+  if (lw && view.phase !== "off" && (view.phase === "live" ? !view.lampTex?.slope : !view.wantSlope)) return refresh("look");
+  if (lw && !view.d.on && !view.d.depthOnly && !view.chores) return refresh("look");
+  if (view.d.depthOnly && view.d.forLamps && !lw && !depth?.wanted() && !tilt.wantsDepth(view.scene)) return refresh("look");
   // a view loaded for a GM's depth preview only (no effect on this scene): restart once an effect is switched on
-  if (view.d.depthOnly) { if (d.on) refresh("look"); return; }
-  if (needsRestart(view.d, d) || (detailMoved && view.d.light)) return refresh("look");
+  if (view.d.depthOnly) { if (d.on || (detailMoved && lw)) refresh("look"); return; }
+  if (needsRestart(view.d, d) || (detailMoved && (view.d.light || lw))) return refresh("look");
   view.d = d;
 }
 
@@ -463,6 +482,7 @@ function stop() {
   try { v.paint?.flush(); } catch (e) { console.warn(`${MODULE_ID} | depth paint`, e); }
   v.paint = null;
   tilesListen(v, false);
+  lamps.release();
   surface.reset();
   resetTokens(v);
   try { v.drape?.destroy(); } catch { /* gone */ }
@@ -499,12 +519,17 @@ function start(cold) {
   // a GM's depth preview (depth-layer.mjs) on a scene that shows no effect (its switches only): the depth is loaded and
   // uploaded as usual, but nothing is drawn with it (no filter on the map, tiles, tokens or damage)
   // (the tilt-shift reads the depth too: tiltshift.mjs)
-  if (!d.on && PREVIEW_ONLY_WHY.has(d.why) && (depth?.wanted() || tilt.wantsDepth(scene))) d = { ...d, on: true, why: "", parallax: false, light: false, depthOnly: true };
+  lamps.read(scene);
+  if (!d.on && PREVIEW_ONLY_WHY.has(d.why) && (depth?.wanted() || tilt.wantsDepth(scene) || lamps.wants(scene))) {
+    d = { ...d, on: true, why: "", parallax: false, light: false, depthOnly: true, forLamps: lamps.wants(scene) };
+  }
   const my = job;
   const v = view = {
     scene, d, my, status: d.on ? "waiting" : `off:${d.why}`, phase: d.on ? "wait" : "off", frames: 0, waitFrames: 0,
     t0: performance.now(), mesh: null, filter: null, base: null, info: null, fadeT0: 0, attachedAt: 0, parLin: d.parallax ? 1 : 0, parT: 0,
-    times: {}, linked: false, depth: null, error: ""
+    times: {}, linked: false, depth: null, error: "",
+    // the slope map (and the surface texture) for the cursor light and / or Foundry's lights in relief (scene-lights.mjs)
+    wantSlope: d.on && (d.light || lamps.wants(scene))
   };
   if (!d.on) {
     // a GM who is off only for personal reasons ("off for me", reduced motion) still does the shared jobs (find and store
@@ -617,8 +642,8 @@ async function load(v) {
   };
   // the surface texture in the light: the map picture baked at the depth's size (dev/surface-detail.md)
   const mr = mapRect(), texPerSquare = mr.w > 0 ? ((canvas.dimensions?.size ?? 100) * size.w) / mr.w : 0;
-  const detail = v.d.light && detailLook.on && texPerSquare > 0 ? { url: urlOf(src), sigma: detailSigma(texPerSquare) } : null;
-  const r = await runJob("load", { ...v.loadArgs, light: v.d.light, holes, canon: v.canon, edits: editsJob(entry, v.canon), detail });
+  const detail = v.wantSlope && detailLook.on && texPerSquare > 0 ? { url: urlOf(src), sigma: detailSigma(texPerSquare) } : null;
+  const r = await runJob("load", { ...v.loadArgs, light: v.wantSlope, holes, canon: v.canon, edits: editsJob(entry, v.canon), detail });
   if (!live()) return;
   v.cacheKey = r.cacheKey ?? "";
   if (r.editsError) { v.editsError = r.editsError; console.warn(`${MODULE_ID} | depth edits not applied: ${r.editsError}`); }
@@ -678,8 +703,10 @@ function tick(v) {
       // (the tile programs too when the scene's tiles or moinen-maps' layers use them: everything leans from the first frame)
       if ((!v.linked || v.tileLinkP && !v.tileLinked) && performance.now() - v.linkWaitT0 < LINK_TIMEOUT_MS) return;
       v.depthTex = new PIXI.Texture(v.base);
-      v.slopeTex = v.slopeBase ? new PIXI.Texture(v.slopeBase) : null;
-      v.detailTex = v.detailBase ? new PIXI.Texture(v.detailBase) : null;
+      // (the slope map may be there for Foundry's lights only: the map, tiles and damage take it only with the cursor light)
+      v.lampTex = { slope: v.slopeBase ? new PIXI.Texture(v.slopeBase) : null, detail: v.detailBase ? new PIXI.Texture(v.detailBase) : null };
+      v.slopeTex = v.d.light ? v.lampTex.slope : null;
+      v.detailTex = v.d.light ? v.lampTex.detail : null;
       if (!v.d.depthOnly) {
         v.filter = new (filterClass())(v.depthTex, v.info, frameState, v.slopeTex, v.detailTex);
         attach();
@@ -716,7 +743,7 @@ function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
   if (on && !v.onPre) {
-    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); surface.frame(); v.drape?.sync(); v.preview?.sync(); };
+    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); surface.frame(); v.drape?.sync(); v.preview?.sync(); lamps.sync(v); };
     v.tiles ??= new Map(); r.on("prerender", v.onPre);
   }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
@@ -749,7 +776,7 @@ const { warmTiles, syncTiles, detachTile, detachTiles } = createTilesLive({
 const { syncTokens, resetTokens } = createTokensLive({ current: (v) => view === v, tokensOn, frameState, mapRect });
 
 /** Scene flag keys the preview takes live: uniforms and the parallax ramp (`light` restarts with the other program). */
-const LIVE_KEYS = new Set(["enabled", "light", "strength", "cap", ...LIGHT_LOOK_KEYS]);
+const LIVE_KEYS = new Set(["enabled", "light", "strength", "cap", ...LIGHT_LOOK_KEYS, ...LAMP_FLAG_KEYS]);
 let previewTimer = 0;
 
 /**
@@ -774,9 +801,10 @@ function setPreview(scene, flag) {
 
 /** The scene's settings as this client uses them now, by flag key (cleaned: equal values compare equal). */
 function shownFlag(scene) {
-  const r = rawFlag(scene), f = cleanFlag(r), l = cleanLight(r), dt = cleanDetailFlag(r);
+  const r = rawFlag(scene), f = cleanFlag(r), l = cleanLight(r), dt = cleanDetailFlag(r), lp = cleanLampFlag(r);
   return { enabled: f.enabled, depth: f.depth, ground: f.ground, strength: f.strength, cap: f.cap, clean: f.clean,
-    light: l.on, lightStrength: l.strength, lightRadius: l.radius, lightShade: l.shade, lightColor: l.color, detail: dt.mode, detailStrength: dt.strength };
+    light: l.on, lightStrength: l.strength, lightRadius: l.radius, lightShade: l.shade, lightColor: l.color, detail: dt.mode, detailStrength: dt.strength,
+    lamps: lp.mode, lampHeight: lp.height };
 }
 
 function refresh(why = "") {
@@ -791,10 +819,17 @@ function refresh(why = "") {
 const surface = createSurface({ view: () => view, frameState, mapRect, grid: () => canvas?.dimensions?.size ?? 100,
   stage: () => { const s = canvas.stage; return { zoom: s.scale.x || 1, px: s.pivot.x, py: s.pivot.y, ox: s.position.x, oy: s.position.y }; } });
 
+// the virtual cursor (virtual-cursor.mjs): a camera client's pointer, moved by its shot's subject (api.subject)
+const hand = createVirtualCursor({ heightAt: (x, y) => surface.api.heightAt(x, y), tokenHeight: (t) => surface.api.tokenHeight(t),
+  ground: () => view?.info?.ground ?? 0 });
 // the tilt-shift (tiltshift.mjs): its own filter on the whole primary group, reading this view's depth when there is one
-const tilt = createTiltShift({ MODULE_ID, view: () => view, refresh, background, frameState, rawFlag,
+const tilt = createTiltShift({ MODULE_ID, view: () => view, refresh, background, frameState, rawFlag, hand,
   heightAt: (x, y) => surface.api.heightAt(x, y), tokenHeight: (t) => surface.api.tokenHeight(t), tokenShift: (t) => surface.api.tokenShift(t),
   depthWanted: () => !!depth?.wanted() });
+
+// Foundry's own lights in relief (scene-lights.mjs): their meshes shaded from the depth, their layers moved with the parallax
+const lamps = createSceneLights({ MODULE_ID, view: () => view, frameState, mapping: lampMapping, rawFlag, surface: surface.api,
+  detail: () => detailLook, changed: () => updateLook() });
 
 Hooks.once("init", () => {
   registerSettings();
@@ -818,6 +853,7 @@ Hooks.once("init", () => {
   registerTileConfig(MODULE_ID);
   registerTokenConfig(MODULE_ID, { tokensOn });
   tilt.register();   // (after registerSceneConfig: its fieldset goes into the Parallax tab built there)
+  lamps.register();  // (the same: its fieldset in the Parallax tab)
   try {
     rmq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
     rmq?.addEventListener?.("change", () => updateLook());
@@ -828,6 +864,14 @@ Hooks.once("init", () => {
     surface: surface.api,
     /** Tilt-shift (tiltshift.mjs): presets, status(), preview(id) on this client only. */
     tiltShift: tilt.api,
+    /**
+     * A camera client (moinens-obs-director's Kamera) gives its shot's subject: fn() -> null | {key, x, y, w?, h?, tokens?} (scene px).
+     * While set, this client's pointer is virtual (virtual-cursor.mjs): the cursor light, the tilt-shift's Cursor and Token presets
+     * follow a hand that moves to the subject. subject(null) = the real pointer again. -> true when set.
+     */
+    subject: (fn, who) => hand.set(fn, who),
+    /** The virtual cursor now: {owner, key, x, y, travelling} or null. */
+    hand: () => hand.status(),
     /** What this client does on the current scene. */
     status() {
       const v = view;
@@ -842,6 +886,8 @@ Hooks.once("init", () => {
         tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0, detail: v.tileDetails?.status() ?? null } : null,
         drape: v?.drape?.status() ?? null,
         tokens: v?.tokSt ? { tracked: v.tokSt.size, shifted: v.tokMoved ?? 0, cpuMs: v.tokCpuMs ?? 0 } : null,
+        /** Foundry's lights in relief (scene-lights.mjs): {on, height, why, amount, programs, warps, lights, shaders, cpuMs, ...} */
+        sceneLights: lamps.status(),
         depthView: depth?.status() ?? null,
         error: v?.error ?? "", stats: { ...stats }
       };
@@ -977,7 +1023,7 @@ Hooks.on("updateScene", (scene, change) => {
     if (own) return;
     // strength / lean cap / light look / the two on-off boxes: updateLook takes them live or restarts (the parallax box only
     // ramps the lean while the light runs; depth / ground / clean / align need the depth again)
-    if (keys.every((k) => k === "strength" || k === "cap" || k === "enabled" || k === "light" || LIGHT_LOOK_KEYS.has(k))) { updateLook(); return; }
+    if (keys.every((k) => k === "strength" || k === "cap" || k === "enabled" || k === "light" || LIGHT_LOOK_KEYS.has(k) || LAMP_FLAG_KEYS.includes(k))) { updateLook(); return; }
   }
   refresh("scene");
 });

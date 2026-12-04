@@ -136,7 +136,9 @@ t("shader: only the background's light program reads the texture; off = the prog
   // never through the light's normal (its relief would be the picture shifted radially around the cursor)
   for (const src of [s, fragmentSource(true, true, "tile"), fragmentSource(true, true, "map"), fragmentSource(true, true, "self")]) {
     const lines = src.split("\n").filter((l) => /\bsd\b|relief\(/.test(l));
-    assert.ok(lines.some((l) => /float relief\(vec2 s\).*-0\.4243, -0\.4243/.test(l)) && !lines.some((l) => /\bv\b|nrm|sl \+=/.test(l)), "fixed direction");
+    // (the formula itself is shared with Foundry's lights: shade-glsl.mjs mmpxTexRelief)
+    assert.ok(lines.some((l) => /float relief\(vec2 s\)\{ return mmpxTexRelief\(s\); \}/.test(l)) && src.split("\n").some((l) => /float mmpxTexRelief\(vec2 s\).*-0\.4243, -0\.4243/.test(l))
+      && !lines.some((l) => /\bv\b|nrm|sl \+=/.test(l)), "fixed direction");
     // the steady relief: on the ambient only (brightness), the same fixed light, scaled by uSteady
     assert.ok(src.includes("float amb = uAmb * relief(uSteady * sd);") && !src.includes("(uAmb + "), "steady on the ambient");
   }

@@ -108,7 +108,26 @@ export function handoverTarget(a, b, t, ground = 0, out = {}) {
   out.y = a.y + (b.y - a.y) * e;
   if (a.h === null && b.h === null) out.h = null;
   else { const ha = a.h ?? ground, hb = b.h ?? ground; out.h = ha + (hb - ha) * e; }
+  // (optional numbers of a target - its anchor k, its size on the screen sw / sh - ease the same way; absent = 0)
+  for (const k of TARGET_EXTRA) if (a[k] !== undefined || b[k] !== undefined) { const va = a[k] ?? 0; out[k] = va + ((b[k] ?? 0) - va) * e; }
   return out;
+}
+const TARGET_EXTRA = Object.freeze(["k", "ky", "sw", "sh"]);
+
+/** Most of the screen height the sharp zone may grow to hold a subject (a wide shot of the whole party must not switch it off). */
+export const SUBJECT_CAP = 0.3;
+/** The sharp zone is this much larger than the subject (a margin: its edges are sharp too). */
+export const SUBJECT_PAD = 1.15;
+/**
+ * The sharp half-width (band) or radius (spot) that holds a subject sw x sh screen px around the focus point, for parameters p
+ * (band: the subject's extent along the band's axis; spot: its corner in the ellipse's units), at most SUBJECT_CAP x screen height
+ * `H`. The shader's band is max(p.band x H, this): a token at zoom 3 is never blurred itself (live 2026-12-04).
+ */
+export function subjectBandPx(p, sw, sh, H) {
+  if (!(sw > 0 || sh > 0)) return 0;
+  const hw = Math.max(0, sw) / 2, hh = Math.max(0, sh) / 2, ax = axisOf(p.angle);
+  const band = Math.abs(ax.x) * hw + Math.abs(ax.y) * hh, spot = Math.hypot(hw / Math.max(0.1, p.aspect), hh);
+  return Math.min(SUBJECT_CAP * H, SUBJECT_PAD * (band + (spot - band) * p.spot));
 }
 
 /** Full blur sigma (screen px) of a parameter set on a screen `h` px high. */

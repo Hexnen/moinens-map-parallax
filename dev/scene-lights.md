@@ -1,0 +1,97 @@
+# Foundry's lights in relief (scene lights), 2026-12-04
+
+Owner decision: Foundry's own lights must follow the parallax, light the relief from the depth like the cursor light AND cast
+shadows from the heights, all at once ("Od razu z cieniami").
+
+## How it works
+
+Files: `scripts/scene-lights.mjs` (runtime), `scripts/scene-lights-core.mjs` (pure: choice, heights, the GLSL block, the patch),
+`scripts/shade-glsl.mjs` (the shading GLSL shared with the cursor light), `scripts/light.mjs` (constants + JS twins `lambert`,
+`shadowVis`, `lampRelief`, `lampFactor`, `ditherAt`), `scripts/filter.mjs` (`warpSource` / `warpFilterClass`).
+
+1. **The light's meshes.** Each light source's illumination, coloration and background shaders get a patched program (Foundry's
+   fragment source with our block injected after `varying vec2 vSamplerUvs;`; its `main` renamed `mmpxMain`, a new `main` multiplies
+   what Foundry drew by the factor f). Built once per Foundry program, linked in the background (`warmProgram`, moinen-glwarm), swapped
+   in only when linked; Foundry's own program is put back on release. All 36 light shader classes of v14 (every animation)
+   patch and compile (checked live, `L.compileAll()`); a source of another shape stays Foundry's (patchFragment returns null).
+   - illumination: `bg + (rgb - bg) * f` (the light's part over the darkness background; never below unlit),
+   - coloration: `rgb * f`, background: `* min(f, 1)` (the light's alteration of the picture removed in shadow, never enhanced).
+2. **The factor** (`mmpxLampFactor`, twin `lampFactor`): at the flat point the mesh draws, the depth gives the height h.
+   relief = Lambert of the slope (the cursor light's slope map) over flat ground's Lambert at the ground height, blended to 1
+   where the flat ground's light is grazing (`LAMP_REF_MIN`), faded to 0 at and above the light's height (`LAMP_ABOVE`), at most
+   `LAMP_BOOST`; x the shadow march (the cursor light's `mmpxShadow`, `LAMP_STEPS_MIN..MAX` steps by ray length) x the surface
+   texture's relief at `LAMP_DETAIL` of its gain; `mix(1, that, amount)` (amount ramps in / out over FADE_MS).
+   Flat ground = exactly 1: Foundry's look.
+3. **The light's height**: ambient = max(map height where it stands + lift, its own elevation as a height); token light = the token's
+   foot height + lift. lift = the world's "Height of scene lights" or the scene's own, in grid squares (`RELIEF_SQUARES` squares per
+   height unit).
+4. **The warp** (`MapParallaxLightWarp`, first filter on illumination, coloration, background.lighting and darkness): the layer's
+   pixel s shows what Foundry drew at the flat point the background shows at s (the map's own march), so pools and shadows lean
+   with the relief. Only while the map leans (kz > 0); the darkness layer only with darkness sources on the scene.
+   Players: where that flat point lies outside the client's vision, the pixel keeps Foundry's own (vision mask gate), and the masking
+   filter after it still masks at s.
+5. **The picture reads** (`mmpxSeen`): the coloration / background shaders read the scene picture where the parallax shows the point.
+
+## Settings
+
+World: `sceneLights` (on, default true), `sceneLightsHeight` (squares, 0.5-10, default 2). Scene flag: `lamps` = world / own / off,
+`lampHeight` (with own). Client: `sceneLightsOff` ("off for me").
+
+## Verification (2026-12-04, lane 20, RTX 3070 Ti, ANGLE D3D11)
+
+- `node dev/run-tests.mjs` (dev/test-scene-lights.mjs: choice, heights, flat = 1, box shadow geometry, relief cap, fade, steps,
+  shadeAt = shadowVis, seenAt, patch structure, no uniform/function name clash, lang keys).
+- `node dev/check-lamps-shader.mjs`: the GLSL ES 1.00 block on the GPU = the JS twin (mean error 0.0035 = 8-bit readback), the warp
+  compiles, mmpxSeen = seenAt (0.39 px). It found the first bug: the uniform `mmpxSlope` and the function `mmpxSlope` clashed (the
+  function is now `mmpxSlopeAt`).
+- `node dev/check-centre-shader.mjs`: the cursor light after the refactor still = its flat-floor reference.
+- Live (dev/lamps-lane.mjs + dev/lamps-rec.mjs, a command loop with the pages kept open): clips in dev/shots/lights/ (gitignored):
+  `wh-night-lean.webm` / `wh-night-lean-foundry.webm` (warehouse at night, the camera leaning across the vat, with / without),
+  `street-night-lean.webm` / `-foundry.webm`, `wh-day.webm`, `wh-night-tiltshift-cursor.webm` (miniature tilt-shift + cursor light),
+  `player-fog-walk.webm` (Test Gracz 1, walls around the vat, the token walking), `street-night-storm.webm` (moinen-maps storm).
+- Player vision: on vs off for the player, 0 of 740 017 hidden pixels differ (max 1/255), 70 % of the visible ones do.
+- Settings: world off / on, scene off / own (height 4) / back: programs restored and swapped back, warps removed.
+
+## Tuning done live
+
+- `LAMP_DETAIL` 0.1: the texture at its full gain on every pool read as an emboss filter over the whole floor (shots `_n1-on.png`),
+  0.2-0.3 still stucco; the map's steady relief is already under the pools.
+- `LAMP_STEPS_MIN` 16 and the dither cell = one screen px when zoomed in: a thin occluder next to a lamp gave a magnified
+  checkerboard at zoom 3 (`_lamphead-on.png` vs `_lamphead-on-fine.png`).
+- The darkness layer's warp skipped without darkness sources (0.73 ms at DPR 2 for an empty layer).
+
+## Cost (GPU ms, DPR 2, RTX 3070 Ti, n = 90 stepped frames, medians; lights 5 squares, coloured)
+
+| scene (zoom) | lights | lighting layers on / off | frame on / off | extra per frame |
+|---|---|---|---|---|
+| warehouse (0.25, grid 350) | 1 | 0.94 / 0.14 | 2.37 / 1.56 | +0.81 |
+| | 5 | 1.80 / 0.30 | 3.27 / 1.66 | +1.61 |
+| | 20 | 5.05 / 0.46 | 6.61 / 1.95 | +4.66 |
+| street (0.5, grid 100) | 1 | 0.73 / 0.26 | 1.50 / 1.09 | +0.41 |
+| | 5 | 0.90 / 0.28 | 1.82 / 1.19 | +0.64 |
+| | 20 | 2.19 / 0.40 | 2.99 / 1.36 | +1.63 |
+
+Most of it is the coloration layer (full resolution, every light runs the march: 4.0 of 5.05 ms at 20 big lights), then the
+illumination layer (half resolution) and the warps (about 0.5 ms each on illumination / coloration). CPU: `sync` about 0.1 ms per frame.
+Not done (would change the look slightly): fewer march steps in the coloration pass.
+
+## Long tasks (dev/stall-load.mjs, MPX_HOME=ZZ-lamps-warehouse, cold join + 2 reloads + scene switches)
+
+No stretch with more than 10 ms of this module's frames (cold; 6 of those samples were the harness polling `api.status`), ~1 ms in
+`scene-lights.sync` + glwarm's background link of the 5 patched programs. The long tasks of those windows belong to Foundry's
+data model, sequencer, pixel-vfx, ai-gen token coins.
+
+## Not done / limits
+
+- Global light and darkness sources are not shaded (darkness sources are moved by the warp).
+- The vision / visionPreferred background containers are not warped.
+- The warp clamps at the screen edge: a pool whose flat point lies off screen shows the nearest edge pixel.
+- Roofs at a lamp's height get grazing light (darker than ground) - the cursor light's model (no inverse square), kept consistent.
+- Not verified live: Map Edge Glow (not installed on the lane), GTX 1080 cost, moinen-maps destruction / puddles specifically.
+
+## Owner confirmation (2026-12-04)
+
+The owner confirmed all provisional choices: on by default in the world; light height 2 squares (token lights 2 squares above the
+token's foot); surface texture share 0.1 in Foundry's lights; a player "off for me" switch; grazing light on roofs near a lamp's
+height (same model as the cursor light, no inverse-square falloff); coloration keeps the full shadow march steps; darkness sources
+and the global light are not shaded; the Polish labels as written.

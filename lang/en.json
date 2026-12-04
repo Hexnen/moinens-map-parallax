@@ -260,5 +260,21 @@
   "MMPX.Tilt.About.gentle": "A wide sharp band, a light blur only towards the top and bottom edges, colours unchanged: for whole sessions.",
   "MMPX.Tilt.About.cursor": "The sharp band follows each person's own pointer and focuses at the height of what it points at (a roof or the street).",
   "MMPX.Tilt.About.token": "A sharp oval around your token (the one you control, else your character's), focused at its height; it glides after the token. Without a token: the middle of the screen.",
-  "MMPX.Tilt.About.cinematic": "A slanted narrow band, a wide horizontal blur with glowing highlights, muted colours and a dark vignette: for openings and cutscenes."
+  "MMPX.Tilt.About.cinematic": "A slanted narrow band, a wide horizontal blur with glowing highlights, muted colours and a dark vignette: for openings and cutscenes.",
+  "MMPX.Settings.Lamps.Name": "Scene lights with depth",
+  "MMPX.Settings.Lamps.Hint": "Foundry's own lights (ambient and token lights) on maps with a depth map: they follow the parallax, light the relief and cast shadows from the heights. Walls, vision, colours and animations stay as Foundry draws them. Each scene can follow this or turn it off (scene configuration, Parallax tab).",
+  "MMPX.Settings.LampsHeight.Name": "Height of scene lights",
+  "MMPX.Settings.LampsHeight.Hint": "Grid squares a light hangs above what it stands on (the map under it, a roof, a token). Higher lights cast shorter shadows. A light given a higher elevation hangs at its elevation.",
+  "MMPX.Settings.LampsOff.Name": "Turn the scene lights' depth off for me",
+  "MMPX.Settings.LampsOff.Hint": "Only on this device: Foundry's lights look as without this module (lighter on weak graphics cards). Nothing changes for others.",
+  "MMPX.Lamps.Legend": "Scene lights",
+  "MMPX.Lamps.Intro": "Foundry's own lights (ambient and token lights) on this map follow the parallax, light the relief and cast shadows from the heights.",
+  "MMPX.Lamps.Scene": "On this scene",
+  "MMPX.Lamps.Mode.world": "As in world",
+  "MMPX.Lamps.Mode.own": "Own height",
+  "MMPX.Lamps.Mode.off": "Off",
+  "MMPX.Lamps.WorldOn": "In the world: on, lights {height} squares up.",
+  "MMPX.Lamps.WorldOff": "Off in the world: on no scene.",
+  "MMPX.Lamps.Height": "Light height",
+  "MMPX.Lamps.HeightHint": "Grid squares above what each light stands on; with “Own height”."
 }

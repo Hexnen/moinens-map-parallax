@@ -160,23 +160,122 @@ export function slopeMap(S, w, h, sigma = slopeSigma(w, h)) {
 export function shadeAt(P, h, slope, Hs, u, steps = SHADOW_STEPS) {
   const vx = u.lx - P.x, vy = u.ly - P.y, dd = vx * vx + vy * vy;
   const att = Math.exp(-dd / (u.radius * u.radius));
-  const nx = -slope.x * u.zr, ny = -slope.y * u.zr, nl = Math.hypot(nx, ny, 1);
-  const z = (h - u.ground) * u.zr, lzz = u.lz - z, ll = Math.hypot(vx, vy, lzz);
-  const lam = Math.max(0, (nx * vx + ny * vy + lzz) / (nl * ll));
+  const z = (h - u.ground) * u.zr, lzz = u.lz - z;
+  const lam = Math.max(0, lambert(slope, vx, vy, lzz, u.zr));
   let vis = 1;
-  if (lam > 0 && att > 0.004) {
-    const Lh = u.ground + u.lz / u.zr;
-    const tEnd = Lh > h ? clamp((u.hMax - h) / (Lh - h), 0, 1) : 0;
-    const dist = Math.sqrt(dd);
-    for (let k = 1; k <= steps && tEnd > 0; k++) {
-      const t = (tEnd * k) / steps;
-      const zq = h + (Lh - h) * t;
-      const ex = (Hs({ x: P.x + vx * t, y: P.y + vy * t }) - zq) * u.zr - 1.5;   // px of occluder above the ray
-      const wPx = PEN0 + PEN1 * t * dist;                                           // penumbra widens away from P
-      vis = Math.min(vis, clamp(0.5 - ex / wPx, 0, 1));
-    }
-  }
+  if (lam > 0 && att > 0.004) vis = shadowVis(P, h, { x: vx, y: vy }, u.ground + u.lz / u.zr, Hs, u, steps);
   return { att, lam, vis, direct: att * lam * vis };
+}
+
+/**
+ * Lambert of a surface with `slope` (height units per screen px) lit from (vx, vy, lzz) (screen px; lzz = light height above the
+ * surface, screen px). `zr` = screen px per height unit. The shader's mmpxLambert (shade-glsl.mjs).
+ */
+export function lambert(slope, vx, vy, lzz, zr) {
+  const nx = -slope.x * zr, ny = -slope.y * zr, nl = Math.hypot(nx, ny, 1), ll = Math.hypot(vx, vy, lzz);
+  return ll > 0 ? (nx * vx + ny * vy + lzz) / (nl * ll) : 0;
+}
+
+/**
+ * The shadow march (shared by the cursor light and Foundry's lights; the shader's mmpxShadow, shade-glsl.mjs): from the surface
+ * point P (flat screen px, height h) towards a light `v` away (screen px) at absolute height Lh, through the height field Hs, only
+ * over the part of the ray still below the map's highest point u.hMax; `steps` samples (the k-th at (k - j) / steps of that part,
+ * j = the shader's per-texel dither, 0 here), each an occluder test with a penumbra that widens away from P (contact hardening).
+ * u = {zr, hMax}. -> visibility 0..1
+ */
+export function shadowVis(P, h, v, Lh, Hs, u, steps = SHADOW_STEPS, j = 0) {
+  const tEnd = Lh > h ? clamp((u.hMax - h) / (Lh - h), 0, 1) : 0;
+  const dist = Math.hypot(v.x, v.y);
+  let vis = 1;
+  for (let k = 1; k <= steps && tEnd > 0; k++) {
+    const t = (tEnd * (k - j)) / steps;
+    const zq = h + (Lh - h) * t;
+    const ex = (Hs({ x: P.x + v.x * t, y: P.y + v.y * t }) - zq) * u.zr - CONTACT_PX;   // px of occluder above the ray
+    const wPx = PEN0 + PEN1 * t * dist;                                                  // penumbra widens away from P
+    vis = Math.min(vis, clamp(0.5 - ex / wPx, 0, 1));
+    if (vis <= 0) break;
+  }
+  return vis;
+}
+/** A surface does not shadow itself: an occluder counts only this many px above the ray. */
+export const CONTACT_PX = 1.5;
+/** The shader's per-texel dither of the march's steps (mmpxDither): depth texel (tx, ty) -> 0..1, fixed to the map. */
+export function ditherAt(tx, ty) {
+  const fr = (x) => x - Math.floor(x);
+  return fr(52.9829189 * fr(Math.floor(tx) * 0.06711056 + Math.floor(ty) * 0.00583715));
+}
+
+// ------------------------------------------------------------------ Foundry's own lights (scene-lights.mjs, dev/scene-lights.md)
+//
+// Foundry draws its ambient and token lights on the flat map (its wall polygons, colours, coloration, animations, darkness). Each
+// light's illumination, coloration and background meshes get one more factor per pixel, computed at the flat point they draw
+// (the map's height there): the relief (Lambert from the same slope map as the cursor light, relative to flat ground, so flat
+// ground looks exactly as Foundry draws it), the shadow of the heights towards the light (the cursor light's march) and the
+// surface texture's relief. The factor only scales what Foundry lit (its polygon): nothing a wall blocks is ever lit. The lit
+// layers are then shifted with the parallax (filter.mjs warp), so a light pool on a roof leans with the roof.
+
+/** A light hangs this many grid squares above what it stands on (world default; the scene may have its own). */
+export const LAMP_HEIGHT_DEFAULT = 2;
+export const LAMP_HEIGHT_RANGE = Object.freeze([0.5, 10, 0.25]);
+/** The relief never brightens more than this (a slope facing a low light far away). */
+export const LAMP_BOOST = 1.6;
+/**
+ * The surface texture's share in a Foundry light (x the texture's gain, light.mjs detailGain): its broad pools at the texture's full
+ * gain read as an emboss filter over the whole lit floor (clip dev/shots/lights/_n1-on.png); the map's steady relief (DETAIL_STEADY)
+ * is already under them.
+ */
+export const LAMP_DETAIL = 0.1;
+/**
+ * The relief fades towards flat (factor 1) where the light comes in flatter than this (cos of the angle from straight up of the
+ * flat ground's light, ~60°): far from a low light, small bumps of the depth would otherwise blotch the floor.
+ */
+export const LAMP_REF_MIN = 0.5;
+/** A surface at the light's height or above it fades to unlit over this many height units (a roof above a street lamp). */
+export const LAMP_ABOVE = 0.04;
+/** Shadow march of a light: about one step per this many depth texels of the ray below the map's top, LAMP_STEPS_MIN..MAX steps. */
+export const LAMP_STEP_TEXELS = 10;
+export const LAMP_STEPS_MIN = 16;
+export const LAMP_STEPS_MAX = 48;
+
+/** The step count of a light's march: `rayTex` = depth texels of the part of the ray below the map's top. */
+export const lampSteps = (rayTex) => clamp(Math.ceil((Number(rayTex) || 0) / LAMP_STEP_TEXELS), LAMP_STEPS_MIN, LAMP_STEPS_MAX);
+
+/**
+ * The relief of a Foundry light at a surface point (the shader's mmpxRelief): the surface's Lambert over flat ground's at the same
+ * place (1 on flat ground at the ground's height), blended towards 1 where the flat ground's light is grazing (LAMP_REF_MIN),
+ * faded to 0 at and above the light's height, at most LAMP_BOOST.
+ *   slope  height units per screen px; v {x, y} to the light (screen px); h the surface's height; Lh the light's (absolute, units)
+ *   u      {zr, ground}
+ */
+export function lampRelief(slope, v, h, Lh, u) {
+  const lz0 = (Lh - u.ground) * u.zr, lzz = (Lh - h) * u.zr, r = Math.hypot(v.x, v.y);
+  if (!(lz0 > 0)) return 1;
+  const ref = lz0 / Math.hypot(r, lz0);
+  const lam = Math.max(0, lambert(slope, v.x, v.y, lzz, u.zr));
+  const w = Math.min(1, ref / LAMP_REF_MIN);
+  const above = clamp((Lh - h) / LAMP_ABOVE, 0, 1);
+  return clamp((1 + (lam / ref - 1) * w) * above, 0, LAMP_BOOST);
+}
+
+/**
+ * JS twin of the factor a Foundry light's meshes get at one surface point (scene-lights.mjs / shade-glsl.mjs mmpxLampFactor):
+ *   P      flat screen px of the point, h its height, slope its slope (height units per screen px)
+ *   Hs(q)  height at flat screen point q
+ *   u      {lx, ly (light, screen px), lh (its absolute height, units), ground, hMax, zr, texPerPx, amount (0..1), relief (the
+ *          surface texture's factor at P, 1 without), j (the march's dither, ditherAt; 0 without)}
+ * @returns {{relief, vis, steps, factor}} factor = mix(1, relief x vis x texture, amount)
+ */
+export function lampFactor(P, h, slope, Hs, u) {
+  const v = { x: u.lx - P.x, y: u.ly - P.y };
+  const relief = lampRelief(slope, v, h, u.lh, u);
+  let vis = 1, steps = 0;
+  if (relief > 0) {
+    const tEnd = u.lh > h ? clamp((u.hMax - h) / (u.lh - h), 0, 1) : 0;
+    steps = lampSteps(Math.hypot(v.x, v.y) * tEnd * (u.texPerPx ?? 1));
+    vis = shadowVis(P, h, v, u.lh, Hs, u, steps, u.j ?? 0);
+  }
+  const tex = u.relief ?? 1, a = clamp(u.amount ?? 1, 0, 1);
+  return { relief, vis, steps, factor: 1 + (relief * vis * tex - 1) * a };
 }
 
 /** Final colour (0..1 each) of a surface with albedo `c` lit with uniforms {col, amb} (lightUniforms) and shadeAt's direct. */

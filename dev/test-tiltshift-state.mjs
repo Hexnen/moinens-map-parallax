@@ -14,7 +14,19 @@ class Emitter {
 }
 class Matrix { set() { return this; } }
 class Filter { constructor(vs, fs, u) { this.uniforms = u; } }
-globalThis.PIXI = { Filter, Matrix, Texture: { EMPTY: {} }, Program: { from: () => ({}) }, CLEAR_MODES: { CLEAR: 1 } };
+class Geometry { addAttribute() { return this; } addIndex() { return this; } }
+class Container {
+  constructor(name) { this.name = name; this.children = []; this.zIndex = 0; }
+  getChildIndex(c) { const i = this.children.indexOf(c); if (i < 0) throw new Error("not a child"); return i; }
+  addChildAt(c, i) { c.parent?.removeChild(c); this.children.splice(i, 0, c); c.parent = this; return c; }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parent = null; return c; }
+}
+class Mesh { constructor(g, shader) { this.shader = shader; this.state = {}; this.parent = null; this.zIndex = 0; } }
+globalThis.PIXI = { Filter, Matrix, Geometry, Mesh, Shader: { from: (v, f, u) => ({ uniforms: u }) }, BLEND_MODES: { MULTIPLY: 2 }, Texture: { EMPTY: {} },
+  Program: { from: () => ({}) }, CLEAR_MODES: { CLEAR: 1 } };
+// the rendered group: the environment (primary inside), the visibility (fog), another module's layer over the fog, the interface
+const rendered = new Container("rendered"), ui = new Container("interface");
+for (const c of [new Container("environment"), new Container("visibility"), new Container("edge-glow-B"), ui]) rendered.addChildAt(c, rendered.children.length);
 const renderer = Object.assign(new Emitter(), { screen: { width: 1280, height: 800 } });   // (no gl: the warm-up answers "ready" at once)
 const primary = { filters: [], destroyed: false };
 let clock = 1000;
@@ -23,8 +35,8 @@ const settings = { tiltShift: "off", tiltShiftOptOut: true, tiltShiftOff: false,
 globalThis.game = { user: { isGM: true }, settings: { get: (ns, k) => settings[k] }, i18n: { localize: (k) => k } };
 globalThis.Hooks = { on() {} };
 globalThis.canvas = {
-  ready: true, scene: { flags: {} }, primary, app: { renderer }, stage: { worldTransform: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } },
-  mousePosition: { x: 0, y: 0 }, tokens: { controlled: [], placeables: [] }
+  ready: true, scene: { flags: {} }, primary, app: { renderer }, stage: { worldTransform: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 }, scale: { x: 1, y: 1 }, pivot: { x: 640, y: 400 }, position: { x: 640, y: 400 } },
+  mousePosition: { x: 0, y: 0 }, tokens: { controlled: [], placeables: [] }, interface: ui
 };
 const { createTiltShift } = await import("../scripts/tiltshift.mjs");
 const ts = createTiltShift({
@@ -72,6 +84,25 @@ await t("many on / off / switches in one tick: never throws, ends in the last on
   }
   A.preview("off"); frames(Math.ceil(TRANS_MS / 16) + 2);
   assert.equal(ours(), 0); assert.equal(renderer.count("prerender"), 0);
+});
+
+await t("the vignette darkens the whole screen: a multiply quad right under the interface (over the fog and other modules' layers), once", async () => {
+  const vigQ = () => rendered.children.filter((c) => c instanceof Mesh);
+  A.preview("cinematic"); await flush(); frames(Math.ceil(TRANS_MS / 16) + 2);
+  assert.equal(vigQ().length, 1);
+  const q = vigQ()[0], names = rendered.children.map((c) => c.name ?? "vignette");
+  assert.deepEqual(names, ["environment", "visibility", "edge-glow-B", "moinens-map-parallax-vignette", "interface"]);
+  assert.equal(q.state.blendMode, PIXI.BLEND_MODES.MULTIPLY);
+  assert.ok(Math.abs(q.shader.uniforms.uVig - 0.32) < 1e-9); assert.deepEqual([...q.shader.uniforms.uScreen], [1280, 800]);
+  assert.equal(primary.filters[0].uniforms.uVig, undefined, "primary's filter has no vignette (no double darkening)");
+  // another module re-inserting its layer over the fog keeps us between it and the interface, never twice
+  rendered.addChildAt(rendered.children[2], 3); frames(1);
+  assert.deepEqual(rendered.children.map((c) => c.name), ["environment", "visibility", "edge-glow-B", "moinens-map-parallax-vignette", "interface"]);
+  A.preview("gentle"); frames(Math.ceil(TRANS_MS / 16) + 2);
+  assert.equal(vigQ().length, 0, "a preset without a vignette: no quad");
+  A.preview("token"); frames(5); assert.equal(vigQ().length, 1);
+  A.preview("off"); frames(Math.ceil(TRANS_MS / 16) + 2);
+  assert.equal(vigQ().length, 0);
 });
 
 console.log(`test-tiltshift-state: ${n} ok`);

@@ -7,8 +7,11 @@
 // drawn by other groups and stay sharp.
 // How: three passes, all in the filter's apply: (1) at half (light quality: quarter) resolution, horizontal blur with the blur size
 // of every pixel computed here (focus band / spot, the map's height there) and kept in alpha; (2) vertical blur reading it; (3) at
-// full resolution, the sharp picture and the blurred one mixed by that size, plus the preset's colour (saturation, contrast,
-// vignette). Highlights can weigh more in the blur (bokeh glows), the horizontal blur can be wider (anamorphic).
+// full resolution, the sharp picture and the blurred one mixed by that size, plus the preset's colour (saturation, contrast).
+// The vignette is not in that filter: it darkens the WHOLE screen (owner 2026-12-04), so it is a multiply quad over the board
+// (VignetteQuad below), the rendered group's child right under the interface: over primary, the lighting, the fog and anything
+// another module draws outside primary (moinens-map-edge-glow's margin past the canvas rectangle and over the fog), under the
+// grid, token borders / bars / names, rulers and the HTML UI. Nothing is darkened twice: primary's filter has no vignette. Highlights can weigh more in the blur (bokeh glows), the horizontal blur can be wider (anamorphic).
 // Programs: linked in the background by the shared moinen-glwarm warm-up (filter.mjs warmProgram) before the filter goes on.
 // Every change (preset, on / off, scene, focus) eases: the numbers over TRANS_MS, the focus point and its height follow smoothly.
 import { VS, warmProgram } from "./filter.mjs";
@@ -19,8 +22,9 @@ import { PREVIEW_ONLY_WHY } from "./depth-layer.mjs";
 import { esc } from "./util.mjs";
 import {
   TILT_FLAG, TILT_KEY, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY, MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, PRESETS, PRESET_IDS, WORLD_CHOICES,
-  SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease, handoverTarget
+  SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease, handoverTarget, subjectBandPx
 } from "./tiltshift-core.mjs";
+import { apply, unapply, carry, clampToScreen, stageMatrix, copyM, rebase, CUT_SHARE, EDGE_SHARE } from "./virtual-cursor-core.mjs";
 
 /** Seconds of the focal plane's height follow (rack focus onto a roof / back to the ground). */
 const RACK_TAU = 0.3;
@@ -121,9 +125,6 @@ uniform float uSigma;         // full sigma (screen px)
 uniform float uTexelPx;       // screen px per blur texel
 uniform float uSat;
 uniform float uCon;
-uniform float uVig;
-uniform vec2 uCenter;
-uniform float uDiag;
 vec4 B(vec2 o){ return texture(uBlur, clamp(vTextureCoord * uBlurTc + o, uBlurClamp.xy, uBlurClamp.zw)); }
 void main(void){
   vec4 s = texture(uSampler, vTextureCoord);
@@ -135,23 +136,44 @@ void main(void){
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(l), c, uSat);
   c = (c - 0.5 * s.a) * uCon + 0.5 * s.a;
-  c *= 1.0 - uVig * smoothstep(0.35, 1.0, length(vScreen - uCenter) / uDiag);
   fragColor = vec4(clamp(c, 0.0, max(s.a, 1e-4)), s.a);
+}`;
+
+/** The vignette: a quad over the whole screen (global px), multiplied into the board: 1 - vig * smoothstep(0.35, 1, r / diag). */
+const VIG_VS = `
+attribute vec2 aVertexPosition;
+uniform mat3 projectionMatrix;
+uniform vec2 uScreen;
+varying vec2 vScreen;
+void main() {
+  vScreen = aVertexPosition * uScreen;
+  gl_Position = vec4((projectionMatrix * vec3(vScreen, 1.0)).xy, 0.0, 1.0);
+}`;
+const VIG_FRAG = `
+precision highp float;
+varying vec2 vScreen;
+uniform float uVig;
+uniform vec2 uCenter;
+uniform float uDiag;
+void main() {
+  gl_FragColor = vec4(vec3(1.0 - uVig * smoothstep(0.35, 1.0, length(vScreen - uCenter) / uDiag)), 1.0);
 }`;
 
 /**
  * deps (main.mjs): MODULE_ID, view() = the parallax's live view (its depth), refresh(why), background() = the scene's background mesh,
  * frameState() = the parallax's per-frame lean, heightAt(x, y) / tokenHeight(t) / tokenShift(t) = api.surface's, rawFlag(scene) =
- * the scene's flag with the scene configuration's unsaved values on top, depthWanted() = the GM's depth preview wants the depth.
+ * the scene's flag with the scene configuration's unsaved values on top, depthWanted() = the GM's depth preview wants the depth,
+ * hand = the virtual cursor (virtual-cursor.mjs; optional): while a camera client's subject provider is set, the Cursor preset
+ * follows its hand and the Token preset its subject.
  */
 export function createTiltShift(deps) {
   const MOD = deps.MODULE_ID;
   const get = (k, d) => settingGet(k, d, MOD);
   let quality = QUALITY.full;
   let override;                  // api.tiltShift.preview(id): this client only, not saved (undefined = none)
-  let filter = null, blurF = null, linked = false, linkP = null;
+  let filter = null, blurF = null, vig = null, linked = false, linkP = null;
   // the live state: the shown parameters (eased from `from` to `to` since t0), the focus point and its height, the fade of the depth
-  const st = { id: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null };
+  const st = { id: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null, prevM: null, tgPrev: null };
   const fs = { on: false };      // this frame's uniforms (prerender)
   const stats = { applies: 0, cpuMs: 0, attaches: 0, detaches: 0 };
 
@@ -166,7 +188,8 @@ export function createTiltShift(deps) {
 
   // ------------------------------------------------------------------ programs and the filter
 
-  const programs = () => [PIXI.Program.from(VS, FRAG_BLUR, "moinens-map-parallax-tilt-blur"), PIXI.Program.from(VS, FRAG_MIX, "moinens-map-parallax-tilt-mix")];
+  const programs = () => [PIXI.Program.from(VS, FRAG_BLUR, "moinens-map-parallax-tilt-blur"), PIXI.Program.from(VS, FRAG_MIX, "moinens-map-parallax-tilt-mix"),
+    PIXI.Program.from(VIG_VS, VIG_FRAG, "moinens-map-parallax-tilt-vignette")];
   function warm() {
     if (linked || linkP) return linkP;
     const r = canvas.app.renderer, t0 = performance.now();
@@ -191,10 +214,27 @@ export function createTiltShift(deps) {
     };
     filter = new F(VS, FRAG_MIX, {
       otherMatrix: new PIXI.Matrix(), uBlur: PIXI.Texture.EMPTY, uBlurTc: new Float32Array([1, 1]), uBlurClamp: new Float32Array(4),
-      uBlurTexel: new Float32Array(2), uSigma: 0, uTexelPx: 1, uSat: 1, uCon: 1, uVig: 0, uCenter: new Float32Array(2), uDiag: 1
+      uBlurTexel: new Float32Array(2), uSigma: 0, uTexelPx: 1, uSat: 1, uCon: 1
     });
     filter.padding = 0;
     blurF.padding = 0;
+    const geo = new PIXI.Geometry().addAttribute("aVertexPosition", [0, 0, 1, 0, 1, 1, 0, 1], 2).addIndex([0, 1, 2, 0, 2, 3]);
+    vig = new PIXI.Mesh(geo, PIXI.Shader.from(VIG_VS, VIG_FRAG, { uScreen: new Float32Array(2), uVig: 0, uCenter: new Float32Array(2), uDiag: 1 }));
+    vig.state.blendMode = PIXI.BLEND_MODES.MULTIPLY;
+    vig.eventMode = "none";
+    vig.name = "moinens-map-parallax-vignette";
+  }
+
+  /** The vignette quad this frame: right under the interface group (see the header), shown only while the preset darkens. */
+  function vignette(W, H) {
+    const ui = canvas?.interface, host = ui?.parent;
+    if (!vig || vig.destroyed) return;
+    if (!(fs.on && fs.vig > 1e-4) || !host) { vig.parent?.removeChild(vig); return; }
+    const at = host.getChildIndex(ui);
+    if (vig.parent !== host || host.children[at - 1] !== vig) { vig.parent?.removeChild(vig); host.addChildAt(vig, host.getChildIndex(ui)); }
+    vig.zIndex = ui.zIndex;   // (the rendered group sorts by zIndex: the interface's keeps us right under it)
+    const u = vig.shader.uniforms;
+    u.uScreen[0] = W; u.uScreen[1] = H; u.uVig = fs.vig; u.uCenter[0] = fs.cx; u.uCenter[1] = fs.cy; u.uDiag = fs.diag;
   }
 
   /** valid uv rect of texture `t` for the filter frame `fr` (texel centres): [minU, minV, maxU, maxV] */
@@ -210,7 +250,7 @@ export function createTiltShift(deps) {
     const t0 = performance.now();
     const u = f.uniforms, bu = blurF.uniforms, fr = input.filterFrame ?? fm.renderer.screen;
     if (!fs.on) {
-      u.uBlur = input; u.uSigma = 0; u.uSat = 1; u.uCon = 1; u.uVig = 0;
+      u.uBlur = input; u.uSigma = 0; u.uSat = 1; u.uCon = 1;
       u.uBlurTc[0] = u.uBlurTc[1] = 1; clampOf(u.uBlurClamp, input, fr);
       fm.applyFilter(f, input, output, clear);
       return;
@@ -233,7 +273,7 @@ export function createTiltShift(deps) {
       clampOf(u.uBlurClamp, t2, fr);
       u.uBlurTexel[0] = 0.5 / ((t2.width || 1) * (t2.resolution || 1)); u.uBlurTexel[1] = 0.5 / ((t2.height || 1) * (t2.resolution || 1));
       u.uSigma = fs.sigma; u.uTexelPx = 1 / (t2.resolution || 1);
-      u.uSat = fs.sat; u.uCon = fs.con; u.uVig = fs.vig; u.uCenter[0] = fs.cx; u.uCenter[1] = fs.cy; u.uDiag = fs.diag;
+      u.uSat = fs.sat; u.uCon = fs.con;
       fm.applyFilter(f, input, output, clear);
     } finally {
       fm.returnFilterTexture(t1); fm.returnFilterTexture(t2);
@@ -257,6 +297,7 @@ export function createTiltShift(deps) {
     if (p?.filters?.includes(filter)) { p.filters = p.filters.filter((x) => x !== filter); stats.detaches++; }
     st.attached = false;
     fs.on = false;
+    vig?.parent?.removeChild(vig);
     listen(false);
   }
   function listen(on) {
@@ -300,20 +341,22 @@ export function createTiltShift(deps) {
     if (!v || !canvas?.ready) return;
     const want = !!d.id && PRESETS[d.id].depth > 0;
     if (want && !v.d?.on && PREVIEW_ONLY_WHY.has(v.d?.why)) deps.refresh("tilt");
-    else if (!want && v.d?.depthOnly && !deps.depthWanted()) deps.refresh("tilt");
+    else if (!want && v.d?.depthOnly && !v.d.forLamps && !deps.depthWanted()) deps.refresh("tilt");   // (not one Foundry's lights in relief read)
   }
 
   /** The scene went away: everything off at once (no fade), the focus forgotten. */
   function tearDown() {
     detach();
-    Object.assign(st, { id: null, cur: null, from: null, to: null, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0 });
+    Object.assign(st, { id: null, cur: null, from: null, to: null, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, prevM: null, tgPrev: null });
+    deps.hand?.reset();
   }
 
   // ------------------------------------------------------------------ per frame (prerender, only while attached)
 
-  const scr = { x: 0, y: 0 };
-  /** Scene point -> screen px (the stage's transform). */
-  const toScreen = (x, y) => { const wt = canvas.stage.worldTransform; scr.x = wt.a * x + wt.c * y + wt.tx; scr.y = wt.b * x + wt.d * y + wt.ty; return scr; };
+  // the camera NOW (stageMatrix: in "prerender" worldTransform still holds the last frame's)
+  const M = {}, MW = {};
+  /** Scene point -> screen px (the camera now). */
+  const toScreen = (x, y) => apply(M, x, y);
   /** The token this client focuses on: its first controlled one, else its character's on this scene. */
   function focusToken() {
     const c = canvas.tokens?.controlled?.[0];
@@ -321,19 +364,40 @@ export function createTiltShift(deps) {
     const a = game.user?.character;
     return a ? canvas.tokens?.placeables?.find((t) => t.actor === a && t.visible) ?? null : null;
   }
-  /** Where the focus wants to be this frame (screen px) and the height there (null: the ground). */
+  /** This client's own pointer (screen px): PIXI's last pointer event (screen-fixed: a keyboard pan or a wheel zoom never moves it). */
+  function ownPointer() {
+    const g = canvas.app.renderer.events?.pointer?.global;
+    if (g && Number.isFinite(g.x) && (g.x || g.y)) return g;
+    const m = canvas.mousePosition;   // (no PIXI pointer yet: Foundry's, as before)
+    return m && Number.isFinite(m.x) ? toScreen(m.x, m.y) : null;
+  }
+  /**
+   * Where the focus wants to be this frame: {x, y (screen px), h (null: the ground), k (1: it belongs to the map, carried with the
+   * camera; 0: to the screen), sw, sh (screen px of a subject the sharp zone holds)}.
+   */
   function target(followKind, W, H) {
+    const hand = followKind === "cursor" || followKind === "token" ? deps.hand?.pointer() : null;
+    if (hand) {
+      // a camera client: its virtual cursor (the shot's subject, moved like a hand); a Token spot holds the whole subject
+      const z = Math.abs(M.a) || 1, own = followKind === "token";
+      const at = unapply(M, hand.x, hand.y);
+      return { id: "hand", sx: at?.x, sy: at?.y, x: hand.x, y: hand.y, h: hand.hgt, k: hand.kx, ky: hand.ky, sw: own ? hand.w * z : 0, sh: own ? hand.h * z : 0 };
+    }
     if (followKind === "cursor") {
-      const m = canvas.mousePosition;
-      if (m && Number.isFinite(m.x)) { const s = toScreen(m.x, m.y); return { x: s.x, y: s.y, h: deps.heightAt(m.x, m.y) }; }
+      const p = ownPointer();
+      if (p) { const s = unapply(M, p.x, p.y); return { x: p.x, y: p.y, h: s ? deps.heightAt(s.x, s.y) : null, k: 0, ky: 0, sw: 0, sh: 0 }; }
     } else if (followKind === "token") {
       const t = focusToken();
       if (t) {
-        const c = t.center, sh = deps.tokenShift(t), s = toScreen(c.x + (sh?.x ?? 0), c.y + (sh?.y ?? 0));
-        return { x: s.x, y: s.y, h: deps.tokenHeight(t) ?? deps.heightAt(c.x, c.y) };
+        // (the token as drawn: walking, its document is already at the end of the walk)
+        const c = { x: t.x + t.w / 2, y: t.y + t.h / 2 }, sh = deps.tokenShift(t), sx = c.x + (sh?.x ?? 0), sy = c.y + (sh?.y ?? 0), s = toScreen(sx, sy), z = Math.abs(M.a) || 1;
+        // (a token off the screen: the spot waits at the edge, not out where nothing it blurs is seen; there it belongs to the screen)
+        const ox = s.x, oy = s.y;
+        clampToScreen(s, W, H, EDGE_SHARE * H);
+        return { id: t.id, sx, sy, x: s.x, y: s.y, h: deps.tokenHeight(t) ?? deps.heightAt(c.x, c.y), k: ox === s.x ? 1 : 0, ky: oy === s.y ? 1 : 0, sw: t.w * z, sh: t.h * z };
       }
     }
-    return { x: W / 2, y: H / 2, h: null };
+    return { x: W / 2, y: H / 2, h: null, k: 0, ky: 0, sw: 0, sh: 0 };
   }
   /** The parallax's depth this frame: {tex, info, s2m}, or null (none loaded, not live yet). */
   function depthNow() {
@@ -341,7 +405,8 @@ export function createTiltShift(deps) {
     if (!v || v.phase !== "live" || !v.depthTex || !v.info || !mesh || mesh.destroyed) return null;
     const o = mesh._texture?.orig;
     if (!o?.width) return null;
-    const m = screenToUv(mesh.worldTransform, o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
+    // (the mesh's transform under the camera NOW, like the focus: in "prerender" PIXI still holds the last frame's)
+    const m = screenToUv(rebase(mesh.worldTransform, canvas.stage.worldTransform, M, MW), o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
     return m ? { tex: v.depthTex, info: v.info, m } : null;
   }
 
@@ -364,15 +429,28 @@ export function createTiltShift(deps) {
     st.depthW = dn ? Math.min(1, st.depthW + dt * 1000 / TRANS_MS) : 0;
     const ground = dn ? dn.info.ground : 0;
     // during a hand-over between two kinds of follow, the target eases from the old one to the new one (no jump, no snap)
+    stageMatrix(canvas.stage, M);
     let tg = target(followKind, W, H);
     if (t < 1 && st.fromKind !== followKind) tg = handoverTarget(target(st.fromKind, W, H), tg, t, ground);
+    // a focus on the map moves with it. The same token (or virtual cursor) as last frame: with the camera, even across a cut (the
+    // picture jumps, the focus stays on its token), and by the token's own step (its walk: no lag behind it; a token put somewhere
+    // else in one go is glided after by the follow below). Otherwise a focus on the map moves with the camera except across a cut
+    // (a new subject: it keeps its place on the screen and glides), and a focus on the screen stays.
+    const prevT = st.tgPrev, cut = CUT_SHARE * H;
+    if (st.focus && prevT && tg.id && prevT.id === tg.id && tg.k === 1 && tg.ky === 1 && Number.isFinite(tg.sx) && Number.isFinite(prevT.sx)) {
+      carry(st.focus, st.prevM, M, 1);
+      const was = apply(M, prevT.sx, prevT.sy), dx = tg.x - was.x, dy = tg.y - was.y;
+      if (Math.hypot(dx, dy) <= cut) { st.focus.x += dx; st.focus.y += dy; }
+    } else if (st.focus) carry(st.focus, st.prevM, M, tg.k, cut, tg.ky);
+    st.tgPrev = tg.id ? { id: tg.id, sx: tg.sx, sy: tg.sy } : null;
+    st.prevM = copyM(M, st.prevM ?? {});
     st.focus = st.focus ? follow(st.focus, tg, dt, c.tau) : { x: tg.x, y: tg.y };
     const fhTarget = ground + (tg.h !== null && Number.isFinite(tg.h) ? (tg.h - ground) * c.fh : 0);
     st.fh = st.fh === null || !dn ? fhTarget : follow({ x: st.fh, y: 0 }, { x: fhTarget, y: 0 }, dt, RACK_TAU).x;
     const sigma = sigmaMax(c, H), ax = axisOf(c.angle);
     const cu = fs.coc ??= cocUniforms();
     cu.uFocus[0] = st.focus.x; cu.uFocus[1] = st.focus.y; cu.uAxis[0] = ax.x; cu.uAxis[1] = ax.y;
-    cu.uBandPx = c.band * H; cu.uRampPx = c.ramp * H; cu.uSpot = c.spot; cu.uAspect = c.aspect;
+    cu.uBandPx = Math.max(c.band * H, subjectBandPx(c, tg.sw, tg.sh, H)); cu.uRampPx = c.ramp * H; cu.uSpot = c.spot; cu.uAspect = c.aspect;
     cu.uDepthK = dn ? c.depth * DEPTH_SHARE * H * ease(st.depthW) : 0;
     if (dn) {
       cu.uDepth = dn.tex; cu.uS2M.set(dn.m.a, dn.m.b, dn.m.c, dn.m.d, dn.m.tx, dn.m.ty);
@@ -383,6 +461,7 @@ export function createTiltShift(deps) {
     } else { cu.uDepth = PIXI.Texture.EMPTY; cu.uKZ = 0; }
     fs.on = true; fs.sigma = sigma; fs.aniso = Math.max(0.25, c.aniso); fs.bokeh = Math.max(0, c.bokeh);
     fs.sat = c.sat; fs.con = c.con; fs.vig = c.vig; fs.cx = W / 2; fs.cy = H / 2; fs.diag = Math.hypot(W, H) / 2;
+    vignette(W, H);
   }
 
   // ------------------------------------------------------------------ settings, scene configuration, hooks
@@ -454,7 +533,7 @@ export function createTiltShift(deps) {
     status: () => ({
       preset: st.id, why: st.why, attached: st.attached, linked, fading: !!st.cur && (performance.now() - st.t0) < TRANS_MS, off: st.off,
       focus: st.focus ? { x: Math.round(st.focus.x), y: Math.round(st.focus.y) } : null, focusHeight: st.fh, depth: st.depthW,
-      sigma: fs.on ? fs.sigma : 0, quality: quality === QUALITY.light ? "light" : "full", stats: { ...stats }
+      sigma: fs.on ? fs.sigma : 0, band: fs.on ? fs.coc.uBandPx : 0, quality: quality === QUALITY.light ? "light" : "full", stats: { ...stats }
     }),
     /** This client only, never saved: show preset `id` (or "off") whatever the world and scene say; null = back to them. */
     preview(id = null) { override = id === null ? undefined : (PRESET_IDS.includes(id) ? id : ""); update(); }

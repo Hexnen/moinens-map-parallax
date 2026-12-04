@@ -260,5 +260,21 @@
   "MMPX.Tilt.About.gentle": "Szeroki ostry pas, lekkie rozmycie tylko przy górnej i dolnej krawędzi, kolory bez zmian: na całe sesje.",
   "MMPX.Tilt.About.cursor": "Ostry pas idzie za kursorem każdej osoby i ostrzy na wysokości tego, co wskazuje (dach albo ulica).",
   "MMPX.Tilt.About.token": "Ostry owal wokół twojego tokenu (tego, którym sterujesz, inaczej tokenu twojej postaci), ostrzony na jego wysokości; płynnie za nim podąża. Bez tokenu: środek ekranu.",
-  "MMPX.Tilt.About.cinematic": "Ukośny wąski pas, szerokie poziome rozmycie ze świecącymi światłami, przygaszone kolory i ciemna winieta: na otwarcia i przerywniki."
+  "MMPX.Tilt.About.cinematic": "Ukośny wąski pas, szerokie poziome rozmycie ze świecącymi światłami, przygaszone kolory i ciemna winieta: na otwarcia i przerywniki.",
+  "MMPX.Settings.Lamps.Name": "Światła sceny z głębią",
+  "MMPX.Settings.Lamps.Hint": "Własne światła Foundry (światła otoczenia i tokenów) na mapach z mapą głębi: idą za paralaksą, oświetlają rzeźbę i rzucają cienie od wysokości. Ściany, widzenie, kolory i animacje zostają takie, jak rysuje je Foundry. Każda scena może iść za tym albo to wyłączyć (konfiguracja sceny, zakładka Paralaksa).",
+  "MMPX.Settings.LampsHeight.Name": "Wysokość świateł sceny",
+  "MMPX.Settings.LampsHeight.Hint": "Ile pól nad tym, na czym stoi (mapą pod nim, dachem, tokenem), wisi światło. Wyższe światło rzuca krótsze cienie. Światło z większą wysokością (Elevation) wisi na niej.",
+  "MMPX.Settings.LampsOff.Name": "Wyłącz u mnie głębię świateł sceny",
+  "MMPX.Settings.LampsOff.Hint": "Tylko na tym urządzeniu: światła Foundry wyglądają jak bez tego modułu (lżej dla słabych kart graficznych). U innych nic się nie zmienia.",
+  "MMPX.Lamps.Legend": "Światła sceny",
+  "MMPX.Lamps.Intro": "Własne światła Foundry (otoczenia i tokenów) na tej mapie idą za paralaksą, oświetlają rzeźbę i rzucają cienie od wysokości.",
+  "MMPX.Lamps.Scene": "Na tej scenie",
+  "MMPX.Lamps.Mode.world": "Jak w świecie",
+  "MMPX.Lamps.Mode.own": "Własna wysokość",
+  "MMPX.Lamps.Mode.off": "Wyłączone",
+  "MMPX.Lamps.WorldOn": "W świecie: włączone, światła {height} pola w górę.",
+  "MMPX.Lamps.WorldOff": "W świecie wyłączone: na żadnej scenie.",
+  "MMPX.Lamps.Height": "Wysokość świateł",
+  "MMPX.Lamps.HeightHint": "Pola nad tym, na czym stoi każde światło; przy „Własna wysokość”."
 }
