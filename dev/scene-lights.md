@@ -115,3 +115,8 @@ never restarted, a loaded depth is reused. `forLamps` and the tilt-shift's own l
 slope map restarts once when the lamps come (the worker makes the slope map at load); one that asked for it is not loaded again.
 Test: dev/test-depth-readers.mjs (real main.mjs on stubs; 64 combinations). Live lane 20: parallax off + lamps on, 60 s after a
 scene load: 1 load, 0 restarts (GM and Test Gracz 1); tilt on / off, depth preview on / off: 0 loads; lamps off for me: given back.
+
+## Owner confirmation: tilt-shift zoom (2026-12-04)
+
+Confirmed: absolute rows anchors (3/6/12/24); Kinowy gets a very gentle curve; saturation, contrast and vignette do not change with
+zoom; the world setting "follows the zoom" defaults to on; a Kamera cut glides the band over 0.2 s.
