@@ -55,6 +55,7 @@ Oznaczenia: **[K]** fakt z kodu, **[T]** sprawdzone testem node, **[L]** sprawdz
 | **Plansza: pigułki z nazwą** (`zones/board-layer.mjs` `LIFT`) | interface 901 | **follow** (token) | Stoi przy tokenie. Linie i trasa planszy (`root`, interface 900) to narzędzie taktyczne (UI): bez zmian (§2). |
 | **Cień, duch upuszczenia** (`token-drop.mjs`), **efekty tokenów** (`tokens/fx.mjs`: cień, poświata, duch, czaszka...), **przenoszenie** (`tokens/carry.mjs`) | primary obok siatki tokenu | **follow** (token) | Należą do tokenu, rysowane w jego punkcie (`sortNextTo`). Dzieci tokenu (siatka, celownik, nakładki) jadą już z tokenem. |
 | **Presety** (`presets/accents`, `blast`, `lightning`, `meteor-art`, `rocket`) | primary 819–825 | **drape**, `glow`, `screen` (`accents`: `add`) | Wybuchy, trafienia: w punkcie na powierzchni. Krótkotrwałe: filtr tylko póki coś rysują. Ich światła (MAX_COLOR) są w `illumination` (wygina je `scene-lights.mjs`). |
+| **Napisy komiksowe LETR na mapie** (silnik `scripts/letters/`, każde słowo w przestrzeni świata: napisy efektów mapy - ogień, zniszczenia, pogoda, wybuchy, sylaby strumieni broni - i napisy innych modułów, np. reakcje tokenów plus-ultra; rejestruje `moinen-maps/scripts/letters-ride.mjs` przez hak startu słowa silnika) | warstwa słowa (domyślnie interface `overlay`; `ground`/`tokens`/`weather` w primary) | **stand** (słowo i jego poświata `glow`), **follow** dla słowa przy tokenie (`at` = token) | Słowo to billboard stojący w punkcie mapy, nie farba: przesuwane sztywnie (pivot), zostaje ostre, nigdy wygięte na krawędzi dachu ani rozmyte filtrem. Punkt gruntu: **punkt efektu**, który napis opisuje (`letrGround`, mówi go wywołujący: `sfx.mjs`, linie ognia `sfx-fire.mjs`), więc słowo stojące obok wysokiego budynku zostaje przy swoim efekcie; inne słowa: stały punkt `at`, a słowo w ruchu - punkt, w którym się pokazało (bez skoku, gdy jego droga przecina krawędź dachu). Silnik ustawia co klatkę obrót i skalę słowa, więc `maps.mjs` przelicza pivot także przy zmianie obrotu / skali (`poseKey`). Silnik nigdy nie czyta pivota: rozmieszczenie, keep-in-view, kontakty i ślady zostają bez zmian. Światło słowa (glow `light`) jest w `illumination` (wygina je `scene-lights.mjs`). |
 | **Orbita** (`zones/orbit-ambience.mjs`, `orbit-clouds.mjs`) | primary 100 | **drape** (`glow` dla nieba) | To „mapa” sceny Orbita. Bez głębi na tej scenie nic się nie dzieje. |
 | Zniszczenia, ziemia pogody, padająca pogoda, kałuże | — | już zintegrowane | `drape.mjs`, `api.surface.gpu()` (bez zmian). |
 | Chmury (ciało, promienie), burza (światło, mrok, pioruny), mgiełka, soczewka (krople na ekranie) | primary 990–997 / stage | **pominięte** | Niebo albo ekran: nie leżą na mapie. Chmury mają własne skośne uniesienie. Soczewka jest w przestrzeni ekranu. |
@@ -76,6 +77,7 @@ Wszystkie rejestracje: `moinen-maps/dev/parallax-link.test.mjs` (WIRING) [T].
 3. **Pinezki bez tilt-shiftu** (zostają ostre jak UI).
 4. **Linie i trasa planszy stref** bez przesunięcia (narzędzie taktyczne).
 5. **Tornado** pominięte (własny blend).
+6. **Napisy LETR stoją w punkcie efektu, nie w swoim miejscu** (napis odsunięty przez układ obok rzeczy dostaje przesunięcie powierzchni w punkcie tej rzeczy). Tilt-shift: słowa w warstwach primary (`ground`, `tokens`, `weather`) rozmywa jak dotąd jeden filtr na `canvas.primary`; domyślna warstwa `overlay` (interface) zostaje ostra.
 
 ## 3. Niewidoczne pinezki
 
@@ -124,4 +126,4 @@ Po integracji pinezka jest „stand”: pivot całego Note = −przesunięcie po
 
 ## 5. Przełączniki A/B (tylko ta strona)
 
-`CONFIG.moinensMapParallax.maps = { drape: false, stand: false, follow: false }`; stan: `game.modules.get("moinens-map-parallax").api.status().maps`.
+Napisy LETR osobno (po stronie moinen-maps, nowe słowa): `CONFIG.moinenMaps.letrRide = false`. `CONFIG.moinensMapParallax.maps = { drape: false, stand: false, follow: false }`; stan: `game.modules.get("moinens-map-parallax").api.status().maps`.

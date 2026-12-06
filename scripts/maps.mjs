@@ -14,7 +14,9 @@
 //           in view is flat ground.
 //   STAND   things standing at one ground point (the pins: Note placeables): moved rigidly by the shift the map surface at that point
 //           is drawn with (surface.mjs sceneShift, the tokens' formula, tokens.mjs rigidShift) through their pivot, like a token. The
-//           height under the point is read again only when the point or the depth changes.
+//           height under the point is read again only when the point or the depth changes. LETR's comic words on the map stand too
+//           (moinen-maps letters-ride.mjs: at the effect they letter); they turn and scale every frame, so a stand's pivot is
+//           written again when its own rotation / scale changes (poseKey).
 //   FOLLOW  things that belong to a token (its drop shadow and ghost, carry dust, death styles, submerge veil, board pill): the same
 //           shift as that token this frame (tokens-live.mjs, read after the tokens were shifted), through their pivot.
 // Per frame (prerender, after the tokens): one pass over the link's three lists; a drape's area and flat test are computed again only
@@ -65,6 +67,10 @@ function swapOf(renderer, kind) {
   }
   return out.length ? out : null;
 }
+
+/** The object's own turn and scale: the pivot that gives a scene shift depends on them (tokens.mjs pivotFor), so a stand that turns or
+    scales by itself (a LETR comic word: its pose changes every frame) is written again when they change; a pin never does. */
+const poseKey = (o) => `${o.rotation ?? 0},${o.scale?.x ?? 1},${o.scale?.y ?? 1}`;
 
 /** Does `o` draw anything now (cheap: no walk)? */
 const shown = (o) => !!o && !o.destroyed && !!o.parent && o.visible !== false && o.renderable !== false
@@ -147,15 +153,15 @@ export function createMaps(host) {
     const S = L.stands(), standOn = opt("stand");
     for (const [o, e] of S) {
       let r = stood.get(o);
-      if (!r) stood.set(o, (r = { pk: "", h: ground, fk: "" }));
+      if (!r) stood.set(o, (r = { pk: "", h: ground, fk: "", ok: "" }));
       let p = null;
       try { p = standOn && fr ? e.at?.() : null; } catch { p = null; }
       const x = Number(p?.x), y = Number(p?.y);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) { if (r.fk) { rideAlong(o, 0, 0); r.fk = ""; r.pk = ""; } continue; }
-      const pk = pointKey(x, y, rev);
-      if (pk === r.pk && fk === r.fk) continue;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) { if (r.fk) { rideAlong(o, 0, 0); r.fk = ""; r.pk = ""; r.ok = ""; } continue; }
+      const pk = pointKey(x, y, rev), ok = poseKey(o);
+      if (pk === r.pk && fk === r.fk && ok === r.ok) continue;
       if (pk !== r.pk) { r.pk = pk; r.h = host.heightAt(x, y) ?? ground; }
-      r.fk = fk;
+      r.fk = fk; r.ok = ok;
       const s = sceneShift(x, y, r.h, ground, fr, stT);
       rideAlong(o, s.x, s.y);
     }

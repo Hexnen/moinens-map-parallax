@@ -173,6 +173,22 @@ await t("a pin stands: pivot = minus the shift of the surface at its point (on t
   const sets = pin.pivot.sets; M.sync(v); assert.equal(pin.pivot.sets, sets, "camera still: nothing written");
   assert.equal(M.status().stands, 2); assert.equal(M.status().standsMoved, 1);
 });
+await t("a stand that turns and scales by itself (a LETR comic word) keeps exactly the surface shift at its ground point, frame by frame", () => {
+  // the word's own pose (engine: rotation / scale every frame) changes the pivot that gives the shift: written again, camera still
+  const word = new Container(); word.rotation = 0.3; word.scale = { x: 1.7, y: 1.4 };
+  S.set(word, { id: "letr-word", at: () => ({ x: 3150, y: 2150 }) });
+  M.sync(v);
+  const st = { zoom: 1, px: stage.pivot.x, py: stage.pivot.y, ox: 800, oy: 450 };
+  const s = sceneShift(3150, 2150, 0.6, ground, fs, st);
+  // the scene displacement a pivot gives: -(R S pivot)
+  const moved = (o) => { const c = Math.cos(o.rotation), n = Math.sin(o.rotation), px = o.pivot.x * o.scale.x, py = o.pivot.y * o.scale.y; return { x: -(c * px - n * py), y: -(n * px + c * py) }; };
+  const near = (m) => Math.abs(m.x - s.x) < 1e-9 && Math.abs(m.y - s.y) < 1e-9;
+  assert.ok(Math.abs(s.x) > 1 && near(moved(word)), JSON.stringify([s, moved(word)]));
+  word.rotation = -0.2; word.scale = { x: 0.8, y: 0.9 }; M.sync(v);
+  assert.ok(near(moved(word)), "turned and scaled again: still the same shift");
+  const sets = word.pivot.sets; M.sync(v); assert.equal(word.pivot.sets, sets, "pose and camera still: nothing written");
+  S.delete(word); M.sync(v); assert.equal(word.pivot.x, 0, "gone from the link: put back");
+});
 await t("a token's thing follows its token's shift", () => {
   const tok = { id: "T1" }; tokens.set("T1", tok); v.tokSt.set(tok, { sx: 4, sy: -3 });
   const shadow = new Container(); Fo.set(shadow, { id: "shadow", token: "T1" });
