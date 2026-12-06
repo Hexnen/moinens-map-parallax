@@ -1,7 +1,9 @@
 // node dev/check-tiltshift-shader.mjs — the tilt-shift's shaders (scripts/tiltshift.mjs FRAG_BLUR / FRAG_MIX with filter.mjs VS) compiled,
-// linked and drawn with plain WebGL2 in chrome-headless-shell (GPU, ANGLE D3D11). Pass 1's blur size (its alpha out) is read back and
+// linked and drawn with plain WebGL2 in chrome-headless-shell (GPU, ANGLE D3D11). Pass 2's blur size (its alpha out) is read back and
 // compared with the JS twin (tiltshift-core.mjs cocAt) for every preset, flat and over a depth with a raised block (no lean, no
-// dilation: uKZ = uDil = 0). No Foundry, no PIXI.
+// dilation: uKZ = uDil = 0). The edge: a picture drawn on its right half only (the left empty, as primary past a map without padding),
+// blurred by passes 1 and 2: the drawn half keeps its colour up to the edge (no dark seam) and the coverage falls off across it.
+// No Foundry, no PIXI.
 import { startHeadless, closeBrowser, session, firstPage, exeOf } from "../../moinen-maps/dev/lib/browser.mjs";
 import { VS } from "../scripts/filter.mjs";
 import { FRAG_BLUR, FRAG_MIX } from "../scripts/tiltshift.mjs";
@@ -33,7 +35,8 @@ const PAGE = async (VS, FRAG_BLUR, FRAG_MIX, cases, W, H, D, depth) => {
   const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, out, 0);
   gl.viewport(0, 0, W, H);
   gl.uniform2f(U("uTc"), 1, 1); gl.uniform4f(U("uClampUv"), 0, 0, 1, 1); gl.uniform2f(U("uPx"), 1 / W, 0);
-  gl.uniform1f(U("uSigma"), 4); gl.uniform1f(U("uTaps"), 8); gl.uniform1f(U("uBokeh"), 0); gl.uniform1f(U("uFirst"), 1);
+  // (pass 2 writes the blur size: the input is read as straight colour + coverage, a plain grey stays grey)
+  gl.uniform1f(U("uSigma"), 4); gl.uniform1f(U("uTaps"), 8); gl.uniform1f(U("uBokeh"), 0); gl.uniform1f(U("uFirst"), 0); gl.uniform1f(U("uEdgeSg"), 2);
   gl.uniformMatrix3fv(U("uS2M"), false, [1 / W, 0, 0, 0, 1 / H, 0, 0, 0, 1]);
   gl.uniform1f(U("uLo"), 0); gl.uniform1f(U("uGround"), 51 / 255); gl.uniform1f(U("uKZ"), 0); gl.uniform1f(U("uCap"), 0); gl.uniform1f(U("uDil"), 0);
   gl.uniform2f(U("uLeanC"), W / 2, H / 2);
@@ -46,8 +49,23 @@ const PAGE = async (VS, FRAG_BLUR, FRAG_MIX, cases, W, H, D, depth) => {
     const a = new Array(W * H); for (let i = 0; i < W * H; i++) a[i] = px[i * 4 + 3];
     res.push({ a, grey: px[((H >> 1) * W + (W >> 1)) * 4] });
   }
+  // the edge: x < W / 2 empty (0, 0, 0, 0), else grey 200 opaque; full blur everywhere (band far below 0)
+  const half = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = W >> 1; x < W; x++) half.set([200, 200, 200, 255], (y * W + x) * 4);
+  tex(0, gl.RGBA8, gl.RGBA, W, H, half);
+  gl.activeTexture(gl.TEXTURE0); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.uniform2f(U("uFocus"), W / 2, H / 2); gl.uniform2f(U("uAxis"), 0, -1); gl.uniform1f(U("uBandPx"), -1e4); gl.uniform1f(U("uRampPx"), 1);
+  gl.uniform1f(U("uSpot"), 0); gl.uniform1f(U("uDepthK"), 0);
+  gl.uniform4f(U("uClampUv"), 0.5 / W, 0.5 / H, 1 - 0.5 / W, 1 - 0.5 / H);   // (texel centres, as the module's clampOf: no wrap)
+  gl.uniform1f(U("uFirst"), 1); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 6);
+  const e1 = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, e1);
+  tex(0, gl.RGBA8, gl.RGBA, W, H, e1);
+  gl.activeTexture(gl.TEXTURE0); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.uniform2f(U("uPx"), 0, 1 / H); gl.uniform1f(U("uFirst"), 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 6);
+  const e2 = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, e2);
+  const row = (px, ch) => Array.from({ length: W }, (_, x) => px[((H >> 1) * W + x) * 4 + ch]);
   gl.deleteProgram(mix);
-  return res;
+  return { res, edge: { rgb1: row(e1, 0), cov1: row(e1, 3), rgb2: row(e2, 0) } };
 };
 
 const depth = []; for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) depth.push(depthAt((x + 0.5) * W / D, (y + 0.5) * H / D));
@@ -64,8 +82,8 @@ try {
   const args = [VS, FRAG_BLUR, FRAG_MIX, cases, W, H, D, depth].map((x) => JSON.stringify(x)).join(", ");
   const r = await s.send("Runtime.evaluate", { expression: `(${PAGE.toString()})(${args})`, awaitPromise: true, returnByValue: true });
   s.close();
-  const o = r.result?.result?.value;
-  if (!o) { console.error("shader failed:", r.result?.exceptionDetails?.exception?.description ?? JSON.stringify(r.result)); process.exit(1); }
+  const v = r.result?.result?.value, o = v?.res;
+  if (!o || !v.edge) { console.error("shader failed:", r.result?.exceptionDetails?.exception?.description ?? JSON.stringify(r.result)); process.exit(1); }
   cases.forEach((c, i) => {
     let worst = 0;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -78,6 +96,15 @@ try {
     if (!ok) fail++;
     console.log(`${ok ? "ok  " : "FAIL"} ${c.id}${c.withDepth ? " + depth" : ""}: GLSL blur size = JS twin (worst ${worst.toFixed(1)} / 255), grey kept ${o[i].grey}`);
   });
+  // the edge: the drawn half (x >= W / 2) keeps 200 in both passes; pass 1's coverage is ~1 deep inside, ~0.5 at the edge, ~0 far left;
+  // the colour reaches past the edge (pass 3's tent reads a valid colour there)
+  const e = v.edge, H2 = W >> 1;
+  const worstIn = Math.max(...e.rgb1.slice(H2).map((c) => Math.abs(c - 200)), ...e.rgb2.slice(H2).map((c) => Math.abs(c - 200)));
+  const covOk = e.cov1[W - 1] >= 254 && e.cov1[0] <= 1 && Math.abs(e.cov1[H2] - 128) <= 40;
+  const reach = e.rgb1.slice(0, H2).reverse().findIndex((c) => Math.abs(c - 200) > 1);
+  const edgeOk = worstIn <= 1 && covOk && (reach < 0 || reach >= 3);
+  if (!edgeOk) fail++;
+  console.log(`${edgeOk ? "ok  " : "FAIL"} edge: drawn half keeps its colour (worst ${worstIn} / 255), coverage ${e.cov1[0]} .. ${e.cov1[H2]} .. ${e.cov1[W - 1]}, colour reaches ${reach < 0 ? H2 : reach} px past the edge`);
 } finally { await closeBrowser(b, { port }); }
 console.log(fail ? `check-tiltshift-shader: ${fail} FAILED` : "check-tiltshift-shader: all ok");
 process.exit(fail ? 1 : 0);

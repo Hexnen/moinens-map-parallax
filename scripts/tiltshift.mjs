@@ -6,8 +6,8 @@
 // see the same blurred picture; their own shapes, the grid, token borders / bars / names, rulers, templates and the HTML UI are
 // drawn by other groups and stay sharp.
 // How: three passes, all in the filter's apply: (1) at half (light quality: quarter) resolution, horizontal blur with the blur size
-// of every pixel computed here (focus band / spot, the map's height there) and kept in alpha; (2) vertical blur reading it; (3) at
-// full resolution, the sharp picture and the blurred one mixed by that size, plus the preset's colour (saturation, contrast).
+// of every pixel computed here (focus band / spot, the map's height there); (2) vertical blur, the blur size kept in alpha; both weigh
+// each tap by what is drawn there (FRAG_BLUR: no dark seam where primary is empty past the map); (3) at full resolution, the sharp picture and the blurred one mixed by that size, plus the preset's colour (saturation, contrast).
 // The vignette is not in that filter: it darkens the WHOLE screen (owner 2026-12-04), so it is a multiply quad over the board
 // (VignetteQuad below), the rendered group's child right under the interface: over primary, the lighting, the fog and anything
 // another module draws outside primary (moinens-map-edge-glow's margin past the canvas rectangle and over the fog), under the
@@ -74,7 +74,16 @@ float coc(vec2 s){
   return smoothstep(0.0, 1.0, (e - uBandPx) / max(uRampPx, 1.0));
 }`;
 
-/** Pass 1 / 2: one direction of the separable Gaussian; pass 1 computes the blur size (alpha out), pass 2 reads it. */
+/**
+ * Pass 1 / 2: one direction of the separable Gaussian, weighted by coverage. Primary's texture is transparent where nothing is drawn
+ * (past the canvas rectangle: on a scene without padding, right outside the map). A plain blur pulled those empty texels (0, 0, 0, 0)
+ * into the map's edge and pass 3 put the map's own alpha back on it: a dark seam inside the map, as wide as the blur (gentle ~6 px,
+ * cinematic ~20 px; measured 2026-12-06: the edge pixel 222 -> 112). So each tap weighs by its alpha (a normalized convolution):
+ * pass 1 reads the premultiplied picture and writes the colour of what is drawn (straight) with its horizontal coverage in alpha;
+ * pass 2 reads that, weighs by the coverage and writes the colour (straight) with the blur size in alpha (coc() again: the same
+ * value pass 1 had at this texel). Where everything is drawn (every tap's alpha 1) both are exactly the plain blur. A texel only
+ * partly covered blurs at least uEdgeSg, so the colour reaches a few texels past the edge and pass 3's tent never reads an empty one.
+ */
 export const FRAG_BLUR = `#version 300 es
 precision highp float;
 in vec2 vTextureCoord;
@@ -87,27 +96,35 @@ uniform vec2 uPx;             // one screen px along this pass, in input uv
 uniform float uSigma;         // full sigma of this pass (screen px)
 uniform float uTaps;          // taps per side
 uniform float uBokeh;
-uniform float uFirst;         // 1: pass 1 (blur size from coc()), 0: pass 2 (from the input's alpha)
+uniform float uFirst;         // 1: pass 1 (premultiplied in; straight colour + coverage out), 0: pass 2 (that in; + blur size out)
+uniform float uEdgeSg;        // the least sigma (screen px) of a texel not fully covered
 ${COC_GLSL}
+// an input texel premultiplied by its coverage (pass 1's input already is; pass 2's is straight colour + coverage)
+vec4 tap(vec2 uv){
+  vec4 c = texture(uSampler, clamp(uv, uClampUv.xy, uClampUv.zw));
+  return uFirst > 0.5 ? c : vec4(c.rgb * c.a, c.a);
+}
 void main(void){
   vec2 tc = vTextureCoord * uTc;
-  vec4 c0 = texture(uSampler, clamp(tc, uClampUv.xy, uClampUv.zw));
-  float k = uFirst > 0.5 ? coc(vScreen) : c0.a;
+  vec4 c0 = tap(tc);
+  float k = coc(vScreen);
   float sg = k * uSigma;
-  if (sg < 0.3) { fragColor = vec4(c0.rgb, k); return; }
+  if (c0.a < 0.999) sg = max(sg, uEdgeSg);
+  if (sg < 0.3) { fragColor = vec4(c0.a > 0.0 ? c0.rgb / c0.a : vec3(0.0), uFirst > 0.5 ? c0.a : k); return; }
   float stp = ${TAP_SIGMAS.toFixed(2)} * sg / uTaps;
   vec3 acc = vec3(0.0);
-  float ws = 0.0;
+  float ws = 0.0, wa = 0.0;
   for (int i = -${MAX_TAPS}; i <= ${MAX_TAPS}; i++) {
     float fi = float(i);
     if (abs(fi) > uTaps) continue;
     float x = fi * stp;
-    vec3 c = texture(uSampler, clamp(tc + uPx * x, uClampUv.xy, uClampUv.zw)).rgb;
+    vec4 c = tap(tc + uPx * x);
     float w = exp(-0.5 * x * x / (sg * sg)) * (1.0 + uBokeh * 5.0 * smoothstep(0.62, 0.95, max(c.r, max(c.g, c.b))));
-    acc += c * w;
+    acc += c.rgb * w;
+    wa += w * c.a;
     ws += w;
   }
-  fragColor = vec4(acc / ws, k);
+  fragColor = vec4(wa > 0.0 ? acc / wa : vec3(0.0), uFirst > 0.5 ? wa / ws : k);
 }`;
 
 /** Pass 3: sharp and blurred mixed by the blur size, then the preset's colour. */
@@ -117,7 +134,7 @@ in vec2 vTextureCoord;
 in vec2 vScreen;
 out vec4 fragColor;
 uniform sampler2D uSampler;   // the picture as drawn (premultiplied)
-uniform sampler2D uBlur;      // passes 1 + 2: rgb blurred, a = blur size
+uniform sampler2D uBlur;      // passes 1 + 2: rgb blurred (straight: the colour of what is drawn), a = blur size
 uniform vec2 uBlurTc;         // vTextureCoord -> blur uv
 uniform vec4 uBlurClamp;
 uniform vec2 uBlurTexel;      // half a blur texel (uv)
@@ -132,7 +149,8 @@ void main(void){
   vec4 b = 0.25 * (B(-uBlurTexel) + B(uBlurTexel) + B(vec2(uBlurTexel.x, -uBlurTexel.y)) + B(vec2(-uBlurTexel.x, uBlurTexel.y)));
   // (the buffer is already ~0.75 texel soft: below that the sharp picture is mixed in, the same look in both qualities)
   float m = smoothstep(0.0, 1.0, b.a * uSigma / (0.75 * uTexelPx));
-  vec3 c = mix(s.rgb, b.rgb, m);
+  // (b is straight: times the picture's own alpha, so an edge keeps its coverage and never darkens)
+  vec3 c = mix(s.rgb, b.rgb * s.a, m);
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(l), c, uSat);
   c = (c - 0.5 * s.a) * uCon + 0.5 * s.a;
@@ -210,7 +228,7 @@ export function createTiltShift(deps) {
   function makeFilter() {
     blurF = new PIXI.Filter(VS, FRAG_BLUR, {
       otherMatrix: new PIXI.Matrix(), uTc: new Float32Array([1, 1]), uClampUv: new Float32Array(4), uPx: new Float32Array(2), uSigma: 0, uTaps: 1, uBokeh: 0,
-      uFirst: 1, ...cocUniforms()
+      uFirst: 1, uEdgeSg: 0, ...cocUniforms()
     });
     const F = class MapTiltShiftFilter extends PIXI.Filter {
       apply(fm, input, output, clear) { pass(this, fm, input, output, clear); }
@@ -263,6 +281,7 @@ export function createTiltShift(deps) {
     try {
       Object.assign(bu, fs.coc);
       bu.uTaps = quality.taps; bu.uBokeh = fs.bokeh;
+      bu.uEdgeSg = 1 / quality.scale;   // (one blur texel: a partly covered texel's colour reaches ~2.5 texels past the edge)
       // pass 1: horizontal (the full-resolution input, read at the low-resolution texel centres: a 2 x 2 average)
       bu.uFirst = 1; bu.uTc[0] = bu.uTc[1] = 1; clampOf(bu.uClampUv, input, fr);
       bu.uPx[0] = 1 / (input.width || 1); bu.uPx[1] = 0; bu.uSigma = fs.sigma * fs.aniso;
