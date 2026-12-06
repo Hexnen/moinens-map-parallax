@@ -20,6 +20,7 @@ import {
   EditLayer, to16, LUT, H16, applyEdits, composeRect, decodeRGBA, encodeRGBA, changedTiles, toGrid, growRect, mergeRects, histOf, rangeOf
 } from "./depth-edit-core.mjs";
 import { lib } from "./aigen.mjs";
+import { resizeEditTiles } from "./map-depth-core.mjs";
 
 const makeCanvas = (w, h) => (typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h)
   : Object.assign(document.createElement("canvas"), { width: w, height: h }));
@@ -269,6 +270,18 @@ async function bakePng(job) {
   return { png: png.buffer.byteLength === png.length ? png.buffer : png.slice().buffer };
 }
 
+/**
+ * An edit layer carried to an upscaled picture of another canonical size (map-depth.mjs): job = {edits: {url, w, h}, nw, nh}
+ * -> {png, tiles} (map-depth-core resizeEditTiles: nearest texel).
+ */
+async function resizeEdits(job) {
+  const E = await readEdits(job.edits);
+  const tiles = resizeEditTiles(E.toList(), E.w, E.h, job.nw, job.nh);
+  if (!tiles.length) return { png: null, tiles: 0 };
+  const { png } = await encodeEdits({ w: job.nw, h: job.nh, tiles });
+  return { png, tiles: tiles.length };
+}
+
 /** Node tests only (dev/test-depth-io.mjs): the kept depth. */
 export const testHooks = { set: (c) => { cache = c; }, get: () => cache };
 
@@ -281,6 +294,7 @@ export async function handle(kind, job) {
     case "paintPrep": return paintPrep(job);
     case "slope": return slopeRect(job);
     case "encodeEdits": return encodeEdits(job);
+    case "resizeEdits": return resizeEdits(job);
     case "reedit": return reedit(job);
     case "readEdits": return readEditsJob(job);
     case "encodePng16": return bakePng(job);

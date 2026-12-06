@@ -29,6 +29,7 @@ import { leanUnit } from "./tokens.mjs";
 import { registerTokenConfig } from "./token-config.mjs";
 import { createSurface } from "./surface.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
+import { registerMapDepth } from "./map-depth.mjs";
 import { registerDepthLayer } from "./depth-layer.mjs";
 import { bakedOf } from "./depth-shape-core.mjs";
 import { settingGet } from "./sync/settings.mjs";
@@ -867,6 +868,7 @@ Hooks.once("init", () => {
     });
   } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
   registerSceneConfig(MODULE_ID, { setPreview, depth });
+  registerMapDepth(MODULE_ID, { runJob, urlOf });   // ai-gen's scene map depth: attach a new map, carry the values on an upscale
   registerTileConfig(MODULE_ID);
   registerTokenConfig(MODULE_ID, { tokensOn });
   tilt.register();   // (after registerSceneConfig: its fieldset goes into the Parallax tab built there)

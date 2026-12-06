@@ -28,6 +28,7 @@ import { slopeSigma } from "./light.mjs";
 import { slopeReach } from "./drape-core.mjs";
 import { stripResource, depthBaseTexture, uploadStep, uploadRect } from "./filter.mjs";
 import { flagPatch } from "./sync/lib.mjs";
+import { uploadPng } from "./util.mjs";
 
 /** Stamp pictures read once per page (id -> Promise<{w, h, lum, alpha}>). */
 const stamps = new Map();
@@ -65,7 +66,6 @@ export function createSession(host, v, ctl) {
   let editSeq = 0, savedSeq = 0, saving = null, saveAgain = false, saveTimer = 0, lastSave = null;
   let budget = BUDGET_START, slopeDirty = null, slopeBusy = false, shrink = false;
   let draft = null, saveAfter = null, lastBulk = null, baking = false;
-  const made = new Set();
   const stats = { frames: 0, workMs: 0, maxMs: 0, texels: 0, dabs: 0, strokes: 0, slopeJobs: 0, lastMs: 0, shapes: 0 };
   const diff = { on: false, data: null, base: null, tex: null, row: 0, ready: false };
   const t0 = performance.now();
@@ -516,18 +516,7 @@ export function createSession(host, v, ctl) {
 
   // ---------------------------------------------------------------- saving (design §3.3, §3.5)
 
-  const FP = () => foundry.applications?.apps?.FilePicker?.implementation ?? globalThis.FilePicker?.implementation ?? globalThis.FilePicker;
-  async function upload(path, png, dirs = editDir(game.world.id)) {
-    const fp = FP();
-    for (const d of dirs) {
-      if (made.has(d)) continue;
-      try { await fp.createDirectory("data", d); } catch { /* exists */ }
-      made.add(d);
-    }
-    const cut = path.lastIndexOf("/");
-    const res = await fp.upload("data", path.slice(0, cut), new File([png], path.slice(cut + 1), { type: "image/png" }), {}, { notify: false });
-    if (!res || res.status === "error" || !res.path) throw new Error(res?.message ?? "upload failed");
-  }
+  const upload = (path, png, dirs = editDir(game.world.id)) => uploadPng(path, png, dirs);   // (util.mjs, shared with map-depth.mjs)
 
   /** Save the edit layer now (autosave, the bar's button, leaving the layer / the scene). Resolves when written. */
   function save(why = "manual") {

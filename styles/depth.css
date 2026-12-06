@@ -92,3 +92,10 @@
 /* the token configuration's Parallax tab (token-config.mjs) */
 .mmpx-token .mmpx-token-idle { opacity: 0.5; }
 .mmpx-token .mmpx-token-warn { color: var(--color-level-warning, #d9a400); }
+
+/* "Generate depth" in the Parallax tab (map-depth.mjs): the bar and the status under the buttons */
+.mmpx-scene .mmpx-gen-progress { display: flex; align-items: center; gap: 0.5em; width: 100%; }
+.mmpx-scene .mmpx-gen-progress[hidden] { display: none; }
+.mmpx-scene .mmpx-gen-progress progress { flex: 0 0 40%; }
+.mmpx-scene .mmpx-gen-status { flex: 1; font-size: var(--font-size-12); }
+.mmpx-scene .mmpx-gen-settings { cursor: pointer; white-space: nowrap; }
