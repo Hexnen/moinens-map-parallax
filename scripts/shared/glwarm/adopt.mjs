@@ -2,6 +2,7 @@
 // ShaderSystem.generateProgram with its compile and link calls answered by the finished program, so PIXI reads the attributes,
 // uniforms and locations off it exactly as it does off its own link - the same GLProgram, with no second compile.
 import { cfg } from "./config.mjs";
+import { quietly } from "./clock.mjs";
 
 /** Adoptions so far: n done, ms spent, failed, waited (PIXI wanted a program whose link still ran: finish + adopt). */
 export const adoptStats = { n: 0, ms: 0, failed: 0, waited: 0 };
@@ -86,7 +87,7 @@ export function hookGenerate(r) {
       if ( e?.job && !e.job.kept && cfg.adopt() ) {
         try { e.job.finish(); if ( e.job.adopt(r) ) { e.hit?.(); adoptStats.waited++; return shader.program.glPrograms[r.CONTEXT_UID]; } } catch { /* PIXI's own compile */ }
       }
-      return own.call(this, shader);
+      return quietly(() => own.call(this, shader));
     };
   }
   return S._mmLinking;

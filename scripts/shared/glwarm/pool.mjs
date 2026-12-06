@@ -11,6 +11,7 @@ import { cfg } from "./config.mjs";
 import { frame, idle, linkJob, pixiCompile } from "./link.mjs";
 import { adoptStats, hookGenerate, linkingOf, borrow, borrowLive, release, unborrow } from "./adopt.mjs";
 import { whenCaughtUp } from "./gate.mjs";
+import { linkClock, quietly } from "./clock.mjs";
 import { canvasRenderer } from "./host.mjs";
 
 /** Programs being warmed now (any caller): a first use may skip its own eager compile (warming), an arrival waits for them. */
@@ -76,8 +77,20 @@ const ADOPT_MS = 3;             // adoption time per poll step (ms): finished li
  * the page (strict: a driver where it does wait).
  */
 const SLOW_READ_MS = 25;
+/**
+ * ANY LINK OF THE PAGE (1.4.0, moinen-maps stall hunt 3, 2026-12-04): the cold world load's first read beside old links still waited
+ * 159 ms - for links OTHER code had issued just before it (dice-so-nice in its own context 70 ms before, a map-parallax link 40 ms
+ * before): every context of the page shares the GPU process's main thread, and the pool counted only its own links as young. Every
+ * program link and shader compile of the page (any context, any module, any copy of this library) now stamps a page-wide clock
+ * (clock.mjs; not the pool's own links - young by their start time - nor PIXI's own compile, which reads its status at once); the finished
+ * links are read only when nothing was linked or compiled on the page for FOREIGN_MS - unless one has waited FOREIGN_WAIT ms for that
+ * already (a page that keeps linking never keeps them for long). First version counted the pool's own links and PIXI's compiles and held
+ * for 400 ms / 2 s: on a cold load the pool fell so far behind that the damage's band bake made PIXI link its programs again and wait
+ * 1.4-1.6 s for them behind the pool's queued links.
+ */
+const FOREIGN_MS = 150, FOREIGN_WAIT = 600;
 let strict = false;
-export const poolStats = { reads: 0, readsBeside: 0, slowest: 0, strict: false, borrowed: 0 };
+export const poolStats = { reads: 0, readsBeside: 0, slowest: 0, strict: false, borrowed: 0, heldForeign: 0 };
 const READ_WAIT = 1500;         // ms a finished link may wait for its adoption while new links still start
 let pumping = false, reading = false;
 async function pump() {
@@ -96,6 +109,11 @@ function scan() {
     if ( e.lent && !borrowLive(e.reg, e.p, e.lent) ) { unborrow(e.reg, e.p, e.lent); e.lent = null; e.job = null; }
     if ( !e.job ) { queued.push(e); continue; }
     try { if ( e.job.poll() ) { ready.push(e); e.readyAt ??= performance.now(); } else { busy++; if ( !(now - e.startAt >= old) ) young++; } } catch { e.done = true; }
+  }
+  // (ANY LINK OF THE PAGE: something linked or compiled on the page just now - unless a finished one has waited FOREIGN_WAIT already)
+  if ( !young && ready.length ) {
+    const fresh = now - linkClock().last < FOREIGN_MS;
+    if ( fresh && !ready.some((e) => now - e.readyAt >= FOREIGN_WAIT) ) { young++; poolStats.heldForeign++; }
   }
   return { busy, ready, queued, young };
 }
@@ -124,7 +142,7 @@ function start(queued, busy, cap) {
     // not linked a second time; adopt.mjs ONE LINK PER PROGRAM)
     const f = linkingOf(e.reg, e.p);
     if ( f && f !== e ) { e.job = f.job; e.lent = borrow(f); e.startAt = f.startAt ?? performance.now(); poolStats.borrowed++; busy++; continue; }
-    try { e.job = linkJob(e.gl, e.ext, e.p); e.startAt = performance.now(); e.reg?.set(e.p, e); busy++; } catch { e.done = true; }
+    try { e.job = quietly(() => linkJob(e.gl, e.ext, e.p)); e.startAt = performance.now(); e.reg?.set(e.p, e); busy++; } catch { e.done = true; }
   }
 }
 /** The reads (synchronous, behind the GPU gate): adoptions and the GLSL 1 programs' attribute names, ADOPT_MS a step; then the next links. */
@@ -143,7 +161,7 @@ function readStep() {
   const took = performance.now() - t0;
   poolStats.reads++; if ( beside ) poolStats.readsBeside++; poolStats.slowest = Math.max(poolStats.slowest, took);
   if ( beside && took > SLOW_READ_MS ) strict = poolStats.strict = true;
-  for ( const [e, n] of re ) { try { e.job.relink(n); e.startAt = performance.now(); if ( e.lent ) e.lent.startAt = e.startAt; busy++; } catch { e.done = true; } }
+  for ( const [e, n] of re ) { try { quietly(() => e.job.relink(n)); e.startAt = performance.now(); if ( e.lent ) e.lent.startAt = e.startAt; busy++; } catch { e.done = true; } }
   if ( !waiting ) start(queued, busy, cap);
 }
 
