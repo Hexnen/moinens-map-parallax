@@ -104,3 +104,14 @@ Foundry's own ambient and token lights follow the parallax (a light pool on a ro
 - **Client setting "Turn the scene lights' depth off for me" / "Wyłącz u mnie głębię świateł sceny"**: for weaker computers (Foundry's lights then look as without this module).
 
 `api.status().sceneLights` = `{on, height, why, amount, engaged, programs, warp, warps, lights, shaders, ...}` (why: `client`, `world` or `scene` when off).
+
+## Splatter (blood)
+
+With theripper93's **Splatter** active (optional; nothing here needs it), its blood becomes part of the map on every client:
+
+- **Ground blood lies on the relief**: each of Splatter's blood layers carries the same draping filter as moinen-maps' damage, so a splat on a roof leans with the roof, a roof leaning over the street hides the blood under it, the cursor light and the tilt-shift treat it like the surface it lies on. No filter when no blood is in view, or (parallax only) when all of it lies on flat ground.
+- **Blood on a token** (Splatter's token overlay) is drawn with the token's picture, so it follows the token's parallax shift and lift as it is.
+- **Falls to the floor**: blood of a token flying within the viewed level goes onto that level's floor (Splatter keeps one layer per token elevation, which drew a flying token's blood over every token below it). Not with the Levels module.
+- **Goes with destroyed ground** (moinen-maps): a splat whose ground breaks away after it was spilled (damage level 2 or 3: blasted, collapsed, flooded) is hidden with that ground, when the crater's entry starts; undoing or erasing the damage brings it back. Blood spilled onto damage that is already there stays on the rubble (draped into the pit). Cracks keep the blood.
+
+`api.splatter.status()`: the blood layers, splats, buried splats and draped areas on this client. Nothing of Splatter's files or settings is changed. For the Invincible system, invincible-plus-ultra lets Splatter read Health (`scripts/gore/splatter.mjs`).

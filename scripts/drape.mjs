@@ -43,6 +43,7 @@ import {
 import { capPx, hByte, codeLut } from "./core.mjs";
 import { tilePadding, flatUnder } from "./tiles.mjs";
 import { slopeSigma } from "./light.mjs";
+import { newSlot, attachSlot, detachSlot } from "./filter-slot.mjs";
 
 const MM_ID = "moinen-maps";
 /** The effects layer keeps its filter this long after the last entry ended (its dust settles on the crater). */
@@ -72,9 +73,9 @@ export const linkOf = () => {
 export function createDrape(host) {
   const v = host.v, link = linkOf();
   if (!link) return null;
-  const objs = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null };
-  const fx = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null, until: 0 };
-  const wx = { filter: null, on: null, area: new PIXI.Rectangle(), prevArea: null, key: "", last: null, flat: false, areaR: null, frames: 0 };
+  const objs = newSlot();
+  const fx = newSlot({ until: 0 });
+  const wx = newSlot({ key: "", last: null, flat: false, areaR: null, frames: 0 });
   let key = "", bounds = null, rev = 0, flat = false, cpuMs = 0;
   // flatten state: the hole cells the depth holds now, their geometry, the untouched bytes
   let applied = null, geo = null, pristine = null, busy = false, again = false, timer = 0, patches = 0, patchMs = 0, lastPatch = null;
@@ -108,25 +109,9 @@ export function createDrape(host) {
     }
     return slot.filter;
   }
-  function attach(slot, cont, rect) {
-    const f = filterOf(slot);
-    if (slot.on && slot.on !== cont) detach(slot);
-    if (slot.on !== cont || !cont.filters?.includes(f)) {
-      if (slot.on !== cont) slot.prevArea = cont.filterArea ?? null;
-      slot.on = cont;
-      cont.filters = [f, ...(cont.filters ?? []).filter((x) => x !== f)];
-    }
-    slot.area.x = rect.x; slot.area.y = rect.y; slot.area.width = rect.w; slot.area.height = rect.h;
-    cont.filterArea = slot.area;
-  }
-  function detach(slot) {
-    const c = slot.on;
-    slot.on = null;
-    if (!c || c.destroyed) return;
-    if (c.filters?.includes(slot.filter)) { const rest = c.filters.filter((x) => x !== slot.filter); c.filters = rest.length ? rest : null; }
-    if (c.filterArea === slot.area) c.filterArea = slot.prevArea;
-    slot.prevArea = null;
-  }
+  /** (filter-slot.mjs: the same container-mode filter handling as Splatter's ground blood) */
+  const attach = (slot, cont, rect) => attachSlot(slot, filterOf(slot), cont, rect);
+  const detach = detachSlot;
   const detachAll = () => { detach(objs); detach(fx); detach(wx); };
 
   /** The damage drawing invisible on this client (on) or back as it was (off). */

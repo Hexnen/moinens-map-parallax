@@ -62,6 +62,7 @@ let view = null;            // the live state of the current scene (see start())
 let damageHidden = false;   // a GM painting hides the destruction on this client (Depth layer toggle; depth-paint.md §13)
 let paintFull = false;      // a GM painted on this page: depth at the canonical size whatever the quality (depth-paint.md §3.2)
 let depth = null;           // the Depth layer's controller (depth-layer.mjs): the GM's depth preview
+let splat = null;           // Splatter's blood on this map (splatter.mjs), only when that module is active
 let workerBroken = false;
 let aigenWarned = false;
 const stats = { loads: 0, aligns: 0, attached: 0, detached: 0, lastError: "" };
@@ -487,6 +488,7 @@ function stop() {
   resetTokens(v);
   try { v.drape?.destroy(); } catch { /* gone */ }
   v.drape = null;
+  splat?.stop();
   detachTiles(v);
   detachFilter();
   view = null;
@@ -740,7 +742,7 @@ function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
   if (on && !v.onPre) {
-    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); surface.frame(); v.drape?.sync(); v.preview?.sync(); lamps.sync(v); };
+    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); surface.frame(); v.drape?.sync(); splat?.sync(v); v.preview?.sync(); lamps.sync(v); };
     v.tiles ??= new Map(); r.on("prerender", v.onPre);
   }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
@@ -869,6 +871,11 @@ Hooks.once("init", () => {
   registerSceneConfig(MODULE_ID, { setPreview, depth });
   registerMapDepth(MODULE_ID, { runJob, urlOf });   // ai-gen's scene map depth: attach a new map, carry the values on an upscale
   registerTileConfig(MODULE_ID);
+  // Splatter's blood draped on the relief, moved to the floor, buried with destroyed ground (splatter.mjs): only with Splatter on
+  if (game.modules.get("splatter")?.active) {
+    import("./splatter.mjs").then((m) => { splat = m.createSplatter({ MODULE_ID, frameState, tileFilterClass, warmTiles, mapRect }); })
+      .catch((e) => console.warn(`${MODULE_ID} | splatter`, e));
+  }
   registerTokenConfig(MODULE_ID, { tokensOn });
   tilt.register();   // (after registerSceneConfig: its fieldset goes into the Parallax tab built there)
   lamps.register();  // (the same: its fieldset in the Parallax tab)
