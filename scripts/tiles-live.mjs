@@ -21,7 +21,10 @@ export function createTilesLive({ current, live, needed, frameState, detailOn, r
     const isLive = () => live(v), t0 = performance.now(), r = canvas.app.renderer;
     // (the surface texture: the tiles' own, the map's under moinen-maps' weather ground, the damage's own relief; off: only the plain
     // tile program, as before)
-    const ps = [program(v.d.light, true), ...(detailFor(v) ? [program(true, true, "tile"), program(true, true, "map"), program(true, true, "self")] : [])];
+    // (and with the light on, the unlit one too: moinen-maps' map elements that are not lit - a multiply drape, maps.mjs - draw with it;
+    // left out, PIXI compiled it in their first frame, 80-105 ms on a fresh profile, cold stall 2026-12-06)
+    const ps = [program(v.d.light, true), ...(v.d.light ? [program(false, true)] : []),
+      ...(detailFor(v) ? [program(true, true, "tile"), program(true, true, "map"), program(true, true, "self")] : [])];
     // (PIXI takes them over with the map's program, once the depth is on the GPU: filter.mjs warmProgram)
     const ready = () => needed(v);
     v.tileLinkP = Promise.all(ps.map((p) => warmProgram(r, p, isLive, { ready }).catch(() => false)))
