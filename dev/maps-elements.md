@@ -49,7 +49,8 @@ Oznaczenia: **[K]** fakt z kodu, **[T]** sprawdzone testem node, **[L]** sprawdz
 | **Ogień: dym** (`above`) | primary 800 | **drape**, `screen` | Dym nad płonącą powierzchnią jedzie z nią. |
 | **Ogień: front** (języki przed stopami tokenu) | primary 750 | **drape**, `glow`, `screen` | Jak płomienie. |
 | **Para** (`weather/steam.mjs`) | primary 801 | **drape**, `screen` | Unosi się z ognia, jedzie z jego powierzchnią. |
-| **Strefy** (`zones/display.mjs` `root`: wypełnienie, „wash”, stany, podświetlenie, poświata ADD, linie, przejścia, **numery**) | primary 258 | **drape**, `add` | Malowane na mapie (numery jak nazwy dzielnic). Poświata neonu i wash „add” są ADD (dokładnie). Wash „multiply” (motywy `ink` i `brush`): patrz §2. |
+| **Strefy** (`zones/display.mjs` `root`: wypełnienie, „wash”, stany, podświetlenie, poświata ADD, linie, przejścia, **numery**) | primary 258 | **drape**, `add` | Malowane na mapie (numery jak nazwy dzielnic). Poświata neonu i wash „add” są ADD (dokładnie). Wash „multiply” (motywy `ink` i `brush`): osobny kontener, patrz §2 pkt 1. |
+| **Strefy: pod spodem i wash multiply** (`zones/display.mjs` `under`: wypełnienie + warstwy wash przed multiply; `washMul`: warstwy MULTIPLY; tylko motywy z multiply, `themes.mjs washSplit`) | primary 258, sort −2 / −1 | **drape** / **drape**, `multiply` | Ta sama kolejność rysowania co jeden kontener; multiply kładziony MULTIPLY jak łoże ognia (dokładnie). |
 | **Strefy nad światłem** (`zones/unlit.mjs` Host: podświetlenia, przejścia, ich etykiety) | koniec `canvas.effects` | **drape**, `glow`, `screen` | Leżą na mapie, nad oświetleniem (więc bez cieniowania). Host wycina tokeny (ERASE): gdy jest kładziony, wycina token w miejscu, gdzie **stoi** na płaskiej mapie (bez przesunięcia z pivota siatki), bo filtr potem przesuwa wszystko na powierzchnię. |
 | **Plansza: pigułki z nazwą** (`zones/board-layer.mjs` `LIFT`) | interface 901 | **follow** (token) | Stoi przy tokenie. Linie i trasa planszy (`root`, interface 900) to narzędzie taktyczne (UI): bez zmian (§2). |
 | **Cień, duch upuszczenia** (`token-drop.mjs`), **efekty tokenów** (`tokens/fx.mjs`: cień, poświata, duch, czaszka...), **przenoszenie** (`tokens/carry.mjs`) | primary obok siatki tokenu | **follow** (token) | Należą do tokenu, rysowane w jego punkcie (`sortNextTo`). Dzieci tokenu (siatka, celownik, nakładki) jadą już z tokenem. |
@@ -65,10 +66,12 @@ Wszystkie rejestracje: `moinen-maps/dev/parallax-link.test.mjs` (WIRING) [T].
 
 ## 2. Tymczasowe wybory (do potwierdzenia)
 
-1. **Multiply wewnątrz zwykłego kładzenia** (wash „multiply” motywów stref `ink` i `brush`): zostaje MULTIPLY w teksturze filtra, więc
-   mnoży to, co strefa narysowała pod nim (pergamin w `ink`), a nie mapę; tam gdzie pod nim nic nie ma (`brush`: ciepły washi), znika
-   na czas paralaksy. Dokładne rozwiązanie = osobny kontener multiply (jak łoże ognia), ale wash jest przeplatany z warstwami NORMAL
-   w jednym obrazku i zmiana kolejności zmieniłaby wygląd także bez paralaksy.
+1. ~~Multiply wewnątrz zwykłego kładzenia~~ **naprawione 2026-12-06** [L]. Na żywo (klipy) wash `brush` nie znikał, tylko dawał
+   **nieprzezroczystą czarną strefę**: MULTIPLY PIXI w pustej (przezroczystej) teksturze filtra daje rgb = 0 przy alfie 1; w `ink`
+   wstążki były za ciemne. Teraz moinen-maps dzieli wash wokół warstw MULTIPLY (`themes.mjs washSplit`): wypełnienie i warstwy przed
+   nimi w `under` (sort −2), warstwy MULTIPLY w `washMul` (sort −1, drape `multiply`), reszta w `root`: kolejność rysowania bez
+   zmian, więc bez paralaksy obraz ten sam. Średni kolor w strefie z paralaksą = bez (±1 poziom, dzień i noc, `brush` i `ink`).
+   Inne motywy: bez podziału (oba kontenery puste i niewidoczne, zero przebiegów filtra). Testy: `moinen-maps/dev/parallax-link.test.mjs` ZONES.
 2. **Nazwy dzielnic i numery stref kładzione, nie stojące** (powód w tabeli).
 3. **Pinezki bez tilt-shiftu** (zostają ostre jak UI).
 4. **Linie i trasa planszy stref** bez przesunięcia (narzędzie taktyczne).

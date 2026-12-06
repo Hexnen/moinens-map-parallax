@@ -17,8 +17,9 @@ export const linkUsable = (l) => !!l && l.v === LINK_VERSION && ["rev", "drapes"
  *  - "multiply": a container of MULTIPLY children only (the fire's bed: rgb = factor). Inside the texture they are drawn NORMAL
  *    (premultiplied factor and coverage), and the filter lays the texture with MULTIPLY (OUT_MULTIPLY): frame x factor + frame x
  *    (1 - a), the flat multiply exactly (where two of them overlap, the upper wins instead of both multiplying).
- * A MULTIPLY child inside an "add" / plain drape stays MULTIPLY: it multiplies what its own container drew under it, not the map
- * (dev/maps-elements.md "multiply inside a drape": the zones' two multiply washes; provisional).
+ * A MULTIPLY child inside an "add" / plain drape stays MULTIPLY: it multiplies what its own container drew under it, not the map,
+ * and over nothing it writes opaque black (rgb 0, alpha 1). So moinen-maps keeps MULTIPLY layers in "multiply" drapes of their own
+ * (the fire's bed; the zones' ink / brush washes, zones/themes.mjs washSplit; dev/maps-elements.md §2.1).
  */
 export const SWAPS = Object.freeze({
   add: Object.freeze({ ADD: ["ONE", "ONE", "ZERO", "ONE"], ADD_NPM: ["SRC_ALPHA", "ONE", "ZERO", "ONE"] }),
