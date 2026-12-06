@@ -172,7 +172,7 @@ paramsOf(source, strength)) and `scripts/tiltshift.mjs` (settings, scene tab, mi
   most 19 px while the source changes (the eased glide; the pointer itself moves up to 20 px a frame in the clip), band at most
   8 px, sigma at most 0.39 px, vignette at most 0.023 a frame.
 
-### Pending owner decisions (2026-12-06, provisional answers implemented)
+### Owner decisions (2026-12-06): all provisional answers below ACCEPTED by the owner ("Przyjmuję")
 
 1. Strength as named levels or a slider? Provisional: four named levels (Łagodna, Średnia, Mocna, Kinowa); Kinowa is a look of its
    own (slant, bokeh, muted colours, dark vignette) kept as the fourth "strength" so it combines with every source.
