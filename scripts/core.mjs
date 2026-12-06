@@ -6,7 +6,8 @@
 // value, 0..1, 1 = near) shows the map content from
 //     s - L(s) * (h - ground)          L(s) = k * zoom * (s - c)   (screen px per unit of height), |L| <= cap
 // where c is the screen centre. Ground pixels (h = ground) never move; higher things lean away from the screen centre, more
-// towards the edges and when zooming in, like a real camera; the cap keeps the lean at the screen edge in check.
+// towards the edges and when zooming in, like a real camera; the cap keeps the lean at the screen edge in check: it lowers k * zoom
+// for the whole screen (leanFor), so L stays linear in s (a per-pixel clamp made a lens in the middle of the screen, 2026-12-06).
 
 import { cleanLight } from "./light.mjs";
 import { lib } from "./aigen.mjs";
@@ -71,6 +72,25 @@ export function kFor(strength, gridSize = 100, amount = 1) {
 
 /** Cap in screen px: a share of the screen's shorter side. */
 export const capPx = (capShare, screenW, screenH) => Math.max(0, Number(capShare) || 0) * Math.max(0, Math.min(screenW, screenH));
+
+/**
+ * The lean of one frame, as every shader of the module gets it (uKZ, uCap): kz = k * zoom, cap in screen px; `amount` = the
+ * fade-in times the parallax ramp (0 = no lean at all). sw / sh = the screen (px).
+ *
+ * The cap holds for the WHOLE screen, not per pixel: kz is lowered until the screen's corner (half the diagonal from the centre)
+ * leans exactly `cap`, so L(s) stays linear in s everywhere and no pixel is ever clamped. (Until 2026-12-06 each pixel's lean was
+ * clamped on its own: inside the radius cap / kz - 720 / 360 / 240 px at zoom 1 / 2 / 3 on a 1080p screen - raised surfaces were
+ * magnified around the centre by 1 / (1 - kz (h - ground)), outside it only shifted by the cap; a lens in the middle of the screen
+ * with a ring at its edge, the only part of the screen where the map leaned like a camera. Owner report 2026-12-06,
+ * dev/centre-lens.mjs.) Zooming in strengthens the lean until the corner reaches the cap; from there it holds (a camera that
+ * zooms its lens instead of coming closer).
+ */
+export function leanFor({ strength, grid, zoom, capShare, sw, sh, amount = 1 }) {
+  if (!(amount > 0)) return { kz: 0, cap: 0 };
+  const cap = capPx(capShare, sw, sh), reach = Math.hypot(sw, sh) / 2;
+  const kz = Math.min(kFor(strength, grid) * (Number(zoom) > 0 ? Number(zoom) : 0), reach > 0 ? cap / reach : 0);
+  return { kz: kz * clamp(amount, 0, 1), cap: cap * amount };
+}
 
 /**
  * Linear search steps for a lean of `leanPx` screen px over the height range [hMin, hMax], with `texPerPx` depth texels per

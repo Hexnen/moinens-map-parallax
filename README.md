@@ -2,7 +2,7 @@
 
 Depth effects for whole scene maps in Foundry VTT v14, per client (nothing is synced while you play):
 
-- **Parallax**: the background leans with the camera. Ground pixels never move, so tokens, walls, grid and fog stay aligned; roofs and crates lean away from the middle of the screen as you pan and zoom.
+- **Parallax**: the background leans with the camera. Ground pixels never move, so tokens, walls, grid and fog stay aligned; roofs and crates lean away from the middle of the screen as you pan and zoom. The lean is one camera over the whole screen: zooming in strengthens it until the screen's corner leans the **Maximum lean**, and from there it holds (the strength is lowered for the whole screen, never clamped pixel by pixel, so there is no magnifying lens in the middle of the screen).
 - **Cursor light**: each person's own pointer lights the map from its depth (shading, soft shadows, an optional surface texture).
 - **Tilt-shift**: a miniature / selective-focus look with several presets (below).
 

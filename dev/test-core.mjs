@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import "./aigen-libs.mjs";
 import {
-  leanAt, sourceAt, shiftOf, kFor, capPx, stepsFor, marchHeight, groundMode, snapFloor, quantize, depthSize, cleanAlign,
+  leanAt, leanFor, sourceAt, shiftOf, kFor, capPx, stepsFor, marchHeight, groundMode, snapFloor, quantize, depthSize, cleanAlign,
   drawTransform, mapToDepth, cornerError, fadeAt, cleanFlag, decide, depthCandidates, cleanNumber, K_PER_STRENGTH, MAX_STEPS, MIN_STEPS,
   STRENGTH_RANGE, mapKey, autoEntryOf, pickAlign, foreignSidecar, sceneMapSrc
 } from "../scripts/core.mjs";
@@ -44,6 +44,30 @@ t("ground never moves; higher leans outward, pits inward", () => {
 t("k: strength, grid scale, fade", () => {
   near(kFor(0.5), 0.09); near(kFor(1, 200), 2 * K_PER_STRENGTH); near(kFor(0.5, 100, 0.5), 0.045); near(kFor(2), K_PER_STRENGTH);
   assert.equal(kFor(0.5, 100, 0), 0);
+});
+
+t("lean of a frame: linear over the whole screen, never clamped per pixel (no lens in the middle, owner 2026-12-06)", () => {
+  const sw = 1920, sh = 1080, c = { x: sw / 2, y: sh / 2 }, base = { strength: 0.5, grid: 100, capShare: 0.06, sw, sh };
+  // far out: k * zoom as before (the corner leans less than the cap)
+  const far = leanFor({ ...base, zoom: 0.5 });
+  near(far.kz, 0.045); near(far.cap, 64.8);
+  for (const zoom of [1, 2, 3, 5]) {
+    const f = leanFor({ ...base, zoom });
+    assert.ok(f.kz <= kFor(0.5, 100) * zoom + 1e-12, `zoom ${zoom}: never stronger than k * zoom`);
+    // every pixel of the screen: |L| / |s - c| is one number (the magnification of a raised plane is the same everywhere)
+    for (const s of [{ x: c.x + 50, y: c.y }, { x: c.x + 300, y: c.y - 200 }, { x: 0, y: 0 }, { x: sw, y: sh }, { x: 0, y: sh / 2 }]) {
+      const L = leanAt(s, c, f.kz, 1, f.cap), r = Math.hypot(s.x - c.x, s.y - c.y);
+      near(Math.hypot(L.x, L.y) / r, f.kz, 1e-9, `zoom ${zoom} at ${s.x},${s.y}`);
+    }
+    near(f.kz * Math.hypot(sw, sh) / 2, Math.min(f.cap, kFor(0.5, 100) * zoom * Math.hypot(sw, sh) / 2), 1e-9, "the corner reaches the cap at most");
+  }
+  // the fade / ramp scales both; 0 = nothing
+  const h = leanFor({ ...base, zoom: 3, amount: 0.5 }), one = leanFor({ ...base, zoom: 3 });
+  near(h.kz, one.kz / 2); near(h.cap, one.cap / 2);
+  assert.deepEqual(leanFor({ ...base, zoom: 3, amount: 0 }), { kz: 0, cap: 0 });
+  assert.equal(leanFor({ ...base, zoom: 3, capShare: 0 }).kz, 0);
+  // the same aspect at another resolution: the same kz (a 1440p screen leans like a 1080p one)
+  near(leanFor({ ...base, zoom: 3, sw: 2560, sh: 1440 }).kz, one.kz, 1e-12);
 });
 
 t("steps: none for sub-pixel travel, ~1 per 1.5 texels, bounded", () => {

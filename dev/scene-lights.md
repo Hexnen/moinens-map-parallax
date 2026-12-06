@@ -120,3 +120,31 @@ scene load: 1 load, 0 restarts (GM and Test Gracz 1); tilt on / off, depth previ
 
 Confirmed: absolute rows anchors (3/6/12/24); Kinowy gets a very gentle curve; saturation, contrast and vignette do not change with
 zoom; the world setting "follows the zoom" defaults to on; a Kamera cut glides the band over 0.2 s.
+
+## Centre lens with the parallax (owner report 2026-12-06, fixed)
+
+"The middle of the screen gives a lens and lifts the ground." Cause: the lean cap was a clamp of each pixel's own lean
+(|k zoom (s - c)| <= cap). With the defaults (strength 0.5, cap 6 %) it bound beyond a radius of cap / (k zoom) = 720 / 360 / 240 px
+at zoom 1 / 2 / 3 on a 1080p screen (the screen's half-diagonal is 1101 px). Inside that disc raised surfaces were magnified around
+the screen centre by 1 / (1 - k zoom (h - ground)); outside they were only shifted by the cap. A big flat roof (it reads as ground)
+swelled in the middle of the screen, with a ring at the disc's edge where the magnification stopped. The ground itself never moved
+(0 % of floor pixels moved in the central rings). Not the cursor light (off by default, and it follows the real pointer), not the
+virtual cursor (it moves the light and the tilt-shift, never the lean centre), not the tilt-shift (the measurement has none).
+
+Measured: `node dev/centre-lens.mjs` (the real map program, headless GPU, warehouse-interior and industrial-yard, 1920 x 1080). A
+plane 0.3 above the ground, radial magnification per ring, zoom 3: before 1.087 / 1.088 / 1.056 inside 240 px, then 0.995
+everywhere out to the corner, the shift flat at 19.6 px; after 1.012-1.016 in every ring, the shift growing evenly to 18.4 px at the
+corner. Zoom 2: before 1.069 -> 1.002 at 360 px; after 1.019-1.024 everywhere. Film: dev/shots/centre-lens/yard-pan-z2.5.webm
+(before | after | flat).
+
+Fix: `core.mjs leanFor` (main.mjs filterState, so every shader and CPU twin gets the same kz / cap). The cap now holds for the whole
+screen: kz = min(k zoom, cap / half-diagonal). L stays linear in s, no pixel is ever clamped, raised surfaces scale the same over
+the whole screen. Test: dev/test-core.mjs.
+
+## Pending owner decisions (2026-12-06)
+
+1. **How strong the lean is when zoomed in.** With the lens gone, at a 16:9 screen the default cap (6 %) already binds from zoom
+   ~0.65: from there zooming in no longer strengthens the lean, and the Strength setting only matters when zoomed out. Next to the
+   old code the middle of the screen leans 65 % as far at zoom 1, 33 % at zoom 2, 22 % at zoom 3 (the screen's edges as before).
+   Keep the 6 % default, or raise it (9 % gives zoom 1 its old strength in the middle, with the corners leaning 1.5x as far)?
+   **Provisional: kept 6 %** (the owner's own default; a GM can raise "Maximum lean" per world or scene, up to 12 %).

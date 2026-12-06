@@ -14,7 +14,7 @@
 // Moinen's AI Gen is required (2026-12-02): its ray search, PNG code and worker client come through its public libraries
 // (aigen.mjs). They load once, on the first view; until then (and when ai-gen cannot serve them) nothing runs.
 import {
-  decide, cleanFlag, kFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
+  decide, cleanFlag, leanFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
   mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc, depthOnlyMove,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
@@ -379,8 +379,7 @@ function filterState(v) {
   const pa = amount * easeRamp(v.parLin);
   return {
     mesh: v.mesh, cx: sw / 2, cy: sh / 2,
-    kz: pa > 0 ? kFor(v.d.strength, grid, pa) * zoom : 0,
-    cap: pa > 0 ? capPx(v.d.cap, sw, sh) * pa : 0,
+    ...leanFor({ strength: v.d.strength, grid, zoom, capShare: v.d.cap, sw, sh, amount: pa }),
     light: v.d.light ? lightState(v, now, sw, sh, grid, zoom, amount) : null,
     ...(v.tiles ? bgMapping(v) : null)
   };
