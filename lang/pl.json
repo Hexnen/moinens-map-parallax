@@ -133,6 +133,7 @@
   "MMPX.Depth.Status.Video": "Mapy wideo nie mają podglądu głębi.",
   "MMPX.Depth.Status.NoMap": "Scena nie ma mapy tła.",
   "MMPX.Depth.Status.Loading": "Wczytuję mapę głębi…",
+  "MMPX.Depth.Status.Flat": "Mapa głębi nie ma rzeźby (jedna wartość albo tylko spadek przez całą mapę): trzymana płasko, nic się nie rusza. Zrób ją ponownie (ai-gen „Generuj głębię”).",
   "MMPX.Depth.Tool.inspect": "Podgląd głębi",
   "MMPX.Depth.Tool.raise": "Podnieś / opuść (Shift: opuść)",
   "MMPX.Depth.Tool.set": "Ustaw wysokość",

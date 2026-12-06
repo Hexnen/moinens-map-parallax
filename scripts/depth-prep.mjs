@@ -1,7 +1,12 @@
 // Pure depth preparation (runs in the depth worker; Node tests dev/test-prep.mjs): RGBA pixels of the aligned, resized depth
 // image -> heights 0..1 -> ground (mode) -> the gentle clean-up of the prototype (prep_real.py: floor snap, grey closing with a
 // small window, 3x3 median) plus a fitted local floor (tilted / bulging floors of depth models) -> 8-bit heights + range. No DOM.
+// 2026-12-06 ("map 3d": tokens floated, the map looked empty): ai-gen's relief tools (api.imgLib levelMap / reliefOf, no copy)
+// run first: a map with no relief at all (one value, or only a slope) stays FLAT at the ground (nothing moves, no token is lifted);
+// with the clean-up on, a map drawn from an oblique camera loses its sloping floor before the local floor fit (that fit follows
+// gentle tilts only: on a slope over the whole range it lifted half the map as one slab).
 import { groundMode, snapFloor, quantize, clamp } from "./core.mjs";
+import { lib } from "./aigen.mjs";
 
 /**
  * Heights from RGBA bytes (the R channel: grey maps have R = G = B, ai-gen's png-rg16 keeps the high byte in R). Pixels the
@@ -159,6 +164,11 @@ export const closingRadius = (w, h, mapScale = 1) => Math.max(1, Math.round(Math
  * @returns {{q: Uint8Array, ground: number, groundAuto: number, hMin: number, hMax: number, S?: Float32Array}}
  */
 export function prepareHeights(D, w, h, { ground = null, clean = true, keep = false } = {}) {
+  const img = lib("img");
+  const relief = img.reliefOf(D, w, h);
+  if (relief.flat) return flatHeights(D, w, h, ground, relief, keep);
+  let leveled = 0;
+  if (clean) { const L = img.levelMap(D, w, h); if (L.leveled) { D = L.D; leveled = L.tilt; } }
   const groundAuto = groundMode(D);
   const g = ground ?? groundAuto;
   let S = D;
@@ -174,7 +184,15 @@ export function prepareHeights(D, w, h, { ground = null, clean = true, keep = fa
   let mn = 255, mx = 0;
   for (let i = 0; i < S.length; i++) { const v = quantize(S[i]); q[i] = v; if (v < mn) mn = v; if (v > mx) mx = v; }
   const gq = quantize(g) / 255;
-  const r = { q, ground: gq, groundAuto, hMin: Math.min(mn / 255, gq), hMax: Math.max(mx / 255, gq) };
+  const r = { q, ground: gq, groundAuto, hMin: Math.min(mn / 255, gq), hMax: Math.max(mx / 255, gq), flat: false, leveled };
   if (keep) r.S = S;   // the float heights before quantising (the cursor light's slope map is made from them)
+  return r;
+}
+
+/** A depth with no relief: every texel at the ground (the scene's own, else the mode), so nothing leans and no token rises. */
+function flatHeights(D, w, h, ground, relief, keep) {
+  const groundAuto = groundMode(D), g = ground ?? groundAuto, b = quantize(g), gq = b / 255;
+  const r = { q: new Uint8Array(w * h).fill(b), ground: gq, groundAuto, hMin: gq, hMax: gq, flat: relief.why || "uniform", leveled: 0 };
+  if (keep) r.S = new Float32Array(w * h).fill(gq);
   return r;
 }

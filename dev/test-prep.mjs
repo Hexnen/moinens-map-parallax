@@ -1,8 +1,10 @@
 // node dev/test-prep.mjs — depth preparation (scripts/depth-prep.mjs) and auto-alignment (scripts/align.mjs) on synthetic data.
 import assert from "node:assert/strict";
+import "./aigen-libs.mjs";   // ai-gen's relief tools (levelMap / reliefOf) used by prepareHeights
 import { heightsFromRgba, morph, closing, median3, prepareHeights } from "../scripts/depth-prep.mjs";
 import { findAlignment, warp, ncc, edges } from "../scripts/align.mjs";
-import { quantize } from "../scripts/core.mjs";
+import { quantize, groundMode } from "../scripts/core.mjs";
+import { footHeight } from "../scripts/tokens.mjs";
 
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
@@ -89,6 +91,67 @@ t("a tilted, bulging floor is flattened to the ground; objects keep their height
   }
   assert.ok(off / (w * h) < 0.002, `floor texels off the ground: ${off}`);
   near(r.q[290 * w + 130] / 255 - r.ground, 0.5, 0.04, "box height over its floor");
+});
+
+// 2026-12-06, scene "map 3d" (owner: "mapa pusta", "tokeny pływają"): its depth (Depth Anything V2 Large on an oblique aerial map)
+// was 99 % one slope (near edge bright, far edge dark) with the roofs ~11 % on top, percentile-clipped (1 % at exactly 0 and 1).
+// The ground mode landed on a clip pile or mid-slope; the local floor fit (gentle tilts only) then flattened one half and lifted
+// the other as a slab (tokens there floated) or, with the ground at the top pile, lifted EVERYTHING onto it (an empty map).
+const oblique = (w, h) => {
+  const D = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = 0.02 + 0.9 * Math.pow(y / (h - 1), 0.8);
+    if ((Math.floor(x / 20) + Math.floor(y / 20)) % 3 === 0 && x % 20 > 4 && y % 20 > 4) v += 0.1;   // blocks
+    D[y * w + x] = v;
+  }
+  // percentile normalisation like ai-gen's (1 % clipped at each end)
+  const s = Float32Array.from(D).sort(), lo = s[Math.floor(s.length * 0.01)], hi = s[Math.floor(s.length * 0.99)];
+  for (let i = 0; i < D.length; i++) D[i] = Math.round(Math.min(1, Math.max(0, (D[i] - lo) / (hi - lo))) * 255) / 255;
+  return D;
+};
+
+t("ground mode: the small clip piles at exactly 0 / 1 never win; a real floor at 0 still does", () => {
+  const v = new Float32Array(10000);
+  for (let i = 0; i < v.length; i++) v[i] = i < 150 ? 1 : i < 300 ? 0 : 0.05 + 0.9 * ((i * 7919) % 9700) / 9700;   // 1.5 % piles, an even spread
+  const g = groundMode(v);
+  assert.ok(g > 0.02 && g < 0.98, `ground ${g}`);
+  const f = new Float32Array(1000).map((_, i) => (i < 400 ? 0 : (i % 9) / 9 + 0.05));
+  near(groundMode(f), 0.5 / 128, 1e-9, "a floor painted at 0 (40 %) is the ground");
+});
+
+t("an oblique map (one slope over the whole range + blocks) is levelled: the floor is the ground everywhere, blocks stand, tokens on the floor stay down", () => {
+  const w = 240, h = 160, D = oblique(w, h);
+  const r = prepareHeights(D, w, h, { clean: true });
+  assert.ok(r.leveled > 0.5, `levelled ${r.leveled}`);
+  assert.equal(r.flat, false);
+  const gq = Math.round(r.ground * 255);
+  // floor texels (between the blocks) at the top and at the bottom are the ground: no slab
+  for (const y of [10, h - 12]) {
+    let off = 0, n = 0;
+    for (let x = 0; x < w; x++) { if ((Math.floor(x / 20) + Math.floor(y / 20)) % 3 === 0) continue; n++; if (Math.abs(r.q[y * w + x] - gq) > 3) off++; }
+    assert.ok(off / n < 0.1, `row ${y}: ${off}/${n} floor texels off the ground`);
+  }
+  // a block near the camera and one far away both stand over the floor
+  assert.ok(r.q[12 * w + 12] - gq > 20, `far block ${r.q[12 * w + 12]} vs ${gq}`);
+  assert.ok(r.q[(h - 8) * w + 72] - gq > 20 || r.q[(h - 28) * w + 12] - gq > 20, "a near block stands");
+  // a token on the floor near the camera (bottom) is not lifted (before: +0.3..0.5 on the slab)
+  const rect = { x: 0, y: 0, w, h };
+  const tok = footHeight(r.q, w, h, 30, h - 10, 8, 8, rect, r.ground);
+  near(tok, r.ground, 0.02, "token on the near floor");
+});
+
+t("a depth with no relief (one value, or only a slope) is held flat at the ground: nothing leans, no token rises", () => {
+  const w = 200, h = 120, ramp = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) ramp[y * w + x] = Math.round((y / (h - 1)) * 255) / 255;
+  for (const D of [ramp, new Float32Array(w * h).fill(0.6)]) {
+    const r = prepareHeights(D, w, h, { clean: true, keep: true });
+    assert.ok(r.flat, "flat");
+    assert.equal(r.hMin, r.hMax);
+    assert.ok(r.q.every((b) => b === r.q[0]));
+    assert.ok(r.S.every((v) => v === r.S[0]));
+    near(footHeight(r.q, w, h, 100, 110, 20, 20, { x: 0, y: 0, w, h }, r.ground), r.ground, 1e-9);
+  }
+  assert.equal(prepareHeights(ramp, w, h, { clean: false }).flat, "ramp", "also without the clean-up");
 });
 
 t("auto-align recovers a known scale + shift (synthetic map and drifted depth)", () => {

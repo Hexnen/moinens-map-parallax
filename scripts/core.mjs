@@ -115,16 +115,27 @@ export function marchHeight(H, s, lean, ground, hMin, hMax, n, bisect = BISECT) 
   return lib("parallax").firstSurface((h) => H(sourceAt(s, lean, h, ground)), hMax, hMin, n, bisect).h;
 }
 
-/** Ground level: the most common height (mode of a `bins`-bin histogram of 0..1 values), the centre of that bin. */
+/** Values exactly at 0 or 1 are left out of the ground's histogram while they are fewer than this share: the clip piles of a
+ *  percentile-normalised map (ai-gen clips the lowest and highest 1 %). A real floor painted at exactly 0 is far more. */
+export const CLIP_PILE_SHARE = 0.03;
+
+/**
+ * Ground level: the most common height (mode of a `bins`-bin histogram of 0..1 values), the centre of that bin. 2026-12-06 ("map
+ * 3d"): the clip piles at exactly 0 / 1 do not count while they are small; on a map whose heights spread evenly (a slope) the
+ * top pile was the mode, the ground went to 0.996 and the floor clean-up lifted the whole map onto it (nothing left to move).
+ */
 export function groundMode(values, bins = 128) {
   const hist = new Uint32Array(bins);
-  let n = 0;
+  let n = 0, at0 = 0, at1 = 0;
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
     if (!(v >= 0 && v <= 1)) continue;
+    if (v === 0) at0++; else if (v === 1) at1++;
     hist[Math.min(bins - 1, Math.floor(v * bins))]++; n++;
   }
   if (!n) return 0;
+  if (at0 < n * CLIP_PILE_SHARE) hist[0] -= at0;
+  if (at1 < n * CLIP_PILE_SHARE) hist[bins - 1] -= at1;
   let best = 0;
   for (let b = 1; b < bins; b++) if (hist[b] > hist[best]) best = b;
   return (best + 0.5) / bins;

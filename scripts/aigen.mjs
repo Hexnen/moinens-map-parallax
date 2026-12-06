@@ -10,7 +10,7 @@ export const IMG_LIB_MIN = 1;
 /** The parallaxLib / imgLib members used here: a library without one of them is refused. */
 export const NEEDED = Object.freeze({
   parallax: ["marchGlsl", "firstSurface"],
-  img: ["pngInfo", "decodePng", "inflateZlib", "encodeDepthPng16Samples", "workerClient"]
+  img: ["pngInfo", "decodePng", "inflateZlib", "encodeDepthPng16Samples", "workerClient", "levelMap", "reliefOf"]
 });
 
 /** The loaded libraries ({parallax, img}; null until loaded). */

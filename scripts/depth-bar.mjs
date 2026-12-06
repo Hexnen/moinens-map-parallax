@@ -217,6 +217,7 @@ export function createBar(MODULE_ID, ctl, host) {
       k = v?.status === "noDepth" ? "NoDepth" : v?.status === "error" ? "Error" : why === "video" ? "Video" : why === "noBackground" ? "NoMap"
         : ctl.wanted() ? "Loading" : "";
     } else if (v.phase !== "live") k = "Loading";
+    else if (v.info?.flat) k = "Flat";   // depth-prep.mjs: no relief in the map, held flat
     const s = k ? L(`Status.${k}`, { error: v?.error ?? "" }) : "";
     if (s !== lastStatus) { lastStatus = s; q(".mmpx-db-msg").textContent = s; q(".mmpx-db-msg").hidden = !s; if (!k) refreshLegend(); }
     // (the save state changes on its own: autosave, the upload)

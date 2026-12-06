@@ -133,6 +133,7 @@
   "MMPX.Depth.Status.Video": "Video maps have no depth preview.",
   "MMPX.Depth.Status.NoMap": "The scene has no background map.",
   "MMPX.Depth.Status.Loading": "Loading the depth map…",
+  "MMPX.Depth.Status.Flat": "The depth map has no relief (one value, or only a slope across the map): it is held flat, nothing moves. Make it again (ai-gen \"Generate depth\").",
   "MMPX.Depth.Tool.inspect": "Depth preview",
   "MMPX.Depth.Tool.raise": "Raise / lower (Shift: lower)",
   "MMPX.Depth.Tool.set": "Set height",

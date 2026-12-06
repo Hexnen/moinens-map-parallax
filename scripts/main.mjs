@@ -651,7 +651,9 @@ async function load(v) {
   v.times.decode = performance.now() - td;
   v.times.workerMs = r.ms;
   v.info = { w: r.w, h: r.h, ground: r.ground, groundAuto: r.groundAuto, hMin: r.hMin, hMax: r.hMax, srcW: r.srcW, srcH: r.srcH, mapW, mapH, align,
-    lo: r.lo ?? 0 };   // (lo: the live bytes' code, core.mjs byteH; < 0 once crater pits dent below 0, drape.mjs)
+    lo: r.lo ?? 0,   // (lo: the live bytes' code, core.mjs byteH; < 0 once crater pits dent below 0, drape.mjs)
+    flat: r.flat || false, leveled: r.leveled || 0 };   // (depth-prep.mjs: a map with no relief is held flat; an oblique one levelled)
+  if (r.flat && game.user?.isGM) console.warn(`${MODULE_ID} | ${src}: the depth map has no relief (${r.flat}); it is held flat, nothing moves. Make it again.`);
   v.pitLow = r.pitLow ?? 1;   // (moinen-maps crater pits: the lowest height they left; every later range keeps reaching it)
   v.times.slopeMs = r.slopeMs;
   v.blocks = r.blocks ?? null;
