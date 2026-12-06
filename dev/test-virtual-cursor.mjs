@@ -113,7 +113,7 @@ t("a subject off the screen: the hand waits at the edge", () => {
 });
 
 t("subjectBandPx: a token at zoom 3 is inside the sharp spot / band; capped for a wide shot; 0 without a subject", () => {
-  const tok = paramsOf("token"), cur = paramsOf("cursor"), sq = 100 * 3;
+  const tok = paramsOf("token", "medium"), cur = paramsOf("mouse", "medium"), sq = 100 * 3;
   const r = subjectBandPx(tok, sq, sq, 1080);
   assert.ok(r > tok.band * 1080, "the token's own radius is larger than the preset's at zoom 3");
   // every corner of the token is sharp (cocAt 0) with band = max(preset, floor)

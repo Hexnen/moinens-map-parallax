@@ -1,18 +1,23 @@
-// node dev/tiltshift-motion.mjs [clip ...] — the tilt-shift IN MOTION, offline (no Foundry server): short VP9 clips of every preset
-// and of the hand-over between them, rendered with the module's own three passes (scripts/tiltshift.mjs FRAG_BLUR / FRAG_MIX,
+// node dev/tiltshift-motion.mjs [clip ...] — the tilt-shift IN MOTION, offline (no Foundry server): short VP9 clips of every look
+// (source x strength) and of the hand-overs between them, rendered with the module's own three passes (scripts/tiltshift.mjs FRAG_BLUR / FRAG_MIX,
 // filter.mjs VS) in chrome-headless-shell (GPU, ANGLE D3D11) over a real map and its depth, like dev/tiltshift-preview.mjs.
 //
 // Deterministic: every frame is rendered at a fixed time step (1 / FPS s), never from the wall clock, so a clip has exactly
 // FPS frames per second, none dropped or doubled. The per-frame state is a twin of tiltshift.mjs update() / frame(): the
-// preset numbers eased over TRANS_MS (tiltshift-core mixParams), the focus point and the focal height following with light.mjs
+// look's numbers eased over TRANS_MS (tiltshift-core mixParams), the focus point and the focal height following with light.mjs
 // follow() (the target eased across a hand-over: tiltshift-core handoverTarget) and RACK_TAU (read from tiltshift.mjs). Camera pans and the cursor / token
 // paths are eased (no instant starts or stops).
 //
-// Output: dev/shots/tiltshift/motion-<clip>.webm (1280 x 720, 30 fps), stills of every 15th frame and of every hand-over in
-// dev/shots/tiltshift/frames/<clip>/, and dev/shots/tiltshift/frames/<clip>/trace.json: per frame the state (focus, focal height,
-// band, sigma, ...) and the mean luma difference to the previous frame (for spotting jumps). Needs ffmpeg on PATH.
-// Clips: miniature gentle cursor token cinematic switch zoom-<preset> (default: all). zoom-<preset>: max zoom (3 grid rows over
-// the screen) -> the overview -> back, the look following the zoom (tiltshift-core ZOOM_CURVES; GRID map px a square).
+// Output: <OUT>/motion-<clip>.webm (1280 x 720, 30 fps; OUT = dev/shots/tiltshift, or TM_OUT), stills of every 15th frame and of
+// every hand-over in <OUT>/frames/<clip>/, and <OUT>/frames/<clip>/trace.json: per frame the state (focus, focal height, band, sigma,
+// ...) and the mean luma difference to the previous frame (for spotting jumps); the summary line adds the largest per-frame step of
+// the focus point, the sharp zone and the blur. The vignette is drawn as tiltshift.mjs VIG_FRAG does (a multiply over the picture).
+// Needs ffmpeg on PATH.
+// Clips (default: all): miniature gentle cursor token cinematic switch zoom-<old preset> (the five old presets, as before);
+// source-camera source-mouse source-token (each source at the default strength), sources (Camera -> Mouse -> Token -> Camera at the
+// default strength), strengths (Gentle -> Medium -> Strong -> Cinematic -> Gentle, the source kept: Camera, then Mouse), both (source
+// and strength changed together). zoom-<id>: max zoom (3 grid rows over the screen) -> the overview -> back, the look following the
+// zoom (tiltshift-core ZOOM_CURVES; GRID map px a square).
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -22,14 +27,16 @@ import { VS } from "../scripts/filter.mjs";
 import { FRAG_BLUR, FRAG_MIX } from "../scripts/tiltshift.mjs";
 import { follow } from "../scripts/light.mjs";
 import * as core from "../scripts/tiltshift-core.mjs";
-const { PRESETS, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, handoverTarget, DEPTH_SHARE, QUALITY, TRANS_MS, ZOOM_TAU, ZOOM_ROWS, zoomRows, zoomScale } = core;
+const { SOURCES, LEGACY, TILT_STRENGTH_DEFAULT, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, handoverTarget, DEPTH_SHARE, QUALITY, TRANS_MS, ZOOM_TAU, ZOOM_ROWS, zoomRows, zoomScale } = core;
+/** A clip's look: an old preset id or "source.strength" -> {source, strength}; null = off. */
+const lookOf = (id) => (id ? LEGACY[id] ?? (([source, strength]) => ({ source, strength }))(id.split(".")) : null);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const W0 = path.resolve(HERE, "../../../worlds/invincible/maps");
 // (TM_MAP / TM_DEP: another map and its depth, e.g. a large one for the zoom clips: dev/proto/warehouse_src.png + warehouse_depth16.png)
 const MAP = process.env.TM_MAP ? path.resolve(process.env.TM_MAP) : path.join(W0, "industrial-yard.webp");
 const DEP = process.env.TM_DEP ? path.resolve(process.env.TM_DEP) : path.join(W0, "industrial-yard_depth.webp");
-const OUT = path.join(HERE, "shots", "tiltshift");
+const OUT = process.env.TM_OUT ? path.resolve(process.env.TM_OUT) : path.join(HERE, "shots", "tiltshift");
 const W = 1280, H = 720, FPS = 30, DT = 1 / FPS, ZOOM = 2.4, BATCH = 15, STILL_EVERY = 15;
 // map px a grid square (for the zoom: grid rows over the screen height, tiltshift-core zoomRows): ZOOM 2.4 = 12 rows, play
 const GRID = Number(process.env.TM_GRID) || H / (ZOOM * ZOOM_ROWS[2]);   // (TM_GRID: another map's own grid)
@@ -38,9 +45,9 @@ const GRID = Number(process.env.TM_GRID) || H / (ZOOM * ZOOM_ROWS[2]);   // (TM_
 const TS_SRC = fs.readFileSync(path.join(HERE, "../scripts/tiltshift.mjs"), "utf8");
 const constOf = (n) => { const m = TS_SRC.match(new RegExp(`const ${n} = ([0-9.]+);`)); if (!m) throw new Error(`${n} not found in tiltshift.mjs`); return Number(m[1]); };
 const RACK_TAU = constOf("RACK_TAU"), DILATE = constOf("DILATE");
-// the Polish preset names (lang/pl.json)
+// the Polish names (lang/pl.json): "Źródło · Siła"
 const PL = JSON.parse(fs.readFileSync(path.join(HERE, "../lang/pl.json"), "utf8"));
-const nameOf = (id) => PL[`MMPX.Tilt.Preset.${id ?? "off"}`] ?? id;
+const nameOf = (id) => { const l = lookOf(id); return l ? `${PL[`MMPX.Tilt.Source.${l.source}`]} · ${PL[`MMPX.Tilt.Strength.${l.strength}`]}` : PL["MMPX.Tilt.Source.off"]; };
 const dataUrl = (f) => `data:image/${path.extname(f).slice(1)};base64,${fs.readFileSync(f).toString("base64")}`;
 
 // ------------------------------------------------------------------ the page: GL set-up once, then render(frames) -> jpegs
@@ -128,9 +135,18 @@ const PAGE_INIT = async (VS, FB, FM, mapUrl, depUrl, W, H, quality) => {
       bind(0, input, "uSampler"); bind(2, t2, "uBlur");
       gl.uniform2f(U("uBlurTc"), 1, 1); gl.uniform4f(U("uBlurClamp"), 0.5 / bw, 0.5 / bh, 1 - 0.5 / bw, 1 - 0.5 / bh); gl.uniform2f(U("uBlurTexel"), 0.5 / bw, 0.5 / bh);
       gl.uniform1f(U("uSigma"), c.sigma); gl.uniform1f(U("uTexelPx"), 1 / q.scale);
-      gl.uniform1f(U("uSat"), c.sat); gl.uniform1f(U("uCon"), c.con); gl.uniform1f(U("uVig"), c.vig); gl.uniform2f(U("uCenter"), W / 2, H / 2); gl.uniform1f(U("uDiag"), Math.hypot(W, H) / 2);
+      gl.uniform1f(U("uSat"), c.sat); gl.uniform1f(U("uCon"), c.con);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.drawArrays(gl.TRIANGLES, 0, 6);
       ox.drawImage(cv, 0, 0);
+    }
+    // the vignette (tiltshift.mjs VIG_FRAG): 1 - vig x smoothstep(0.35, 1, r / half diagonal), multiplied over the whole picture
+    if (c.on && c.vig > 1e-4) {
+      const dg = Math.hypot(W, H) / 2, g = ox.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, dg);
+      for (let i = 0; i <= 24; i++) {
+        const x = i / 24, u = Math.max(0, Math.min(1, (x - 0.35) / 0.65)), v = Math.round(255 * (1 - c.vig * u * u * (3 - 2 * u)));
+        g.addColorStop(x, `rgb(${v},${v},${v})`);
+      }
+      ox.save(); ox.globalCompositeOperation = "multiply"; ox.fillStyle = g; ox.fillRect(0, 0, W, H); ox.restore();
     }
     if (c.cursor) pointer(c.cursor.x, c.cursor.y);
     if (c.label) label(c.label, c.sub ?? "");
@@ -151,19 +167,20 @@ const PAGE_INIT = async (VS, FB, FM, mapUrl, depUrl, W, H, quality) => {
 // ------------------------------------------------------------------ the module's per-frame state (twin of tiltshift.mjs)
 
 /**
- * tiltshift.mjs update() + frame() at a fixed step: setPreset(id) at time `now` (ms), step(now, target) once per frame. target(kind) ->
+ * tiltshift.mjs update() + frame() at a fixed step: setPreset(id: old preset | "source.strength" | null) at time `now` (ms), step(now, target) once per frame. target(kind) ->
  * {x, y, h} in screen px / depth units (h null = the ground). Returns the shader inputs, or {on: false} while detached.
  */
 function makeTilt(ground) {
-  const st = { id: null, cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, lastT: 0, attached: false, zl: null, zs: {} };
+  const st = { id: null, source: null, cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, lastT: 0, attached: false, zl: null, zs: {} };
   return {
     st,
     setPreset(id, now) {
       if (id === st.id) return;
-      const to = id ? paramsOf(id) : null;
+      const look = lookOf(id), to = look ? paramsOf(look.source, look.strength) : null;
       const shown = st.cur ? { ...st.cur } : to ? neutralOf(to) : null;
       st.id = id;
-      st.fromKind = st.attached ? st.kind : ((to ? PRESETS[id].follow : null) ?? "centre");
+      if (to) st.source = look.source;
+      st.fromKind = st.attached ? st.kind : ((to ? SOURCES[look.source].follow : null) ?? "centre");
       if (!to) {
         if (!st.attached) { st.cur = null; return; }
         st.from = shown; st.to = neutralOf(shown); st.t0 = now; st.off = true;
@@ -180,7 +197,7 @@ function makeTilt(ground) {
       st.cur = mixParams(st.from, st.to, t, st.cur ?? {});
       if (t >= 1 && st.off) { st.attached = false; st.cur = null; st.off = false; return { on: false }; }
       const c = st.cur;
-      const kind = (st.off ? null : PRESETS[st.id]?.follow) ?? "centre";
+      const kind = (st.off ? null : SOURCES[st.source]?.follow) ?? "centre";
       st.kind = kind;
       let tg = targetOf(kind);
       if (t < 1 && st.fromKind !== kind) tg = handoverTarget(targetOf(st.fromKind), tg, t, ground);
@@ -286,6 +303,23 @@ function clips(info) {
       cursor: id === "cursor" ? () => ({ x: mc.x + GRID * 0.6, y: mc.y - GRID * 0.4 }) : null,
       token: id === "token" ? walkPath([{ x: mc.x - GRID, y: mc.y }, { x: mc.x + GRID, y: mc.y + GRID * 0.5 }], 1, zSecs - 1) : null };
   }
+  // the two choices apart (owner 2026-12-06): each source at the default strength; source switching; strength switching; both at once
+  const D = TILT_STRENGTH_DEFAULT, L = (src, str = D) => `${src}.${str}`;
+  C["source-camera"] = { secs: 8, view: pan(8, { vx: 24, vy: 660 }, { vx: 4, vy: 160 }), schedule: [[-1, L("camera")]], sub: "Źródło Kamera: przesuwanie kamery" };
+  C["source-mouse"] = { secs: 10, view: fixed(14, 150), schedule: [[-1, L("mouse")]], cursor: cur, sub: "Źródło Mysz: ostrość za kursorem" };
+  C["source-token"] = { secs: 10, view: fixed(14, 470), schedule: [[-1, L("token")]], token: tok, sub: "Źródło Token: ostrość za tokenem" };
+  // the cursor and the token both move all the time, slowly, the camera stays; each choice held 2 s (the 0.7 s hand-over, then 1.3 s still)
+  const step = 2.0, lead = 0.8, both = (ids) => [[-1, ids[0]], ...ids.slice(1).map((id, i) => [lead + i * step, id])];
+  const curB = legsPath([{ x: 210, y: 250 }, { x: 150, y: 205 }, { x: 300, y: 320 }, { x: 395, y: 300 }, { x: 260, y: 380 }, { x: 120, y: 330 }, { x: 300, y: 230 }, { x: 200, y: 280 }], 1.3, 0.5, 0.12, 0.3);
+  const tokB = walkPath([{ x: 330, y: 215 }, { x: 305, y: 260 }, { x: 275, y: 310 }, { x: 255, y: 360 }, { x: 240, y: 395 }, { x: 215, y: 360 }], 0.2, 12.5);
+  const srcIds = [L("camera"), L("mouse"), L("token"), L("camera"), L("token"), L("mouse"), L("camera")];
+  C.sources = { secs: lead + (srcIds.length - 1) * step + 1.2, view: fixed(14, 150), schedule: both(srcIds), cursor: curB, token: tokB, sub: "Zmiana źródła (siła Łagodna, 700 ms)" };
+  const strIds = ["gentle", "medium", "strong", "cinematic", "gentle"];
+  const strSched = [...strIds.map((x) => L("camera", x)), ...strIds.slice(1).map((x) => L("mouse", x))];
+  C.strengths = { secs: lead + (strSched.length - 1) * step + 1.2, view: fixed(14, 150), schedule: both(strSched), cursor: curB, token: tokB, sub: "Zmiana siły (źródło: Kamera, potem Mysz; 700 ms)" };
+  const bothIds = [L("camera", "gentle"), L("mouse", "strong"), L("token", "cinematic"), L("camera", "medium"), L("token", "gentle"), L("mouse", "cinematic"), L("camera", "gentle")];
+  C.both = { secs: lead + (bothIds.length - 1) * step + 1.2, view: fixed(14, 150), schedule: [[0, null], ...both(bothIds).map(([t, id], i) => [i ? t : 0.4, id]), [lead + (bothIds.length - 1) * step + 0.3, null]],
+    cursor: curB, token: tokB, sub: "Źródło i siła naraz, włącz / wyłącz (700 ms)" };
   return C;
 }
 
@@ -354,7 +388,7 @@ try {
       const u = tilt.step(now, targetOf, zoom);
       const c = { ...u, vx: view.vx, vy: view.vy, zoom, cursor: curM ? toScr(curM) : null, token: tokM ? { ...tokM, r: 11 } : null,
         label: nameOf(tilt.st.id), sub: clip.subOf ? clip.subOf(u) : clip.sub };
-      trace.push({ i, t: +tSec.toFixed(4), id: tilt.st.id, on: u.on, fx: u.fx, fy: u.fy, fh: u.fh, fhT: u.fhTarget, band: u.band, ramp: u.ramp, sigma: u.sigma, rows: u.rows, zoom, spot: u.spot, tau: u.tau,
+      trace.push({ i, t: +tSec.toFixed(4), id: tilt.st.id, on: u.on, vig: u.vig, fx: u.fx, fy: u.fy, fh: u.fh, fhT: u.fhTarget, band: u.band, ramp: u.ramp, sigma: u.sigma, rows: u.rows, zoom, spot: u.spot, tau: u.tau,
         vx: view.vx, vy: view.vy, cx: c.cursor?.x, cy: c.cursor?.y });
       batch.push({ i, c });
       if (batch.length >= BATCH) await flush();
@@ -370,6 +404,10 @@ try {
       if (d[i] > Math.max(1.0, 2.5 * med)) jumps.push(`${i}: ${d[i].toFixed(2)} (neighbours ${med.toFixed(2)})`);
     }
     const mx = Math.max(...d.slice(1));
+    // the largest per-frame step of the focus point (px), the sharp zone (px) and the blur (sigma px), and of the vignette, while on
+    const stepOf = (k) => Math.max(0, ...trace.slice(1).map((x, j) => (x.on && trace[j].on && Number.isFinite(x[k]) && Number.isFinite(trace[j][k]) ? Math.abs(x[k] - trace[j][k]) : 0)));
+    const fStep = Math.max(0, ...trace.slice(1).map((x, j) => (x.on && trace[j].on ? Math.hypot(x.fx - trace[j].fx, x.fy - trace[j].fy) : 0)));
+    console.log(`${name} steps per frame: focus ${fStep.toFixed(1)} px, band ${stepOf("band").toFixed(1)} px, sigma ${stepOf("sigma").toFixed(2)} px, vignette ${stepOf("vig").toFixed(3)}`);
     console.log(`${name}: ${n} frames -> ${path.relative(HERE, file)} (${(fs.statSync(file).size / 1e6).toFixed(2)} MB); luma diff mean ${(d.slice(1).reduce((a, z) => a + z, 0) / (n - 1)).toFixed(2)} max ${mx.toFixed(2)}; jumps: ${jumps.length ? jumps.join(", ") : "none"}`);
   }
   s.close();

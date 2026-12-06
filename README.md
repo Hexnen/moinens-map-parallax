@@ -4,7 +4,7 @@ Depth effects for whole scene maps in Foundry VTT v14, per client (nothing is sy
 
 - **Parallax**: the background leans with the camera. Ground pixels never move, so tokens, walls, grid and fog stay aligned; roofs and crates lean away from the middle of the screen as you pan and zoom. The lean is one camera over the whole screen: zooming in strengthens it until the screen's corner leans the **Maximum lean**, and from there it holds (the strength is lowered for the whole screen, never clamped pixel by pixel, so there is no magnifying lens in the middle of the screen).
 - **Cursor light**: each person's own pointer lights the map from its depth (shading, soft shadows, an optional surface texture).
-- **Tilt-shift**: a miniature / selective-focus look with several presets (below).
+- **Tilt-shift**: a miniature / selective-focus look: a source of the focus and a strength, chosen apart (below).
 
 Requires **Moinen's AI Gen** (its shared parallax ray search, PNG code and worker client). A scene needs a depth map (white = high, black = low) for the parallax and the light; the tilt-shift works on any scene and uses the depth map when there is one.
 
@@ -12,46 +12,54 @@ Requires **Moinen's AI Gen** (its shared parallax ray search, PNG code and worke
 
 A sharp band (or spot) of focus; the rest of the scene is blurred more the farther it is from it, as in a photo of a model town taken with a tilted lens. With a depth map the blur also follows height: the camera looks down at the table at a slant, so on the near side of the band (below it on screen) raised things blur first, on the far side (above it) they come into focus, and a tall building standing in the band itself softens.
 
-### Presets
+### Source and strength
 
-| Preset (en / pl) | Focus | Character |
-|---|---|---|
-| Miniature / Miniatura | narrow horizontal band, stays in the middle of the screen (follows the camera) | strong blur above and below, richer colours and contrast, a faint vignette: the classic toy-town photo |
-| Gentle / Łagodny | wide horizontal band in the middle | light blur only towards the top and bottom edges, colours unchanged: meant to stay on for whole sessions |
-| Cursor / Kursor | horizontal band that follows each person's own pointer | rack focus: the focal plane moves to the height of what you point at (a roof or the street below it) |
-| Token / Token | an oval around your token (the one you control, else your character's token; without one, the middle of the screen) | the oval glides after the token and focuses at the token's height; switching tokens racks the focus over |
-| Cinematic / Kinowy | narrow band slanted by 15 degrees, in the middle | wide horizontal blur with glowing highlights (bokeh), muted colours, a dark vignette: openings and cutscenes |
+Two separate choices (since 2026-12-06; before, five presets mixed them).
 
-Every change eases: switching on or off, from one preset to another, the focus point following the cursor or a token, and the focal height.
+| Source (en / pl) | The sharp zone |
+|---|---|
+| Camera / Kamera | a horizontal band across the middle of the screen: it stays there as the camera moves |
+| Mouse / Mysz | a horizontal band that follows each person's own pointer; rack focus: the focal plane moves to the height of what you point at (a roof or the street below it) |
+| Token / Token | an oval around your token (the one you control, else your character's token; without one, the middle of the screen); it glides after the token and focuses at the token's height; switching tokens racks the focus over |
 
-Under a moving camera: a focus on the map (the Token oval) moves with the map when you pan or zoom, so it never trails behind its token; the Cursor band stays on your pointer, which keeping still under a keyboard pan or a wheel zoom keeps the band still too. A token that leaves the screen leaves the oval waiting at the edge. The sharp zone never gets smaller than the token it holds: zoomed in close (zoom 3) the whole token stays sharp.
+| Strength (en / pl) | Look |
+|---|---|
+| Gentle / Łagodna | a wide sharp zone, light blur only towards the edges, colours unchanged: meant to stay on for whole sessions (the default) |
+| Medium / Średnia | a narrower sharp zone, a clear blur, slightly richer colours |
+| Strong / Mocna | the classic toy-town photo: a narrow sharp zone, strong blur above and below, richer colours and contrast, a faint vignette |
+| Cinematic / Kinowa | a narrow band slanted by 15 degrees, a wide horizontal blur with glowing highlights (bokeh), muted colours, a dark vignette: openings and cutscenes |
 
-A preset's vignette darkens the whole screen, not only the map: the padding, the margin past it (Moinen's Map Edge Glow draws there, when it is on) and the fog all darken the same way, so no step shows at the map's edge when you zoom out. The grid, token borders, bars and names, rulers and the UI stay as they are.
+Any source goes with any strength. The Token oval is a little larger than a band of the same strength (x 1.3 its half-width) so it holds as much of the scene. The old presets are read as: Miniature = Camera + Strong, Gentle = Camera + Gentle, Cursor = Mouse + Medium, Token = Token + Medium, Cinematic = Camera + Cinematic (a world or scene that stored one keeps its look; the GM's client rewrites the stored values once at start).
+
+Every change eases (0.7 s): switching on or off, another source (the focus glides from where it was to the new one: the middle, the pointer or the token), another strength, both at once, the focus point following the cursor or a token, and the focal height.
+
+Under a moving camera: a focus on the map (the Token oval) moves with the map when you pan or zoom, so it never trails behind its token; the Mouse band stays on your pointer, which keeping still under a keyboard pan or a wheel zoom keeps the band still too. A token that leaves the screen leaves the oval waiting at the edge. The sharp zone never gets smaller than the token it holds: zoomed in close (zoom 3) the whole token stays sharp.
+
+A strength's vignette (Strong faintly, Cinematic darkly) darkens the whole screen, not only the map: the padding, the margin past it (Moinen's Map Edge Glow draws there, when it is on) and the fog all darken the same way, so no step shows at the map's edge when you zoom out. The grid, token borders, bars and names, rulers and the UI stay as they are.
 
 ### Following the zoom
 
-The look follows how far the camera is (an artistic choice, not optics). Far out, over the whole map, it is the full miniature: a narrower band and a stronger blur. At the zoom people play at it is the preset as described above. Zoomed in close the band widens and the blur fades to almost nothing at Foundry's maximum zoom, so it reads as a focus on the scene, not a blurred screen. Cinematic changes only a little (it is for openings, not play).
+The look follows how far the camera is (an artistic choice, not optics). Far out, over the whole map, it is the full miniature: a narrower band and a stronger blur. At the zoom people play at it is the strength as described above. Zoomed in close the band widens and the blur fades to almost nothing at Foundry's maximum zoom, so it reads as a focus on the scene, not a blurred screen. Cinematic changes only a little (it is for openings, not play).
 
-Distance is measured in **grid squares seen over the screen height**, so it means the same on every scene, grid size and screen: Foundry's maximum zoom always shows 3 squares, its default view about 22 on a 1080 px screen. The band, the ramp and the blur are multiplied by each preset's curve (smooth and monotone through the anchors, flat past both ends):
+Distance is measured in **grid squares seen over the screen height**, so it means the same on every scene, grid size and screen: Foundry's maximum zoom always shows 3 squares, its default view about 22 on a 1080 px screen. The band, the ramp and the blur are multiplied by each strength's curve, the same for every source (smooth and monotone through the anchors, flat past both ends):
 
 | Squares over the screen height | 3 (max zoom) | 6 | 12 (play) | 24+ (overview) |
 |---|---|---|---|---|
-| Miniature: band / blur | x4 / x0.1 | x1.9 / x0.5 | x1 / x1 | x0.75 / x1.3 |
-| Gentle | x2.4 / x0.15 | x1.5 / x0.55 | x1 / x1 | x0.85 / x1.25 |
-| Cursor | x3.5 / x0.12 | x1.8 / x0.5 | x1 / x1 | x0.8 / x1.25 |
-| Token | x2.4 / x0.15 | x1.5 / x0.55 | x1 / x1 | x0.85 / x1.2 |
+| Gentle: band / blur | x2.4 / x0.15 | x1.5 / x0.55 | x1 / x1 | x0.85 / x1.25 |
+| Medium | x3 / x0.12 | x1.7 / x0.52 | x1 / x1 | x0.8 / x1.27 |
+| Strong | x4 / x0.1 | x1.9 / x0.5 | x1 / x1 | x0.75 / x1.3 |
 | Cinematic | x1.4 / x0.75 | x1.15 / x0.9 | x1 / x1 | x1 / x1.05 |
 
-A wheel step (a 5% jump of the picture) is glided over 0.2 s; an animated pan, a camera client's moves and a hand-over between presets stay smooth too (the curves ease with the rest of the preset). The world setting **"Tilt-shift follows the zoom"** (default on) and the scene's **"Follows the zoom"** (Parallax tab: *As in the world*, *On*, *Off*) keep a constant look instead; switching fades over 0.7 s.
+A wheel step (a 5% jump of the picture) is glided over 0.2 s; an animated pan, a camera client's moves and a hand-over to another source or strength stay smooth too (the curves ease with the rest of the look). The world setting **"Tilt-shift follows the zoom"** (default on) and the scene's **"Follows the zoom"** (Parallax tab: *As in the world*, *On*, *Off*) keep a constant look instead; switching fades over 0.7 s.
 
 ### Camera clients (virtual cursor)
 
-A client that nobody moves the mouse on (moinens-obs-director's **Kamera**, a recording player browser) can hand this module the subject of its current shot. Its pointer then becomes **virtual**: an invisible hand that travels to the subject on an eased path when the shot changes (from wherever it is, never jumping), then stays on it with a short lag while it walks; it rides with the map when the camera pans or zooms, and keeps its place on the screen across a cut. Everything here that follows a pointer takes the hand: the **cursor light** and its surface texture, the **Cursor** preset's band and the **Token** preset's oval (which then holds the whole subject and focuses at its height: the tokens' mean). The centre presets (Miniature, Gentle, Cinematic) are unchanged: the camera already frames the action in the middle. Nothing is drawn, and Foundry's own pointer (hover, the cursor other users see) is never touched. Without a subject (the director's take-over) the hand goes to the middle of the screen.
+A client that nobody moves the mouse on (moinens-obs-director's **Kamera**, a recording player browser) can hand this module the subject of its current shot. Its pointer then becomes **virtual**: an invisible hand that travels to the subject on an eased path when the shot changes (from wherever it is, never jumping), then stays on it with a short lag while it walks; it rides with the map when the camera pans or zooms, and keeps its place on the screen across a cut. Everything here that follows a pointer takes the hand: the **cursor light** and its surface texture, the **Mouse** source's band and the **Token** source's oval (which then holds the whole subject and focuses at its height: the tokens' mean). The **Camera** source is unchanged: the camera already frames the action in the middle. On a Kamera client Mouse and Token therefore both focus on the shot's subject (a band through it, or an oval around it); the strength is the same choice as everywhere. Nothing is drawn, and Foundry's own pointer (hover, the cursor other users see) is never touched. Without a subject (the director's take-over) the hand goes to the middle of the screen.
 
 ### Who controls it
 
-- **World setting "Tilt-shift"** (GM): the preset every scene uses, default **Gentle**.
-- **Scene configuration, Parallax tab, "Tilt-shift"** (GM): *As in the world*, *Off* or any preset. The choice is shown at once on the GM's own screen (live preview) and saved with the scene.
+- **World settings "Tilt-shift: source"** (*Off*, *Camera*, *Mouse*, *Token*; default **Camera**) and **"Tilt-shift: strength"** (*Gentle*, *Medium*, *Strong*, *Cinematic*; default **Gentle**) (GM): what every scene uses.
+- **Scene configuration, Parallax tab, Tilt-shift: "Source"** (*As in the world*, *Off* or a source) and **"Strength"** (*As in the world* or a strength) (GM): each one on its own, so a scene can keep the world's source and change only the strength, or the other way round. The choice is shown at once on the GM's own screen (live preview) and saved with the scene.
 - **World setting "Tilt-shift follows the zoom"** (GM): default **on**; **scene configuration, Parallax tab, "Follows the zoom"**: *As in the world*, *On* or *Off* (see *Following the zoom*).
 - **World setting "Players may turn the tilt-shift off"** (GM): default **on**.
 - **Client setting "Turn the tilt-shift off for me"**: for a GM always, for players only while the GM allows it.
@@ -65,9 +73,9 @@ The tilt-shift is one filter on Foundry's primary canvas group, after this modul
 
 `game.modules.get("moinens-map-parallax").api.tiltShift`:
 
-- `presets`: the preset ids (`miniature`, `gentle`, `cursor`, `token`, `cinematic`).
-- `status()`: what this client shows now (`preset`, `why` it is off, `focus`, `focusHeight`, `sigma`, `band`, `ramp`, `zoom` {`on`, `weight`, `rows`, `band`, `ramp`, `blur`}, `quality`, ...).
-- `preview(id)`: this client only, never saved: show preset `id` (or `"off"`) whatever the world and scene say; `preview(null)` goes back to them.
+- `sources`: `camera`, `mouse`, `token`; `strengths`: `gentle`, `medium`, `strong`, `cinematic`; `presets`: the old preset ids (`miniature`, `gentle`, `cursor`, `token`, `cinematic`), still taken by `preview`.
+- `status()`: what this client shows now (`source`, `strength`, `preset` = `"source.strength"`, `why` it is off, `focus`, `focusHeight`, `sigma`, `band`, `ramp`, `zoom` {`on`, `weight`, `rows`, `band`, `ramp`, `blur`}, `quality`, ...).
+- `preview(source, strength)`: this client only, never saved, whatever the world and scene say: `preview("mouse", "strong")`, one of them alone `preview({ strength: "cinematic" })` (the other as the world and scene have it), `preview("off")`, an old preset `preview("miniature")`; `preview(null)` goes back to them.
 
 `game.modules.get("moinens-map-parallax").api`:
 

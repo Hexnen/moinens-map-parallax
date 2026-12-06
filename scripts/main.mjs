@@ -880,11 +880,11 @@ Hooks.once("init", () => {
   mod.api = {
     /** Read-only surface API for other modules (surface.mjs): heights, shifts, a per-frame hook. */
     surface: surface.api,
-    /** Tilt-shift (tiltshift.mjs): presets, status(), preview(id) on this client only. */
+    /** Tilt-shift (tiltshift.mjs): sources, strengths, status(), preview(source, strength) on this client only. */
     tiltShift: tilt.api,
     /**
      * A camera client (moinens-obs-director's Kamera) gives its shot's subject: fn() -> null | {key, x, y, w?, h?, tokens?} (scene px).
-     * While set, this client's pointer is virtual (virtual-cursor.mjs): the cursor light, the tilt-shift's Cursor and Token presets
+     * While set, this client's pointer is virtual (virtual-cursor.mjs): the cursor light, the tilt-shift's Mouse and Token sources
      * follow a hand that moves to the subject. subject(null) = the real pointer again. -> true when set.
      */
     subject: (fn, who) => hand.set(fn, who),

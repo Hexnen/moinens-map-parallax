@@ -7,7 +7,7 @@
 import { startHeadless, closeBrowser, session, firstPage, exeOf } from "../../moinen-maps/dev/lib/browser.mjs";
 import { VS } from "../scripts/filter.mjs";
 import { FRAG_BLUR, FRAG_MIX } from "../scripts/tiltshift.mjs";
-import { PRESET_IDS, paramsOf, cocAt, axisOf, DEPTH_SHARE } from "../scripts/tiltshift-core.mjs";
+import { SOURCE_IDS, STRENGTH_IDS, lookId, paramsOf, cocAt, axisOf, DEPTH_SHARE } from "../scripts/tiltshift-core.mjs";
 
 const W = 160, H = 90, D = 32;   // the target (screen px) and the depth (texels, covering the whole target)
 const depthAt = (x, y) => { const tx = Math.floor((x / W) * D), ty = Math.floor((y / H) * D); return tx >= 12 && tx < 20 && ty >= 4 && ty < 28 ? 200 : 51; };
@@ -70,8 +70,9 @@ const PAGE = async (VS, FRAG_BLUR, FRAG_MIX, cases, W, H, D, depth) => {
 
 const depth = []; for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) depth.push(depthAt((x + 0.5) * W / D, (y + 0.5) * H / D));
 const cases = [];
-for (const id of PRESET_IDS) for (const withDepth of [false, true]) {
-  const p = paramsOf(id), ax = axisOf(p.angle), fh = withDepth && p.fh ? 200 / 255 : 51 / 255;
+// every look: each source x each strength
+for (const src of SOURCE_IDS) for (const str of STRENGTH_IDS) for (const withDepth of [false, true]) {
+  const id = lookId(src, str), p = paramsOf(src, str), ax = axisOf(p.angle), fh = withDepth && p.fh ? 200 / 255 : 51 / 255;
   cases.push({ id, withDepth, p, fx: W * 0.45, fy: H * 0.55, ax: ax.x, ay: ax.y, band: p.band * H, ramp: p.ramp * H, spot: p.spot, aspect: p.aspect,
     depthK: withDepth ? p.depth * DEPTH_SHARE * H : 0, fh });
 }

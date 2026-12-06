@@ -52,7 +52,7 @@ export async function run({ b, opts, log }) {
   await view(G, HOME);
   log(`gm on ${HOME}: ${JSON.stringify(await mpxLive(G))}`);
   // the world's and the scene's values now (put back at the end)
-  const saved = await G.ev(`return { world: game.settings.get("${MPX}", "tiltShift"), optOut: game.settings.get("${MPX}", "tiltShiftOptOut"),
+  const saved = await G.ev(`return { world: game.settings.get("${MPX}", "tiltShift"), strength: game.settings.get("${MPX}", "tiltShiftStrength"), optOut: game.settings.get("${MPX}", "tiltShiftOptOut"),
     flag: canvas.scene.flags?.["${MPX}"]?.tiltShift ?? null, active: game.scenes.active?.name ?? null, quality: game.settings.get("${MPX}", "quality") };`);
   log(`saved ${JSON.stringify(saved)}`);
   // TS_ENABLE=<module id>: switch that module on in the lane world (the next run's pages load it; lane-prep down restores the world)
@@ -61,7 +61,7 @@ export async function run({ b, opts, log }) {
     await G.close(); return { results: {}, tilt: out };
   }
   const restore = async () => {
-    await G.ev(`await game.settings.set("${MPX}", "tiltShift", ${JSON.stringify(saved.world)}); await game.settings.set("${MPX}", "tiltShiftOptOut", ${saved.optOut});
+    await G.ev(`await game.settings.set("${MPX}", "tiltShiftStrength", ${JSON.stringify(saved.strength)}); await game.settings.set("${MPX}", "tiltShift", ${JSON.stringify(saved.world)}); await game.settings.set("${MPX}", "tiltShiftOptOut", ${saved.optOut});
       const s = game.scenes.getName(${JSON.stringify(HOME)}); ${saved.flag === null ? `await s.update({ "flags.${MPX}.-=tiltShift": null });` : `await s.setFlag("${MPX}", "tiltShift", ${JSON.stringify(saved.flag)});`}
       await game.settings.set("${MPX}", "quality", ${JSON.stringify(saved.quality)}); game.modules.get("${MPX}").api.tiltShift.preview(null);
       ${saved.active ? `if (game.scenes.active?.name !== ${JSON.stringify(saved.active)}) await game.scenes.getName(${JSON.stringify(saved.active)})?.activate();` : ""} return 1;`).catch((e) => log(`restore failed ${e.message}`));
@@ -397,7 +397,7 @@ const mmp = game.modules.get("moinen-maps")?.api?.presets; for (const id of ${JS
     if (only.includes("player")) {
       if (!uid("Test Gracz 1")) log("player: no Test Gracz 1");
       else {
-        await G.ev(`await game.scenes.getName(${JSON.stringify(HOME)}).activate(); await game.settings.set("${MPX}", "tiltShift", "miniature"); await game.settings.set("${MPX}", "tiltShiftOptOut", true);
+        await G.ev(`await game.scenes.getName(${JSON.stringify(HOME)}).activate(); await game.settings.set("${MPX}", "tiltShiftStrength", "strong"); await game.settings.set("${MPX}", "tiltShift", "camera"); await game.settings.set("${MPX}", "tiltShiftOptOut", true);
           await canvas.scene.update({ "flags.${MPX}.-=tiltShift": null }); return 1;`);
         const P = new Page(b, await newContext(b), "player"); await P.open();
         await P.join(`http://127.0.0.62:${port}`, uid("Test Gracz 1"));

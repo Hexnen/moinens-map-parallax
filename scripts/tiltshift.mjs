@@ -1,4 +1,5 @@
-// Tilt-shift (miniature / selective focus) on the whole scene, per client. Presets and the model: tiltshift-core.mjs.
+// Tilt-shift (miniature / selective focus) on the whole scene, per client. The two choices (source of the focus, strength of the
+// look), the old presets and the model: tiltshift-core.mjs.
 //
 // Where: one filter on canvas.primary (Foundry's PrimaryCanvasGroup, a CachedContainer): what it renders into its texture is the
 // map (with this module's parallax and light), tiles, drawings, tokens' images, weather and every other module's primary-group
@@ -7,22 +8,25 @@
 // drawn by other groups and stay sharp.
 // How: three passes, all in the filter's apply: (1) at half (light quality: quarter) resolution, horizontal blur with the blur size
 // of every pixel computed here (focus band / spot, the map's height there); (2) vertical blur, the blur size kept in alpha; both weigh
-// each tap by what is drawn there (FRAG_BLUR: no dark seam where primary is empty past the map); (3) at full resolution, the sharp picture and the blurred one mixed by that size, plus the preset's colour (saturation, contrast).
+// each tap by what is drawn there (FRAG_BLUR: no dark seam where primary is empty past the map); (3) at full resolution, the sharp picture and the blurred one mixed by that size, plus the strength's colour (saturation, contrast).
 // The vignette is not in that filter: it darkens the WHOLE screen (owner 2026-12-04), so it is a multiply quad over the board
 // (VignetteQuad below), the rendered group's child right under the interface: over primary, the lighting, the fog and anything
 // another module draws outside primary (moinens-map-edge-glow's margin past the canvas rectangle and over the fog), under the
 // grid, token borders / bars / names, rulers and the HTML UI. Nothing is darkened twice: primary's filter has no vignette. Highlights can weigh more in the blur (bokeh glows), the horizontal blur can be wider (anamorphic).
+// Settings: world source (off / Camera / Mouse / Token) and strength (Gentle / Medium / Strong / Cinematic), each overridden per scene
+// (Parallax tab); old stored presets are read as they are and rewritten once by the GM at ready (migrate()).
 // Programs: linked in the background by the shared moinen-glwarm warm-up (filter.mjs warmProgram) before the filter goes on.
-// Every change (preset, on / off, scene, focus) eases: the numbers over TRANS_MS, the focus point and its height follow smoothly.
+// Every change (source, strength, on / off, scene, focus) eases: the numbers over TRANS_MS, the focus point and its height follow smoothly.
 import { VS, warmProgram } from "./filter.mjs";
 import { follow } from "./light.mjs";
 import { screenToUv } from "./tiles.mjs";
 import { settingGet } from "./sync/settings.mjs";
 import { esc } from "./util.mjs";
 import {
-  TILT_FLAG, TILT_KEY, TILT_DEFAULT, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY, MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, PRESETS, PRESET_IDS, WORLD_CHOICES,
-  SCENE_CHOICES, decideTilt, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease, handoverTarget, subjectBandPx,
-  TILT_ZOOM_FLAG, TILT_ZOOM_KEY, ZOOM_CHOICES, ZOOM_TAU, zoomRows, zoomScale, zoomChoice, decideZoom
+  TILT_FLAG, TILT_KEY, TILT_DEFAULT, TILT_STRENGTH_FLAG, TILT_STRENGTH_KEY, TILT_STRENGTH_DEFAULT, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY,
+  MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, SOURCES, SOURCE_IDS, STRENGTHS, STRENGTH_IDS, LEGACY, LEGACY_IDS, WORLD_CHOICES, SCENE_CHOICES, SCENE_STRENGTHS,
+  decideTilt, worldChoice, lookId, migrateWorld, migrateSceneFlag, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease,
+  handoverTarget, subjectBandPx, TILT_ZOOM_FLAG, TILT_ZOOM_KEY, ZOOM_CHOICES, ZOOM_TAU, zoomRows, zoomScale, zoomChoice, decideZoom
 } from "./tiltshift-core.mjs";
 import { apply, unapply, carry, clampToScreen, stageMatrix, copyM, rebase, CUT_SHARE, EDGE_SHARE } from "./virtual-cursor-core.mjs";
 
@@ -127,7 +131,7 @@ void main(void){
   fragColor = vec4(wa > 0.0 ? acc / wa : vec3(0.0), uFirst > 0.5 ? wa / ws : k);
 }`;
 
-/** Pass 3: sharp and blurred mixed by the blur size, then the preset's colour. */
+/** Pass 3: sharp and blurred mixed by the blur size, then the strength's colour. */
 export const FRAG_MIX = `#version 300 es
 precision highp float;
 in vec2 vTextureCoord;
@@ -182,30 +186,37 @@ void main() {
  * frameState() = the parallax's per-frame lean, heightAt(x, y) / tokenHeight(t) / tokenShift(t) = api.surface's, rawFlag(scene) =
  * the scene's flag with the scene configuration's unsaved values on top, depthNeed(why) = our need of the depth may have changed (main.mjs
  * decides for all the depth's readers whether a depth-only view starts, stays or goes),
- * hand = the virtual cursor (virtual-cursor.mjs; optional): while a camera client's subject provider is set, the Cursor preset
- * follows its hand and the Token preset its subject.
+ * hand = the virtual cursor (virtual-cursor.mjs; optional): while a camera client's subject provider is set, the Mouse source
+ * follows its hand and the Token source its subject.
  */
 export function createTiltShift(deps) {
   const MOD = deps.MODULE_ID;
   const get = (k, d) => settingGet(k, d, MOD);
   let quality = QUALITY.full;
-  let override;                  // api.tiltShift.preview(id): this client only, not saved (undefined = none)
+  let override;                  // api.tiltShift.preview(): this client only, not saved (undefined = none, null = off, else {source?, strength?})
   let filter = null, blurF = null, vig = null, linked = false, linkP = null;
   // the live state: the shown parameters (eased from `from` to `to` since t0), the focus point and its height, the fade of the depth
   // (zoom: the GM's switch (zoomOn), ln of the rows seen now, followed (zl), the switch's eased weight (zw); tiltshift-core.mjs)
-  const st = { id: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null, prevM: null, tgPrev: null,
+  const st = { id: null, source: null, strength: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null, prevM: null, tgPrev: null,
     zoomOn: true, zl: null, zw: null, zs: {} };
   const fs = { on: false };      // this frame's uniforms (prerender)
   const stats = { applies: 0, cpuMs: 0, attaches: 0, detaches: 0 };
 
+  /** Has the world a stored strength (worldChoice: an old world holds a preset id in the source setting, "token" included)? */
+  function strengthStored() {
+    try { const w = game.settings.storage?.get?.("world"); return typeof w?.getSetting !== "function" || !!w.getSetting(`${MOD}.${TILT_STRENGTH_KEY}`); } catch { return true; }
+  }
   function decision(scene = canvas?.scene) {
-    const d = decideTilt({ world: get(TILT_KEY, TILT_DEFAULT), flag: deps.rawFlag(scene), isGM: !!game.user?.isGM, optOut: get(TILT_OPT_OUT_KEY, true) !== false,
-      clientOff: get(TILT_OFF_KEY, false) === true });
-    if (override !== undefined) return override ? { id: override, why: "" } : { id: null, why: "client" };
-    return d;
+    const d = decideTilt({ world: get(TILT_KEY, TILT_DEFAULT), strength: get(TILT_STRENGTH_KEY, TILT_STRENGTH_DEFAULT), strengthStored: strengthStored(),
+      flag: deps.rawFlag(scene), isGM: !!game.user?.isGM, optOut: get(TILT_OPT_OUT_KEY, true) !== false, clientOff: get(TILT_OFF_KEY, false) === true });
+    if (override === undefined) return d;
+    if (override === null) return { ...d, id: null, why: "client" };
+    // (a preview of one choice alone: the other as the world and scene have it; a source while they say off: Camera)
+    const source = override.source ?? (d.source === "off" ? TILT_DEFAULT : d.source), strength = override.strength ?? d.strength;
+    return { id: lookId(source, strength), source, strength, why: "" };
   }
   /** Should the parallax load the scene's depth for the tilt-shift alone (main.mjs start: a view for the depth only)? */
-  const wantsDepth = (scene = canvas?.scene) => { const id = decision(scene).id; return !!id && PRESETS[id].depth > 0; };
+  const wantsDepth = (scene = canvas?.scene) => { const d = decision(scene); return !!d.id && STRENGTHS[d.strength].depth > 0; };
 
   // ------------------------------------------------------------------ programs and the filter
 
@@ -246,7 +257,7 @@ export function createTiltShift(deps) {
     vig.name = "moinens-map-parallax-vignette";
   }
 
-  /** The vignette quad this frame: right under the interface group (see the header), shown only while the preset darkens. */
+  /** The vignette quad this frame: right under the interface group (see the header), shown only while the look darkens. */
   function vignette(W, H) {
     const ui = canvas?.interface, host = ui?.parent;
     if (!vig || vig.destroyed) return;
@@ -341,12 +352,13 @@ export function createTiltShift(deps) {
     deps.depthNeed?.("tilt");
     if (d.id === st.id) return;
     const now = performance.now();
-    const to = d.id ? paramsOf(d.id) : null;
+    const to = d.id ? paramsOf(d.source, d.strength) : null;
     // (from what is shown now; nothing shown: the target's own shape at no strength, so only the strength fades in)
     const shown = st.cur ? { ...st.cur } : to ? neutralOf(to) : null;
     st.id = d.id;
+    if (to) { st.source = d.source; st.strength = d.strength; }   // (off keeps the last look's: it fades out in place)
     // (the focus point aims from what it followed into what it will follow: handoverTarget)
-    st.fromKind = st.attached ? st.kind : ((to ? PRESETS[d.id].follow : null) ?? "centre");
+    st.fromKind = st.attached ? st.kind : ((to ? SOURCES[d.source].follow : null) ?? "centre");
     if (!to) {
       // (nothing drawn yet - off before the first frame of a switch-on: removed at once. Fading from nothing gave neutralOf(null), the
       // per-frame mix threw in the renderer's prerender and the canvas stopped rendering, the filter stuck on; live 2026-12-04)
@@ -364,7 +376,7 @@ export function createTiltShift(deps) {
   /** The scene went away: everything off at once (no fade), the focus forgotten. */
   function tearDown() {
     detach();
-    Object.assign(st, { id: null, cur: null, from: null, to: null, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, prevM: null, tgPrev: null, zl: null, zw: null });
+    Object.assign(st, { id: null, source: null, strength: null, cur: null, from: null, to: null, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, prevM: null, tgPrev: null, zl: null, zw: null });
     deps.hand?.reset();
   }
 
@@ -374,7 +386,7 @@ export function createTiltShift(deps) {
   const M = {}, MW = {};
   /** Scene point -> screen px (the camera now). */
   const toScreen = (x, y) => apply(M, x, y);
-  /** The token this client focuses on: its first controlled one, else its character's on this scene. */
+  /** The token this client focuses on (Token source): its first controlled one, else its character's on this scene. */
   function focusToken() {
     const c = canvas.tokens?.controlled?.[0];
     if (c && !c.destroyed) return c;
@@ -439,7 +451,7 @@ export function createTiltShift(deps) {
     if (t >= 1 && st.off) { detach(); st.cur = null; st.off = false; return; }
     if (!p.filters?.includes(filter)) attach();   // (another module set the group's filters)
     const r = canvas.app.renderer, W = r.screen.width, H = r.screen.height, c = st.cur;
-    const followKind = (st.off ? null : PRESETS[st.id]?.follow) ?? "centre";
+    const followKind = (st.off ? null : SOURCES[st.source]?.follow) ?? "centre";
     st.kind = followKind;
     // the depth: fades in when it arrives (a scene whose depth loads after the tilt-shift is on), gone at once when it goes
     const dn = depthNow();
@@ -489,11 +501,16 @@ export function createTiltShift(deps) {
   // ------------------------------------------------------------------ settings, scene configuration, hooks
 
   function register() {
-    const F = foundry.data.fields, L = (k) => `MMPX.Tilt.Preset.${k}`;
+    const F = foundry.data.fields;
     const onChange = () => update();
+    const choices = (ids, kind) => Object.fromEntries(ids.map((k) => [k, `MMPX.Tilt.${kind}.${k}`]));
     game.settings.register(MOD, TILT_KEY, {
       name: "MMPX.Settings.Tilt.Name", hint: "MMPX.Settings.Tilt.Hint", scope: "world", config: true,
-      type: new F.StringField({ choices: Object.fromEntries(WORLD_CHOICES.map((k) => [k, L(k)])), initial: TILT_DEFAULT }), onChange
+      type: new F.StringField({ choices: choices(WORLD_CHOICES, "Source"), initial: TILT_DEFAULT }), onChange
+    });
+    game.settings.register(MOD, TILT_STRENGTH_KEY, {
+      name: "MMPX.Settings.TiltStrength.Name", hint: "MMPX.Settings.TiltStrength.Hint", scope: "world", config: true,
+      type: new F.StringField({ choices: choices(STRENGTH_IDS, "Strength"), initial: TILT_STRENGTH_DEFAULT }), onChange
     });
     game.settings.register(MOD, TILT_ZOOM_KEY, {
       name: "MMPX.Settings.TiltZoom.Name", hint: "MMPX.Settings.TiltZoom.Hint", scope: "world", config: true,
@@ -518,9 +535,36 @@ export function createTiltShift(deps) {
       if (change?.flags !== undefined) update();
     });
     Hooks.on("renderSceneConfig", (app, element) => { sceneTab(app, element); });
+    Hooks.once("ready", () => { migrate(); });
   }
 
-  /** The scene configuration's Parallax tab (scene-config.mjs builds it first): a Tilt-shift fieldset with the scene's choice. */
+  /**
+   * The old presets (before 2026-12-06) rewritten once as a source + strength, by the active GM at ready: the world setting (the
+   * strength is written in every case, so from then on a stored "token" is the source) and every world scene's flag. Reading never
+   * waits for this (tiltshift-core reads old values as they are): it only keeps the settings window and the scene tab showing them.
+   */
+  async function migrate() {
+    try {
+      if (!game.user?.isGM || (game.users?.activeGM && !game.users.activeGM.isSelf)) return;
+      const src = get(TILT_KEY, TILT_DEFAULT), w = migrateWorld(src, strengthStored());
+      // (the strength first: the old source value then still reads as the same look, no hand-over in between)
+      if (w) {
+        await game.settings.set(MOD, TILT_STRENGTH_KEY, w.strength);
+        if (w.source !== src) await game.settings.set(MOD, TILT_KEY, w.source);
+      }
+      const scenes = [];
+      for (const sc of game.scenes ?? []) {
+        const m = migrateSceneFlag(sc.flags?.[MOD]);
+        if (m) scenes.push({ _id: sc.id, [`flags.${MOD}.${TILT_FLAG}`]: m[TILT_FLAG], [`flags.${MOD}.${TILT_STRENGTH_FLAG}`]: m[TILT_STRENGTH_FLAG] });
+      }
+      if (scenes.length) await CONFIG.Scene.documentClass.updateDocuments(scenes);
+      if ((w && (w.source !== src || LEGACY[src])) || scenes.length) {
+        console.log(`${MOD} | tilt-shift: old presets rewritten as source + strength (world: ${w ? `${src} -> ${w.source} + ${w.strength}` : "unchanged"}, scenes: ${scenes.length})`);
+      }
+    } catch (e) { console.warn(`${MOD} | tilt-shift migration`, e); }
+  }
+
+  /** The scene configuration's Parallax tab (scene-config.mjs builds it first): a Tilt-shift fieldset with the scene's two choices. */
   function sceneTab(app, element) {
     try {
       if (!game.user?.isGM) return;
@@ -529,48 +573,81 @@ export function createTiltShift(deps) {
       if (!wrap || wrap.querySelector(".mmpx-tilt")) return;
       const T = (k) => esc(game.i18n.localize(`MMPX.Tilt.${k}`));
       const cur = sceneChoice(app.document?.flags?.[MOD]);
-      const world = game.i18n.localize(`MMPX.Tilt.Preset.${get(TILT_KEY, TILT_DEFAULT)}`);
+      const w = worldChoice(get(TILT_KEY, TILT_DEFAULT), get(TILT_STRENGTH_KEY, TILT_STRENGTH_DEFAULT), strengthStored());
+      const L = (kind, k) => game.i18n.localize(`MMPX.Tilt.${kind}.${k}`);
       const zoomCur = zoomChoice(app.document?.flags?.[MOD]);
       const zoomWorld = game.i18n.localize(`MMPX.Tilt.ZoomChoice.${get(TILT_ZOOM_KEY, true) !== false ? "on" : "off"}`);
+      const select = (flag, ids, kind, now) => `<select name="flags.${MOD}.${flag}">${ids.map((k) => `<option value="${k}"${k === now ? " selected" : ""}>${T(`${kind}.${k}`)}</option>`).join("")}</select>`;
       const fsEl = document.createElement("fieldset");
       fsEl.className = "mmpx-tilt";
       fsEl.innerHTML = `
         <legend>${T("Legend")}</legend>
         <div class="form-group">
-          <label>${T("Scene")}</label>
-          <div class="form-fields"><select name="flags.${MOD}.${TILT_FLAG}">${SCENE_CHOICES.map((k) => `<option value="${k}"${k === cur ? " selected" : ""}>${T(`Preset.${k}`)}</option>`).join("")}</select></div>
-          <p class="hint">${esc(game.i18n.format("MMPX.Tilt.SceneHint", { world }))}</p>
-          <p class="hint mmpx-tilt-about"></p>
+          <label>${T("SourceLabel")}</label>
+          <div class="form-fields">${select(TILT_FLAG, SCENE_CHOICES, "Source", cur.source)}</div>
+          <p class="hint mmpx-tilt-about" data-kind="Source"></p>
+        </div>
+        <div class="form-group">
+          <label>${T("StrengthLabel")}</label>
+          <div class="form-fields">${select(TILT_STRENGTH_FLAG, SCENE_STRENGTHS, "Strength", cur.strength)}</div>
+          <p class="hint mmpx-tilt-about" data-kind="Strength"></p>
+          <p class="hint">${esc(game.i18n.format("MMPX.Tilt.SceneHint", { source: L("Source", w.source), strength: L("Strength", w.strength) }))}</p>
         </div>
         <div class="form-group">
           <label>${T("Zoom")}</label>
           <div class="form-fields"><select name="flags.${MOD}.${TILT_ZOOM_FLAG}">${ZOOM_CHOICES.map((k) => `<option value="${k}"${k === zoomCur ? " selected" : ""}>${T(`ZoomChoice.${k}`)}</option>`).join("")}</select></div>
           <p class="hint">${esc(game.i18n.format("MMPX.Tilt.ZoomHint", { world: zoomWorld }))}</p>
         </div>`;
-      const sel = fsEl.querySelector("select"), about = fsEl.querySelector(".mmpx-tilt-about");
-      const show = () => {
-        const k = sel.value === "world" ? get(TILT_KEY, TILT_DEFAULT) : sel.value;
-        about.textContent = PRESET_IDS.includes(k) ? game.i18n.localize(`MMPX.Tilt.About.${k}`) : "";
-      };
-      sel.addEventListener("change", show);
-      show();
+      // (under each select: what the chosen source / strength does; "As in the world": the world's)
+      const abouts = [["Source", TILT_FLAG, w.source, SOURCE_IDS], ["Strength", TILT_STRENGTH_FLAG, w.strength, STRENGTH_IDS]].map(([kind, flag, wv, ids]) => {
+        const sel = fsEl.querySelector(`select[name="flags.${MOD}.${flag}"]`), about = fsEl.querySelector(`.mmpx-tilt-about[data-kind="${kind}"]`);
+        const show = () => { const k = sel.value === "world" ? wv : sel.value; about.textContent = ids.includes(k) ? game.i18n.localize(`MMPX.Tilt.About${kind}.${k}`) : ""; };
+        sel.addEventListener("change", show);
+        return show;
+      });
+      for (const show of abouts) show();
       const others = wrap.querySelector(".mmpx-others");
       if (others) wrap.insertBefore(fsEl, others); else wrap.append(fsEl);
     } catch (e) { console.warn(`${MOD} | tilt-shift scene config`, e); }
   }
 
+  /**
+   * preview()'s argument -> the override: undefined (none), null (off) or {source?, strength?}. A string alone: "off", an old preset id
+   * (LEGACY: "gentle" / "cinematic" are those, not the strengths), a source id; an object {source, strength} or two strings: either
+   * may be left out (it stays as the world and scene have it). Anything else: off.
+   */
+  function overrideOf(a, b) {
+    if ((a === null || a === undefined) && b === undefined) return undefined;
+    if (typeof a === "string" && b === undefined) {
+      if (Object.hasOwn(LEGACY, a)) return { ...LEGACY[a] };
+      if (SOURCE_IDS.includes(a)) return { source: a };
+      return null;
+    }
+    const o = a && typeof a === "object" ? a : { source: a ?? undefined, strength: b ?? undefined };
+    const source = SOURCE_IDS.includes(o.source) ? o.source : undefined, strength = STRENGTH_IDS.includes(o.strength) ? o.strength : undefined;
+    if (o.source === "off") return null;
+    return source || strength ? { source, strength } : null;
+  }
+
   const api = {
-    /** The preset ids. */
-    presets: PRESET_IDS,
-    /** What this client shows now. */
+    /** The source ids (camera, mouse, token) and the strength ids (gentle, medium, strong, cinematic). */
+    sources: SOURCE_IDS,
+    strengths: STRENGTH_IDS,
+    /** The old preset ids (before 2026-12-06): preview() still takes them. */
+    presets: LEGACY_IDS,
+    /** What this client shows now (preset: the look's id, "source.strength"). */
     status: () => ({
-      preset: st.id, why: st.why, attached: st.attached, linked, fading: !!st.cur && (performance.now() - st.t0) < TRANS_MS, off: st.off,
+      preset: st.id, source: st.id ? st.source : null, strength: st.id ? st.strength : null, why: st.why, attached: st.attached, linked,
+      fading: !!st.cur && (performance.now() - st.t0) < TRANS_MS, off: st.off,
       focus: st.focus ? { x: Math.round(st.focus.x), y: Math.round(st.focus.y) } : null, focusHeight: st.fh, depth: st.depthW,
       sigma: fs.on ? fs.sigma : 0, band: fs.on ? fs.coc.uBandPx : 0, ramp: fs.on ? fs.coc.uRampPx : 0,
       zoom: { on: st.zoomOn, weight: st.zw, rows: st.zl === null ? null : Math.exp(st.zl), ...st.zs }, quality: quality === QUALITY.light ? "light" : "full", stats: { ...stats }
     }),
-    /** This client only, never saved: show preset `id` (or "off") whatever the world and scene say; null = back to them. */
-    preview(id = null) { override = id === null ? undefined : (PRESET_IDS.includes(id) ? id : ""); update(); }
+    /**
+     * This client only, never saved, whatever the world and scene say: preview("mouse", "strong"), preview({ strength: "cinematic" }),
+     * preview("off"), an old preset preview("miniature"); preview(null) goes back to them (overrideOf).
+     */
+    preview(a = null, b = undefined) { override = overrideOf(a, b); update(); }
   };
 
   return { register, update, wantsDepth, api, changed: () => update() };

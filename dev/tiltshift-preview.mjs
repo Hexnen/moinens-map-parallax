@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { startHeadless, closeBrowser, session, firstPage, exeOf } from "../../moinen-maps/dev/lib/browser.mjs";
 import { VS } from "../scripts/filter.mjs";
 import { FRAG_BLUR, FRAG_MIX } from "../scripts/tiltshift.mjs";
-import { PRESET_IDS, paramsOf, axisOf, sigmaMax, DEPTH_SHARE, QUALITY } from "../scripts/tiltshift-core.mjs";
+import { SOURCE_IDS, STRENGTH_IDS, lookId, paramsOf, axisOf, sigmaMax, DEPTH_SHARE, QUALITY } from "../scripts/tiltshift-core.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const W0 = path.resolve(HERE, "../../../worlds/invincible/maps");
@@ -90,9 +90,9 @@ const caseOf = (name, p, quality = "full") => {
   return { name, quality, fx: W / 2, fy: H / 2, ax: ax.x, ay: ax.y, band: p.band * H, ramp: p.ramp * H, spot: p.spot, aspect: p.aspect,
     depthK: p.depth * DEPTH_SHARE * H, fh: p.fh > 0.5, sigma: sigmaMax(p, H), aniso: p.aniso, bokeh: p.bokeh, sat: p.sat, con: p.con, vig: p.vig };
 };
-const none = { ...paramsOf("gentle"), blur: 0, sat: 1, con: 1, vig: 0, bokeh: 0 };
-const cases = [caseOf("none", none), ...PRESET_IDS.map((id) => caseOf(id, paramsOf(id))), caseOf("miniature-light", paramsOf("miniature"), "light"),
-  caseOf("miniature-flat", { ...paramsOf("miniature"), depth: 0 })];
+const none = { ...paramsOf("camera", "gentle"), blur: 0, sat: 1, con: 1, vig: 0, bokeh: 0 };
+const cases = [caseOf("none", none), ...SOURCE_IDS.flatMap((src) => STRENGTH_IDS.map((str) => caseOf(lookId(src, str), paramsOf(src, str)))),
+  caseOf("camera.strong-light", paramsOf("camera", "strong"), "light"), caseOf("camera.strong-flat", { ...paramsOf("camera", "strong"), depth: 0 })];
 const { b, port } = await startHeadless({ kind: "mmpx-tilt-preview", exe: exeOf("chs"), args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist", "about:blank"] });
 try {
   const s = await session((await firstPage(port)).webSocketDebuggerUrl);

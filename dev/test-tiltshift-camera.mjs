@@ -123,6 +123,12 @@ await t("virtual cursor: the Cursor band and the Token spot go to the subject, n
   // the Token spot holds the subject's framed size
   subj = { key: "c", x: 700, y: 400, w: 600, h: 100, tokens: [] }; settle(Math.ceil(HAND_MS / 16) + 60);
   assert.ok(A.status().band >= 300 / 1.5, `band ${A.status().band}`);
+  // the Camera source on a camera client: the middle of the screen (the shot already frames the subject there), the hand not followed;
+  // Mouse and Token (the new names) take the hand like the old Cursor / Token presets
+  A.preview("camera", "gentle"); settle(Math.ceil(TRANS_MS / 16) + 30);
+  near(focus().x, W / 2, 1, "camera source"); near(focus().y, H / 2, 1, "camera source");
+  A.preview("mouse", "strong"); settle(Math.ceil(TRANS_MS / 16) + 60);
+  near(focus().x, scr(700, 400).x, 2, "mouse source on the hand"); near(focus().y, scr(700, 400).y, 2, "mouse source on the hand");
   hand.set(null);
   A.preview("off"); for (let i = 0; i < Math.ceil(TRANS_MS / 16) + 2; i++) frame();
 });

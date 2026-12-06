@@ -4,7 +4,7 @@
 // SUBJECT of its current shot (api.subject(fn): scene px). From it a "hand" is made: a pointer in screen px that moves the way a
 // person's hand would - when the subject changes it travels there on an eased path (smoothstep over HAND_MS, from where it is), then
 // stays on the subject with a short lag (HAND_TAU) while the subject walks. Everything here that reacts to a pointer takes the hand
-// instead (the cursor light and its surface texture, the tilt-shift's Cursor preset, the Token preset's spot). Nothing is drawn and
+// instead (the cursor light and its surface texture, the tilt-shift's Mouse source band, the Token source's spot). Nothing is drawn and
 // Foundry's own pointer (canvas.mousePosition, the cursor shown to other users) is never touched.
 //
 // The hand belongs to the map, not to the screen: when the camera moves, the hand moves with the map (carry), so a pan or a zoom

@@ -148,3 +148,46 @@ the whole screen. Test: dev/test-core.mjs.
    old code the middle of the screen leans 65 % as far at zoom 1, 33 % at zoom 2, 22 % at zoom 3 (the screen's edges as before).
    Keep the 6 % default, or raise it (9 % gives zoom 1 its old strength in the middle, with the corners leaning 1.5x as far)?
    **Owner confirmed 2026-12-06: keep 6 %** (the owner's own default; a GM can raise "Maximum lean" per world or scene, up to 12 %).
+
+## Tilt-shift: source and strength apart (2026-12-06)
+
+Owner request: "trzeba przebudować też parametry tilt shift. rozdzielić źródło: token, mysz, kamera i siłę". Done in
+`scripts/tiltshift-core.mjs` (SOURCES, STRENGTHS, LEGACY, decideTilt / worldChoice / sceneChoice, migrateWorld / migrateSceneFlag,
+paramsOf(source, strength)) and `scripts/tiltshift.mjs` (settings, scene tab, migrate(), api).
+
+- Source (Źródło): Kamera (`camera`, the middle of the screen), Mysz (`mouse`, this client's pointer, rack focus, tau 0.22),
+  Token (`token`, an oval, rack focus, tau 0.3, x 1.3 band / x 1.1 ramp of the strength). Strength (Siła): Łagodna (`gentle`), Średnia
+  (`medium`), Mocna (`strong`), Kinowa (`cinematic`). The zoom curves belong to the strength (Gentle, Strong = old Miniature and
+  Cinematic unchanged; Medium between Gentle and Strong). Kinowa's vignette is still the shared multiply quad (version B).
+- World: `tiltShift` now holds off / a source (default `camera`), the new `tiltShiftStrength` the strength (default `gentle`): the
+  world default stays the old Łagodny look. Scene flags: `tiltShift` (world / off / source) and the new `tiltStrength` (world /
+  strength), each on its own. Client: `tiltShiftOff` unchanged (no other client value existed).
+- Old values are read as their look wherever they are stored (no wait for the migration): Miniatura = Kamera + Mocna, Łagodny =
+  Kamera + Łagodna, Kursor = Mysz + Średnia, Token = Token + Średnia, Kinowy = Kamera + Kinowa. "token" is also a source id: it is
+  read as the old preset only where no strength is stored next to it (world: no stored `tiltShiftStrength`; scene: no `tiltStrength`
+  key). The active GM rewrites them once at ready (strength first, then source: no hand-over in between; scenes in one
+  updateDocuments). api.preview takes (source, strength), {source?, strength?}, "off", or an old preset id.
+- Hand-overs: unchanged mechanism (TRANS_MS 700 ms eased numbers, the focus target eased between the old and the new source).
+  Offline clips (dev/tiltshift-motion.mjs, TM_OUT=dev/shots/tiltshift-split): no luma jumps in any clip; per-frame steps: focus at
+  most 19 px while the source changes (the eased glide; the pointer itself moves up to 20 px a frame in the clip), band at most
+  8 px, sigma at most 0.39 px, vignette at most 0.023 a frame.
+
+### Pending owner decisions (2026-12-06, provisional answers implemented)
+
+1. Strength as named levels or a slider? Provisional: four named levels (Łagodna, Średnia, Mocna, Kinowa); Kinowa is a look of its
+   own (slant, bokeh, muted colours, dark vignette) kept as the fourth "strength" so it combines with every source.
+2. Do source and strength combine freely? Provisional: yes, all 12 combinations (e.g. Token + Kinowa, Mysz + Mocna).
+3. Default strength per source (switching the source changes the strength too)? Provisional: no, the two are independent; the
+   world default is Kamera + Łagodna (the old Łagodny).
+4. The old Kursor preset becomes Mysz + Średnia: the band is wider than before (0.1 instead of 0.07 of the screen height) and the
+   blur a little lighter (0.7 instead of 0.8), because Średnia sits halfway between Łagodna and Mocna. Old Token = Token + Średnia: the
+   oval keeps its size (0.13), its vignette is lighter (0.04 instead of 0.18) and its glow smaller (bokeh 0.08 instead of 0.2).
+   Provisional: accept these small changes (the alternative is a per-source look offset).
+5. The Token oval is x 1.3 the band's half-width of the same strength (holds about as much of the scene as a band). Provisional: 1.3.
+6. Off lives in the source list ("Tilt-shift: źródło: Wyłączony") rather than a separate on / off switch. Provisional: yes.
+7. Players choose nothing of their own (only "Wyłącz u mnie tilt-shift"); should a player be able to pick their own source (e.g.
+   Mysz) or strength? Provisional: no.
+8. On a Kamera client Mysz and Token both focus on the shot's subject (band through it vs oval around it), Kamera stays in the middle
+   (as confirmed 2026-12-04 for the old presets). Provisional: keep.
+9. Polish names: "Tilt-shift: źródło" / "Tilt-shift: siła" in the world settings, "Źródło" / "Siła" in the scene tab; sources
+   Kamera, Mysz, Token; strengths Łagodna, Średnia, Mocna, Kinowa. Provisional: as written.
