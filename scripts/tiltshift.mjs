@@ -28,7 +28,7 @@ import {
   decideTilt, worldChoice, lookId, migrateWorld, migrateSceneFlag, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease,
   handoverTarget, subjectBandPx, TILT_ZOOM_FLAG, TILT_ZOOM_KEY, ZOOM_CHOICES, ZOOM_TAU, zoomRows, zoomScale, zoomChoice, decideZoom
 } from "./tiltshift-core.mjs";
-import { apply, unapply, carry, clampToScreen, stageMatrix, copyM, rebase, CUT_SHARE, EDGE_SHARE } from "./virtual-cursor-core.mjs";
+import { apply, unapply, carry, clampToScreen, stageMatrix, copyM, cameraNow, CUT_SHARE, EDGE_SHARE } from "./virtual-cursor-core.mjs";
 
 /** Seconds of the focal plane's height follow (rack focus onto a roof / back to the ground). */
 const RACK_TAU = 0.3;
@@ -382,7 +382,7 @@ export function createTiltShift(deps) {
 
   // ------------------------------------------------------------------ per frame (prerender, only while attached)
 
-  // the camera NOW (stageMatrix: in "prerender" worldTransform still holds the last frame's)
+  // the camera NOW (stageMatrix: in "prerender" the world transforms are not this frame's yet)
   const M = {}, MW = {};
   /** Scene point -> screen px (the camera now). */
   const toScreen = (x, y) => apply(M, x, y);
@@ -434,8 +434,8 @@ export function createTiltShift(deps) {
     if (!v || v.phase !== "live" || !v.depthTex || !v.info || !mesh || mesh.destroyed) return null;
     const o = mesh._texture?.orig;
     if (!o?.width) return null;
-    // (the mesh's transform under the camera NOW, like the focus: in "prerender" PIXI still holds the last frame's)
-    const m = screenToUv(rebase(mesh.worldTransform, canvas.stage.worldTransform, M, MW), o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
+    // (the mesh's transform under the camera NOW, like the focus: in "prerender" PIXI still holds the last frame's; cameraNow)
+    const m = screenToUv(cameraNow(mesh, canvas.stage, MW), o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
     return m ? { tex: v.depthTex, info: v.info, m } : null;
   }
 

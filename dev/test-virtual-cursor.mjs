@@ -2,7 +2,7 @@
 // (tiltshift-core.mjs subjectBandPx), on a simulated 60 fps camera: shot changes, animated pans, cuts, zooms.
 import assert from "node:assert/strict";
 import {
-  apply, unapply, rebase, stageMatrix, carry, clampToScreen, cleanSubject, newHand, stepHand, HAND_MS, HAND_TAU, EDGE_SHARE
+  apply, unapply, invert, mulMat, cameraNow, stageMatrix, carry, clampToScreen, cleanSubject, newHand, stepHand, HAND_MS, HAND_TAU, EDGE_SHARE
 } from "../scripts/virtual-cursor-core.mjs";
 import { paramsOf, subjectBandPx, SUBJECT_CAP, handoverTarget, cocAt } from "../scripts/tiltshift-core.mjs";
 
@@ -14,15 +14,40 @@ const W = 1280, H = 720;
 const cam = (x, y, z) => stageMatrix({ scale: { x: z, y: z }, pivot: { x, y }, position: { x: W / 2, y: H / 2 } });
 const E = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
 
-t("matrices: apply / unapply round trip, stageMatrix, rebase = the child under the new camera", () => {
+t("matrices: apply / unapply round trip, stageMatrix", () => {
   const m = cam(500, 300, 2);
   const s = apply(m, 520, 310); assert.deepEqual(s, { x: W / 2 + 40, y: H / 2 + 20 });
   const b = unapply(m, s.x, s.y); near(b.x, 520, 1e-9); near(b.y, 310, 1e-9);
   assert.equal(unapply({ a: 0, b: 0, c: 0, d: 0, tx: 0, ty: 0 }, 1, 1), null);
-  const was = cam(500, 300, 1), now = cam(600, 250, 1.5), local = { a: 1, b: 0, c: 0, d: 1, tx: 100, ty: 50 };   // (a mesh at scene 100, 50)
-  const wt = rebase(local, { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 }, was);      // (its world transform under `was`)
-  const r = rebase(wt, was, now), p = apply(r, 10, 20), q = apply(now, 110, 70);
-  near(p.x, q.x, 1e-9); near(p.y, q.y, 1e-9);
+});
+
+// ROOT CAUSE (2026-12-06, the owner: an ugly bright effect at the map's edge while the view pans AND zooms, tilt-shift on): in the
+// renderer's "prerender" Foundry's canvas.pan has already brought canvas.stage.worldTransform to the new camera (measured live on
+// every moved frame), while the map mesh's worldTransform is still the last frame's. The old rebase(mesh.worldTransform,
+// stage.worldTransform, now) assumed both were the last frame's, so it returned the stale transform unchanged: the depth under the
+// tilt-shift (and main.mjs bgMapping's screen -> map uv, cached for the frame by frameState) trailed the camera by one frame.
+t("cameraNow: a child's transform under the camera of THIS frame, whatever its (stale) worldTransform and the stage's say", () => {
+  const mk = (x, y, sx, sy, px = 0, py = 0) => ({ position: { x, y }, scale: { x: sx, y: sy }, pivot: { x: px, y: py } });
+  const was = { cx: 500, cy: 300, z: 0.6 }, now = { cx: 620, cy: 260, z: 0.9 };   // (a pan AND a zoom in one frame)
+  const stage = { ...mk(W / 2, H / 2, now.z, now.z, now.cx, now.cy), parent: null };
+  const local = (a, d, tx, ty) => ({ localTransform: { a, b: 0, c: 0, d, tx, ty }, updateLocalTransform() { this.called = (this.called ?? 0) + 1; } });
+  const primary = { parent: stage, transform: local(1, 1, 0, 0) };
+  const mesh = { parent: primary, transform: local(3, 3, 40, 25) };   // (the map: 3x its texture, at scene 40, 25)
+  const camWas = cam(was.cx, was.cy, was.z), camNow = cam(now.cx, now.cy, now.z);
+  // what PIXI holds in "prerender": the stage already updated by canvas.pan, the mesh the last frame's
+  stage.worldTransform = camNow;
+  mesh.worldTransform = mulMat(camWas, mesh.transform.localTransform, {});
+  const want = mulMat(camNow, mesh.transform.localTransform, {});
+  const got = cameraNow(mesh, stage, {});
+  for (const k of ["a", "b", "c", "d", "tx", "ty"]) near(got[k], want[k], 1e-9, k);
+  assert.ok(mesh.transform.called >= 1, "the local transform is made current");
+  // the old way: "rebased" from the stage's worldTransform it stays the last frame's (a pan + zoom of 0.3 = ~100 px off at the edge)
+  const old = mulMat(camNow, mulMat(invert(stage.worldTransform), mesh.worldTransform, {}), {});
+  const edgeOld = apply(old, 0, 0), edgeNow = apply(want, 0, 0);
+  assert.ok(Math.hypot(edgeOld.x - edgeNow.x, edgeOld.y - edgeNow.y) > 50, "the old rebase trailed the camera");
+  // not under the stage: its own worldTransform
+  const loose = { parent: null, transform: local(1, 1, 0, 0), worldTransform: { a: 2, b: 0, c: 0, d: 2, tx: 5, ty: 6 } };
+  assert.deepEqual(cameraNow(loose, stage, {}), { a: 2, b: 0, c: 0, d: 2, tx: 5, ty: 6 });
 });
 
 t("carry: a map point stays on its map point through a pan / zoom; k 0 stays on the screen; a cut is not carried", () => {

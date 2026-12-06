@@ -36,8 +36,8 @@ export function mulMat(p, q, out = {}) {
   return out;
 }
 /**
- * The canvas stage's transform as it is NOW ({position, pivot, scale}; no rotation, no parent): the renderer's "prerender" comes
- * before PIXI updates worldTransform, which there still holds the last frame's camera (a pan / zoom would be one frame behind).
+ * The canvas stage's transform as it is NOW ({position, pivot, scale}; no rotation, no parent): in the renderer's "prerender" PIXI has
+ * not updated the world transforms for this frame yet.
  */
 export function stageMatrix(st, out = {}) {
   const sx = st.scale.x, sy = st.scale.y;
@@ -45,14 +45,27 @@ export function stageMatrix(st, out = {}) {
   return out;
 }
 export const copyM = (m, out = {}) => { out.a = m.a; out.b = m.b; out.c = m.c; out.d = m.d; out.tx = m.tx; out.ty = m.ty; return out; };
+const ID = Object.freeze({ a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 });
 /**
- * A child's world transform `wt` taken under the stage transform `was`, moved to the stage transform `now` (now x was^-1 x wt): the
- * same one-frame lag as stageMatrix, for the transforms PIXI has not updated yet. A copy of `wt` when `was` is singular.
+ * The world transform `obj` (a descendant of `stage`) will have THIS frame, read in "prerender" (or any time): the stage's transform
+ * now (stageMatrix) x the local transforms from the stage down to `obj` (each made current). Its worldTransform there still holds
+ * the last frame's camera, and the stage's own worldTransform does NOT tell which camera that was: Foundry's canvas.pan has already
+ * brought the stage's (only the stage's) up to date by then. A child's worldTransform taken "under the stage's worldTransform" was
+ * therefore always the last frame's: the depth under the tilt-shift and the parallax's screen -> map uv (main.mjs bgMapping) trailed
+ * the camera by a frame (live 2026-12-06, every frame of a pan or a zoom). `obj` not under `stage`: its worldTransform as it is.
  */
-export function rebase(wt, was, now, out = {}) {
-  const i = invert(was);
-  return i ? mulMat(mulMat(now, i, out), wt, out) : copyM(wt, out);
+export function cameraNow(obj, stage, out = {}) {
+  let m = copyM(ID, out), o = obj;
+  for (; o && o !== stage; o = o.parent) {
+    const t = o.transform;
+    if (!t) return copyM(obj.worldTransform, out);
+    t.updateLocalTransform?.();
+    mulMat(t.localTransform, m, m);
+  }
+  if (!o) return copyM(obj.worldTransform, out);
+  return mulMat(stageMatrix(stage, CAM), m, out);
 }
+const CAM = {};
 
 /**
  * A screen point p carried with the camera from transform `prev` to `now` by weight k (1: it stays on its map point, 0: on its screen
