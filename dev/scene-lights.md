@@ -147,4 +147,4 @@ the whole screen. Test: dev/test-core.mjs.
    ~0.65: from there zooming in no longer strengthens the lean, and the Strength setting only matters when zoomed out. Next to the
    old code the middle of the screen leans 65 % as far at zoom 1, 33 % at zoom 2, 22 % at zoom 3 (the screen's edges as before).
    Keep the 6 % default, or raise it (9 % gives zoom 1 its old strength in the middle, with the corners leaning 1.5x as far)?
-   **Provisional: kept 6 %** (the owner's own default; a GM can raise "Maximum lean" per world or scene, up to 12 %).
+   **Owner confirmed 2026-12-06: keep 6 %** (the owner's own default; a GM can raise "Maximum lean" per world or scene, up to 12 %).
