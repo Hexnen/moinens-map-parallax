@@ -289,6 +289,35 @@ export function rolloff(x, own) {
   return x > th ? th + sp * (1 - Math.exp(-(x - th) / sp)) : x;
 }
 
+// ------------------------------------------------------------------ the cursor light at night (dev/scene-lights.md)
+//
+// Foundry darkens the night AFTER the map filter has lit the map: its illumination layer (baseline mix(daylight, darkness, level),
+// lights MAXed in) multiplies the whole drawn scene. The cursor light, drawn on the background, went as dark as the night around
+// it. The night lift (night-light.mjs, filter.mjs fragmentSource glow): drawn into the illumination with MAX where the light
+// reaches, per channel I = (amb D + Dday w) / (amb + w), w = GAIN x col x direct. The map lit by day, a (amb + w), times I gives
+// a (amb D + Dday w): the light's own part as by day, the ambient part (and the light's shadows) as dark as the night.
+
+/** Channels closer than this (0..1) count as "no night": nothing is drawn (the day look, no cost). */
+export const NIGHT_EPS = 1 / 255;
+
+/** Foundry's illumination baseline at darkness `level`: mix(daylight, darkness, level), per channel (0..1 rgb arrays). */
+export const nightAmbient = (level, dark, day) => {
+  const t = clamp(Number(level) || 0, 0, 1);
+  return day.map((v, i) => v + (dark[i] - v) * t);
+};
+
+/** Is the baseline `D` darker than daylight in any channel (else the lift is the baseline itself: skip it)? */
+export const isNight = (D, day) => D.some((v, i) => day[i] - v > NIGHT_EPS);
+
+/**
+ * The lift (JS twin of the glow program): rgb 0..1, or null where the light does not reach (direct <= 0: nothing drawn, MAX keeps
+ * Foundry's illumination). `col` = lightUniforms col (colour x strength x fade), `amb` = its amb.
+ */
+export function nightLift(amb, direct, col, D, day) {
+  if (!(direct > 0)) return null;
+  return col.map((c, i) => { const w = GAIN * c * direct; return (amb * D[i] + day[i] * w) / (amb + w); });
+}
+
 // ------------------------------------------------------------------ surface texture (lighting only; dev/surface-detail.md)
 //
 // The depth only knows blocks (flat roofs, vertical walls). The map's own picture knows the bricks, roof tiles, cobbles and

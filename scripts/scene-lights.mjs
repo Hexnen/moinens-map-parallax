@@ -305,5 +305,11 @@ export function createSceneLights({ MODULE_ID, view, frameState, mapping, rawFla
     return { ...choice, amount, engaged, programs: ps, warp: warpLinked, warps: [...warps.values()].filter((f) => f.enabled).length, ...stats };
   };
 
-  return { register, read, wants, sync, release, status, active: () => engaged };
+  /** Does the warp move Foundry's illumination layer this frame (night-light.mjs then draws its lift at the flat points)? */
+  const illuminationWarped = () => {
+    const layer = globalThis.canvas?.effects?.illumination, f = layer && warps.get(layer);
+    return !!f && f.enabled && !!layer.filters?.includes(f) && !!warpState?.map && warpState.fs?.kz > 0;
+  };
+
+  return { register, read, wants, sync, release, status, active: () => engaged, illuminationWarped };
 }

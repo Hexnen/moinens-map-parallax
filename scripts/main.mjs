@@ -18,8 +18,10 @@ import {
   mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc, depthOnlyMove,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
+import { createNightLight } from "./night-light.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, uploadRect, registerEdgeSettings, warmProgram } from "./filter.mjs";
 import { screenToUv } from "./tiles.mjs";
+import { cameraNow } from "./virtual-cursor-core.mjs";
 import {
   lightUniforms, follow, cleanLight, DETAIL_KEY, DETAIL_STRENGTH_KEY, DETAIL_OFF_KEY, DETAIL_OLD_KEY, DETAIL_OLD_STRENGTH_KEY, DETAIL_FLAG_KEYS,
   DETAIL_DEFAULT, DETAIL_STRENGTH_DEFAULT, DETAIL_STRENGTH_RANGE, detailGain, detailSigma, cleanDetailFlag, detailChoice, detailMigration,
@@ -63,6 +65,7 @@ let damageHidden = false;   // a GM painting hides the destruction on this clien
 let paintFull = false;      // a GM painted on this page: depth at the canonical size whatever the quality (depth-paint.md §3.2)
 let depth = null;           // the Depth layer's controller (depth-layer.mjs): the GM's depth preview
 let splat = null;           // Splatter's blood on this map (splatter.mjs), only when that module is active
+let maps = null;            // moinen-maps' other map elements (maps.mjs: pins, districts, zones, ...), only when that module is active
 let workerBroken = false;
 let aigenWarned = false;
 const stats = { loads: 0, aligns: 0, attached: 0, detached: 0, lastError: "" };
@@ -397,7 +400,8 @@ function lampMapping(v) {
 function bgMapping(v) {
   const mesh = v.mesh, o = mesh?._texture?.orig;
   if (!mesh || mesh.destroyed || !o?.width) return null;
-  const wt = mesh.worldTransform, m = screenToUv(wt, o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
+  // (the camera now: frameState is often first asked in "prerender", before PIXI updates the mesh's worldTransform; cameraNow)
+  const wt = cameraNow(mesh, canvas.stage, v.wtNow ??= {}), m = screenToUv(wt, o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
   if (!m) return null;
   const M = v.s2m ??= new PIXI.Matrix();
   M.set(m.a, m.b, m.c, m.d, m.tx, m.ty);
@@ -484,11 +488,13 @@ function stop() {
   v.paint = null;
   tilesListen(v, false);
   lamps.release();
+  night.release();
   surface.reset();
   resetTokens(v);
   try { v.drape?.destroy(); } catch { /* gone */ }
   v.drape = null;
   splat?.stop();
+  maps?.stop();
   detachTiles(v);
   detachFilter();
   view = null;
@@ -744,7 +750,7 @@ function tilesListen(v, on) {
   const r = canvas?.app?.renderer;
   if (!r) return;
   if (on && !v.onPre) {
-    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); surface.frame(); v.drape?.sync(); splat?.sync(v); v.preview?.sync(); lamps.sync(v); };
+    v.onPre = () => { v.paint?.sync(); if (v.swapQ?.length) swapStep(v); syncTiles(v); syncTokens(v); surface.frame(); v.drape?.sync(); splat?.sync(v); maps?.sync(v); v.preview?.sync(); lamps.sync(v); night.sync(v); };
     v.tiles ??= new Map(); r.on("prerender", v.onPre);
   }
   else if (!on && v.onPre) { r.off("prerender", v.onPre); v.onPre = null; }
@@ -851,6 +857,8 @@ const tilt = createTiltShift({ MODULE_ID, view: () => view, background, frameSta
 // Foundry's own lights in relief (scene-lights.mjs): their meshes shaded from the depth, their layers moved with the parallax
 const lamps = createSceneLights({ MODULE_ID, view: () => view, frameState, mapping: lampMapping, rawFlag, surface: surface.api,
   detail: () => detailLook, changed: () => updateLook() });
+// the cursor light at night (night-light.mjs): it also lifts Foundry's darkness where it reaches
+const night = createNightLight({ MODULE_ID, frameState, warped: () => lamps.illuminationWarped() });
 
 Hooks.once("init", () => {
   registerSettings();
@@ -877,6 +885,11 @@ Hooks.once("init", () => {
   if (game.modules.get("splatter")?.active) {
     import("./splatter.mjs").then((m) => { splat = m.createSplatter({ MODULE_ID, frameState, tileFilterClass, warmTiles, mapRect }); })
       .catch((e) => console.warn(`${MODULE_ID} | splatter`, e));
+  }
+  // moinen-maps' pins, districts, zones, roads, water, fire, ... ride the parallax (maps.mjs, its api.parallaxLink): only with moinen-maps on
+  if (game.modules.get("moinen-maps")?.active) {
+    import("./maps.mjs").then((m) => { maps = m.createMaps({ MODULE_ID, frameState, tileFilterClass, warmTiles, mapRect, heightAt: (x, y) => surface.api.heightAt(x, y) }); })
+      .catch((e) => console.warn(`${MODULE_ID} | moinen-maps elements`, e));
   }
   registerTokenConfig(MODULE_ID, { tokensOn });
   tilt.register();   // (after registerSceneConfig: its fieldset goes into the Parallax tab built there)
@@ -912,9 +925,13 @@ Hooks.once("init", () => {
         surfaceTexture: { ...detailLook },
         tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0, detail: v.tileDetails?.status() ?? null } : null,
         drape: v?.drape?.status() ?? null,
+        /** moinen-maps' pins, districts, zones, ... (maps.mjs): drapes [{id, on, flat, area}], stands, follows */
+        maps: maps?.status() ?? null,
         tokens: v?.tokSt ? { tracked: v.tokSt.size, shifted: v.tokMoved ?? 0, cpuMs: v.tokCpuMs ?? 0 } : null,
         /** Foundry's lights in relief (scene-lights.mjs): {on, height, why, amount, programs, warps, lights, shaders, cpuMs, ...} */
         sceneLights: lamps.status(),
+        /** the cursor light's lift of Foundry's darkness (night-light.mjs): {on, flat, dark, day, applies, area, shown, builds} */
+        nightLight: night.status(),
         depthView: depth?.status() ?? null,
         error: v?.error ?? "", stats: { ...stats }
       };

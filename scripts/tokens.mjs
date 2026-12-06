@@ -102,6 +102,20 @@ export function pivotFor(d, rotation = 0, scaleX = 1, scaleY = 1) {
   return { x: -(dd * d.x - c * d.y) / det, y: -(-b * d.x + a * d.y) / det };
 }
 
+/** Set a point only when it changes (each write invalidates the object's transform). */
+export function setPt(pt, x, y) { if (pt.x !== x || pt.y !== y) pt.set(x, y); }
+
+/**
+ * Move display object `o` by (dx, dy) in its parent's px through its pivot (pivotFor: its own rotation and scale), leaving its position
+ * to whoever sets it: a token's halo, moinen-maps' pins and token-attached things (maps.mjs). (0, 0) puts it back.
+ */
+export function rideAlong(o, dx, dy) {
+  const p = (dx || dy) ? pivotFor({ x: dx, y: dy }, o.rotation ?? 0, o.scale?.x ?? 1, o.scale?.y ?? 1) : { x: 0, y: 0 };
+  setPt(o.pivot, p.x, p.y);
+}
+/** `o` back where its owner put it (no throw for a destroyed one). */
+export function unride(o) { try { if (o && !o.destroyed && o.pivot) setPt(o.pivot, 0, 0); } catch { /* gone */ } }
+
 /** A cache key of what decides where a token stands (moves, resizes, elevation, level). */
 export const footKey = (cx, cy, sw, sh, elevation, levelBottom) => `${Math.round(cx * 4)},${Math.round(cy * 4)},${sw},${sh},${elevation},${levelBottom}`;
 

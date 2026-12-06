@@ -78,8 +78,13 @@ void main(void){
  * Outside the spot the background is darkened by uAmb. Pixels outside the spot skip all of it. Scenes without the light use
  * the plain program (the light costs them nothing).
  */
-export function fragmentSource(light = false, tile = false, detail = false) {
+export function fragmentSource(light = false, tile = false, detail = false, glow = false) {
   detail = detailOf(light, tile, detail);
+  glow = glow && light && !tile;
+  // the light at this pixel's surface (the map's main and the night lift share it): k = the direct light, amb = the ambient
+  const terms = !light ? "" : detail ? `  vec2 sd = uSteady > 0.0 ? detailSlope(vScreen + d) : vec2(0.0);
+  float amb = uAmb * relief(uSteady * sd);   // "whole map": the steady relief on the whole surface, weak, the same fixed light
+  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h, sd) : 0.0;` : `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;`;
   return `#version 300 es
 precision highp float;
 in vec2 vTextureCoord;
@@ -116,6 +121,8 @@ uniform float uLightZ;        // light height above the ground (screen px)
 uniform float uZR;            // screen px per height unit
 uniform vec3 uLightCol;       // colour * strength * fade
 uniform float uAmb;           // 1 - shade * fade
+` : ""}${glow ? `uniform vec3 uDark;           // the night lift (light.mjs nightLift): Foundry's illumination baseline now (mix(daylight, darkness, level))
+uniform vec3 uDay;            // its daylight colour
 ` : ""}${detail === true ? `uniform sampler2D uDetail;  // RG8 surface texture: the map picture's bump gradients (light.mjs detailMap), lighting only
 uniform float uDetailK;       // byte units -> slope (light.mjs detailGain)
 ` : ""}${detail === "tile" || detail === "map" ? `uniform sampler2D uDetail;  // RG8 surface texture (light.mjs detailMap): ${detail === "tile" ? "the tile picture's own, at tile uv" : "the map's, at map uv"}
@@ -137,7 +144,9 @@ ${lib("parallax").marchGlsl({ name: "march", params: "vec2 L", at: (hh) => `uvOf
 
 // The colour (premultiplied) of the flat ${tile ? "tile" : "map"} at shift d: the input where it is on screen, else the ${tile ? "tile's" : "map's"} own texture.
 vec4 src(vec2 d, vec2 gx, vec2 gy){
-  vec2 tc = vTextureCoord + d * inputSize.zw;
+  vec2 tc = vTextureCoord + d * inputSize.zw;${glow ? `
+  // (the night lift: its input is no picture; the map's own texture everywhere)
+  return textureGrad(uMap, clamp(uvOf(d), 0.0, 1.0), gx, gy);` : ""}
   if (tc.x >= inputClamp.x && tc.y >= inputClamp.y && tc.x <= inputClamp.z && tc.y <= inputClamp.w) return textureLod(uSampler, tc, 0.0);
 ${tile ? `  // (off screen: the tile's own texture; outside the tile nothing)
   vec2 tu = (otherMatrix * vec3(tc, 1.0)).xy;
@@ -237,7 +246,17 @@ float direct(vec2 P, float h${detail ? ", vec2 sd" : ""}){
   return att * lam * vis;
 }
 ` : ""}
-void main(void){
+${glow ? `void main(void){
+  // the night lift (light.mjs nightLift): the same surface, the same direct light as the map's pixel here, written into Foundry's
+  // illumination (MAX); where the light does not reach, nothing
+  vec2 gx = dFdx(vMapUv), gy = dFdy(vMapUv);
+  vec2 d; float h;
+  lean(vec4(1.0), gx, gy, d, h);
+${terms}
+  if (k <= 0.0) { fragColor = vec4(0.0); return; }
+  vec3 w = ${GAIN.toFixed(4)} * uLightCol * k;
+  fragColor = vec4((${detail ? "amb" : "uAmb"} * uDark + uDay * w) / (${detail ? "amb" : "uAmb"} + w), 1.0);
+}` : `void main(void){
   // (derivatives before any branch: later reads sit in non-uniform control flow; the input and depth have no mipmaps)
   vec2 gx = dFdx(${tile ? "vTileUv" : "vMapUv"}), gy = dFdy(${tile ? "vTileUv" : "vMapUv"});
   vec4 orig = textureLod(uSampler, vTextureCoord, 0.0);
@@ -245,9 +264,7 @@ ${tile ? "" : `  if (orig.a <= 0.0) { fragColor = orig; return; }
 `}  vec2 d; float h;
   vec4 c = lean(orig, gx, gy, d, h);
 ${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0)) { fragColor = vec4(0.0); return; }
-` : ""}${light ? `${detail ? `  vec2 sd = uSteady > 0.0 ? detailSlope(vScreen + d) : vec2(0.0);
-  float amb = uAmb * relief(uSteady * sd);   // "whole map": the steady relief on the whole surface, weak, the same fixed light
-  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h, sd) : 0.0;` : `  float k = dot(uLightCol, uLightCol) > 0.0 ? direct(vScreen + d, h) : 0.0;`}${tile ? `
+` : ""}${light ? `${terms}${tile ? `
   // (a linear layer: its add lit like the map under it, its cover glowing like the map; no unpremultiply, no knee)
   if (uLinear > 0.5) { fragColor = vec4(c.rgb * (${detail ? "amb" : "uAmb"} + ${GAIN.toFixed(4)} * uLightCol * k) + ${GLOW.toFixed(4)} * uLightCol * k * c.a, c.a); return; }` : ""}
   vec3 a = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
@@ -257,7 +274,7 @@ ${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0))
   // (max: the exp of the unused branch must stay finite, or mix() gives NaN where x < th)
   x = mix(x, th + sp * (1.0 - exp(-max(x - th, vec3(0.0)) / sp)), step(th, x));
   fragColor = vec4(x * c.a, c.a);` : "  fragColor = c;"}
-}`;
+}`}`;
 }
 /**
  * Link program `p` in the background while `live()`; PIXI gets it once `ready()` says it is needed and the GPU has caught up (a fence),
@@ -269,10 +286,10 @@ ${tile ? `  if (c.a <= 0.0 && (uLinear < 0.5 || max(c.r, max(c.g, c.b)) <= 0.0))
 export { warmProgram } from "./shared/glwarm/index.mjs";
 
 /** The shared program (PIXI caches programs by source: the filter built later gets this same object, warmed or not). */
-export const program = (light = false, tile = false, detail = false) => {
-  const dt = detailOf(light, tile, detail);
-  return PIXI.Program.from(tile ? VS_TILE : VS, fragmentSource(light, tile, dt),
-    `moinens-map-parallax${tile ? "-tile" : ""}${light ? "-light" : ""}${dt === true ? "-detail" : dt ? `-detail-${dt}` : ""}`);
+export const program = (light = false, tile = false, detail = false, glow = false) => {
+  const dt = detailOf(light, tile, detail), gl = glow && light && !tile;
+  return PIXI.Program.from(tile ? VS_TILE : VS, fragmentSource(light, tile, dt, gl),
+    `moinens-map-parallax${tile ? "-tile" : ""}${light ? "-light" : ""}${dt === true ? "-detail" : dt ? `-detail-${dt}` : ""}${gl ? "-glow" : ""}`);
 };
 
 /**
@@ -373,13 +390,16 @@ let FilterClass = null;
 /**
  * The filter class (made on first use: PIXI is a page global). `state()` returns the per-frame inputs (main.mjs). With a slope
  * texture the filter runs the light program (the light's inputs come in `state().light`: screen px, light.mjs lightUniforms).
+ * `glow` (with a slope texture): the night lift instead (night-light.mjs; on a box in Foundry's illumination, blend MAX_COLOR):
+ * its `night` = {dark, day: rgb arrays, flat: the layer is moved by the lighting warp, so it is drawn at the flat points}.
  */
 export function filterClass() {
   if (FilterClass) return FilterClass;
   FilterClass = class MapParallaxFilter extends PIXI.Filter {
-    constructor(depthTex, info, state, slopeTex = null, detailTex = null) {
+    constructor(depthTex, info, state, slopeTex = null, detailTex = null, glow = false) {
       const light = !!slopeTex, detail = light && !!detailTex;
-      super(VS, fragmentSource(light, false, detail), {
+      glow = glow && light;
+      super(VS, fragmentSource(light, false, detail, glow), {
         uDepth: depthTex, uMap: PIXI.Texture.EMPTY, otherMatrix: new PIXI.Matrix(),
         uS2U: new Float32Array(4), uCenter: new Float32Array(2), uKZ: 0, uCap: 0,
         uGround: info.ground, uHMin: info.hMin, uHMax: info.hMax, uLo: info.lo ?? 0, uTexPerPx: 1, uMaxSteps: MAX_STEPS, uEdge: 0,
@@ -387,10 +407,13 @@ export function filterClass() {
           uSlope: slopeTex, uDepthSize: new Float32Array([info.w, info.h]), uLightS: new Float32Array(2), uLightR: 1, uLightZ: 1,
           uZR: 1, uLightCol: new Float32Array(3), uAmb: 1
         } : {}),
-        ...(detail ? { uDetail: detailTex, uDetailK: 0, uSteady: 0 } : {})
+        ...(detail ? { uDetail: detailTex, uDetailK: 0, uSteady: 0 } : {}),
+        ...(glow ? { uDark: new Float32Array(3), uDay: new Float32Array([1, 1, 1]) } : {})
       });
       this.light = light;
       this.detail = detail;
+      this.glow = glow;
+      this.night = null;
       this.padding = 0;
       this.info = info;
       // (not `state`: PIXI.Filter#state is its WebGL blend state; a function there left blending undefined)
@@ -430,6 +453,13 @@ export function filterClass() {
         if (this.detail) u.uSteady = 0;
       }
       u.uEdge = edgeModeFor(edgeLook.on);
+      if (this.glow) {
+        // (no side reads: only the shift and the height; a warped layer: the flat points, the warp moves them as the map's)
+        u.uEdge = 0;
+        const g = this.night;
+        if (g) { for (let i = 0; i < 3; i++) { u.uDark[i] = g.dark[i]; u.uDay[i] = g.day[i]; } if (g.flat) u.uKZ = 0; }
+        else u.uLightCol[0] = u.uLightCol[1] = u.uLightCol[2] = 0;
+      }
       this.applies++;
       filterManager.applyFilter(this, input, output, clearMode);
       this.cpuMs += performance.now() - t0;

@@ -191,3 +191,55 @@ paramsOf(source, strength)) and `scripts/tiltshift.mjs` (settings, scene tab, mi
    (as confirmed 2026-12-04 for the old presets). Provisional: keep.
 9. Polish names: "Tilt-shift: źródło" / "Tilt-shift: siła" in the world settings, "Źródło" / "Siła" in the scene tab; sources
    Kamera, Mysz, Token; strengths Łagodna, Średnia, Mocna, Kinowa. Provisional: as written.
+
+## Cursor light at night (owner report 2026-12-06, fixed)
+
+"przyciemnienie mapy do nocy, nie powinno przyciemnić światła kursora paralaksy". Cause: the cursor light is drawn by the map
+filter on the background (`filter.mjs` fragmentSource, main: `a (amb + GAIN col k) + GLOW col k`), inside canvas.primary. Foundry's
+night is its illumination layer (`canvas.effects.illumination`: baseline mix(ambientDaylight, ambientDarkness, darknessLevel), lights
+MAXed in, half resolution outside maximum performance), drawn AFTER the primary with blend MULTIPLY. So the light was multiplied by
+the darkness colour like everything else (map 3d: darkness 1, colour #303030: the light's part x 0.19). The only night path that
+dims it is the scene's darkness (darkness level, colour; also darkness regions). moinen-maps does not set darkness: its day/night
+only READS it (lights.mjs nightTarget, clouds, storm); its storm gloom and cloud shadows are multiplies on the primary too, but
+weather (already weakened at night x (1 - 0.6 night)), not night, and left as they are. The tilt-shift's Kinowa vignette and the
+cursor light's own Shade (darkening outside the light) are the light's own looks.
+
+Fix: the night lift (`scripts/night-light.mjs`, light.mjs `nightLift` / `nightAmbient` / `isNight`, filter.mjs `fragmentSource(...,
+glow)`). Where the light reaches, it also lifts Foundry's illumination: a box over the spot in `illumination.lights` runs the map
+filter's program in a glow variant (the same lean, the same `direct()` - spot, Lambert, shadow march, surface texture - one source
+for both, the `terms` string) and writes, blend MAX_COLOR like Foundry's own lights,
+  I = (amb D + Dday w) / (amb + w),  w = GAIN col k  (per channel; nothing where k = 0)
+so the map lit by day times I = a (amb D + Dday w): the light's own part exactly as by day (strength and colour), the ambient
+around it and the light's shadows as dark as the night. A real light at night: it lights the relief under the cursor, its shadows
+stay black.
+- Day look unchanged: with the baseline = daylight (darkness 0) nothing is drawn (`isNight` false, box hidden, no GPU work); the
+  map programs are byte-equal to d80b439 (dev/test-night-light.mjs). Live: darkness 0, box on vs off pixel-identical.
+- Alignment: where scene-lights' warp moves the illumination layer (lamps on, the map leaning) the lift is drawn at the flat points
+  (uKZ 0) and the warp moves it like the map; else the box leans itself. Live: lamps on vs "off for me" give the same lit spot.
+- Players: the masking filter of the layer masks it to vision like any light. Tokens under the light are lifted too (they are in
+  the primary, multiplied by the same illumination), like under a Foundry light.
+- Approximations: tiles and moinen-maps' layers are lifted with the map's light at that pixel (a raised tile's own flat-plane light
+  may differ slightly); the highlight knee and the "whole map" texture relief are applied to the day value before the lift;
+  darkness regions darker than the scene's level are lifted from the scene's level inside the spot.
+- Cost: only at night with the light on; one filter over the spot box at the layer's resolution: +0.026 ms GPU (illumination
+  layer, 1280 x 800, DPR 1, RTX 3070 Ti). CPU: a few multiplications in the prerender (night-light sync).
+- Owner's map 3d keeps its own light at strength 0.15 / radius 2 / shade 0: after the fix it adds the same absolute light as by day,
+  which over a dark map is about the night ambient again (subtle). The default strength 1 reads as a lamp.
+- Tests: dev/test-night-light.mjs (math, programs, base equality), dev/check-centre-shader.mjs (the glow program on the GPU = the
+  JS twin under the light, 0 beyond the spot, parallax = flat on a flat floor).
+
+### Moon shafts at night (owner report 2026-12-06, map 3d, fixed in moinen-maps)
+
+"w nocy nie działają light shafty księżyca (chmury)". Two causes: (1) moinen-maps `weather/clouds.mjs` faded the godrays out
+by design from darkness 0.6 and they were gone at 0.95 (`raysK = rays x (1 - ss((night - 0.6) / 0.35))`); map 3d is at darkness 1
+with clouds 0.9, mode "shadows", rays on: no shafts at all. (2) The same cause as the cursor light: the shafts are drawn on the
+primary (sortLayer 997, additive) and Foundry's darkness multiplies them (x 0.19 on map 3d). The owner's hypothesis holds for (2).
+Shared fix (the same principle, not shared code: the cursor light needs the map's shading, the shafts their own field): a light
+drawn on the map also lifts Foundry's illumination with MAX_COLOR. clouds.mjs: the shafts stay at night (raysK = rays), and a second
+mesh of the same rays program (`raysGlow`, uniform `uEmit` w = 1, in `illumination.lights`, re-attached each tick as the fire and
+the storm do) writes baseline + silver x RAYS_EMIT (0.35) x shaft: the moonbeams light the ground under them. By day the baseline is
+the daylight: nothing drawn. Pin: moinen-maps dev/weather-depthlink.test.mjs PLAIN (only the listed NIGHTRAYS lines differ).
+Settings that would also hide them: the scene's clouds `rays` off, or no cloud cover (clouds presence 0).
+
+Clip (lane 20, map 3d copied from the owner's world, rows day / night own light 0.15 / night default light, columns before |
+after; "before" = the old look emulated in the same build: no lift, no shafts at darkness 1): scratchpad night-light-ab.webm.

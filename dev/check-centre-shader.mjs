@@ -21,10 +21,12 @@ import { startHeadless, closeBrowser, session, firstPage, exeOf } from "../../mo
 import { VS, fragmentSource } from "../scripts/filter.mjs";
 import { MAX_STEPS, kFor, capPx, CAP_DEFAULT, hByte } from "../scripts/core.mjs";
 import { pitCode } from "../scripts/drape-core.mjs";
-import { lightUniforms, cleanLight } from "../scripts/light.mjs";
+import { lightUniforms, cleanLight, nightLift, nightAmbient } from "../scripts/light.mjs";
 
 const arg = (k, d) => (process.argv.includes(`--${k}`) ? process.argv[process.argv.indexOf(`--${k}`) + 1] : d);
 const W = 640, H = 480, TW = 256, TH = 256, GRID = 46, STRENGTH = 0.3, FLOOR = 9;
+// the night lift (night-light.mjs): Foundry's default darkness colour at full darkness, white daylight
+const NIGHT = { day: [1, 1, 1], dark: nightAmbient(1, [0x24 / 255, 0x24 / 255, 0x48 / 255], [1, 1, 1]) };
 
 // the per-case uniforms, as main.mjs filterState / filter.mjs apply compute them for this camera (the map centred, `zoom`)
 function uniformsFor({ zoom, hMin, parallax, lo = 0 }) {
@@ -34,6 +36,7 @@ function uniformsFor({ zoom, hMin, parallax, lo = 0 }) {
     uKZ: parallax ? kFor(STRENGTH, GRID) * zoom : 0, uCap: parallax ? capPx(CAP_DEFAULT, W, H) : 0,
     uGround: FLOOR / 255, uHMin: hMin, uHMax: 1, uLo: lo,
     uDepthSize: [TW, TH], uLightS: [W / 2, H / 2], uLightR: L.radius, uLightZ: L.lz, uZR: L.zr, uLightCol: L.col, uAmb: L.amb,
+    uDark: NIGHT.dark, uDay: NIGHT.day,   // (the night lift's program only)
     // otherMatrix: input uv -> map uv (column-major)
     otherMatrix: [W / (zoom * TW), 0, 0, 0, H / (zoom * TH), 0, 0.5 - W / (2 * zoom * TW), 0.5 - H / (2 * zoom * TH), 1]
   };
@@ -124,7 +127,14 @@ try {
     expression: `(${PAGE.toString()})(${JSON.stringify(VS)}, ${JSON.stringify(fragmentSource(true))}, ${W}, ${H}, ${TW}, ${TH}, ${FLOOR}, ${JSON.stringify(cases.map(({ name, u, depth }) => ({ name, u, depth })))})`,
     awaitPromise: true, returnByValue: true
   });
+  // the night lift's program on the same cases (filter.mjs fragmentSource glow)
+  const rg = await s.send("Runtime.evaluate", {
+    expression: `(${PAGE.toString()})(${JSON.stringify(VS)}, ${JSON.stringify(fragmentSource(true, false, false, true))}, ${W}, ${H}, ${TW}, ${TH}, ${FLOOR}, ${JSON.stringify(cases.map(({ name, u, depth }) => ({ name, u, depth })))})`,
+    awaitPromise: true, returnByValue: true
+  });
   s.close();
+  const og = rg.result?.result?.value;
+  if (!og) { console.error("night lift shader failed:", rg.result?.exceptionDetails?.exception?.description ?? JSON.stringify(rg.result)); process.exit(1); }
   const o = r.result?.result?.value;
   if (!o) { console.error("shader failed:", r.result?.exceptionDetails?.exception?.description ?? JSON.stringify(r.result)); process.exit(1); }
   const px = Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Buffer.from(v, "base64")]));
@@ -149,6 +159,21 @@ try {
   for (const zoom of [3, 0.5]) {
     const c = cmp(px[`z${zoom}-neg-par`], px[`z${zoom}-noPit-par`]);
     ok(c.bad === 0, `zoom ${zoom}: the floor in the signed code = the floor in the plain code (${c.bad} / ${c.n} px differ by > 2, worst ${c.worst})`);
+  }
+  // the night lift: on a flat floor straight under the light (att = Lambert = shadow = 1) it is light.mjs nightLift(direct 1); beyond
+  // the spot's cut nothing (MAX keeps Foundry's illumination); with the parallax = without it (the same surface)
+  const gx = Object.fromEntries(Object.entries(og).map(([k, v]) => [k, Buffer.from(v, "base64")]));
+  const at = (buf, x, y) => { const i = (y * W + x) * 4; return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]; };
+  for (const c of cases.filter((q) => q.set === "noPit")) {
+    const g = gx[c.name], want = nightLift(c.u.uAmb, 1, c.u.uLightCol, NIGHT.dark, NIGHT.day).map((v) => Math.round(v * 255));
+    const got = at(g, W / 2, H / 2), err = Math.max(...want.map((v, i) => Math.abs(v - got[i])));
+    ok(err <= 2 && got[3] === 255, `${c.name}: night lift under the light = nightLift (${got.slice(0, 3)} vs ${want}, err ${err})`);
+    const far = c.u.uLightR * 2.5, fx = Math.round(W / 2 + far), fy = Math.round(H / 2 + far);
+    if (fx < W && fy < H) { const f = at(g, fx, fy); ok(f.every((v) => v === 0), `${c.name}: night lift beyond the spot = 0 (${f})`); }
+  }
+  for (const zoom of [3, 0.5]) {
+    const cg = cmp(gx[`z${zoom}-noPit-par`], gx[`z${zoom}-noPit-flat`]);
+    ok(cg.bad === 0, `zoom ${zoom}: night lift with the parallax = without it on a flat floor (${cg.bad} / ${cg.n} px differ by > 2, worst ${cg.worst})`);
   }
   const dir = arg("shots", null);
   if (dir) {

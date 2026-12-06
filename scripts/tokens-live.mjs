@@ -1,7 +1,7 @@
 // Tokens on the live view (tokens.mjs): each token rides, as one rigid piece, the shift of the map surface it stands on.
 // C7 (2026-11-30): split out of main.mjs (its "tokens" section).
 import { MODULE_ID } from "./main.mjs";
-import { footHeight, elevHeight, rigidShift, easeHeight, pivotFor, footKey, SHIFT_EPS, cleanTokenHeight, heightFor, FOOT_SHARE, FOOT_BUDGET, TOP_SHARE, TOP_QUANT } from "./tokens.mjs";
+import { footHeight, elevHeight, rigidShift, easeHeight, pivotFor, footKey, setPt, rideAlong, unride, SHIFT_EPS, cleanTokenHeight, heightFor, FOOT_SHARE, FOOT_BUDGET, TOP_SHARE, TOP_QUANT } from "./tokens.mjs";
 import { heightRev } from "./token-config.mjs";
 import { AIGEN_ID } from "./aigen.mjs";
 import { RELIEF_SQUARES } from "./light.mjs";
@@ -26,9 +26,6 @@ export function createTokensLive({ current, tokensOn, frameState, mapRect }) {
     for (const c of L?._configPreview?.children ?? []) if (c?.document && c.mesh && !out.includes(c)) out.push(c);
     return out;
   }
-
-  /** Set a point only when it changes (each write invalidates the object's transform). */
-  function setPt(pt, x, y) { if (pt.x !== x || pt.y !== y) pt.set(x, y); }
 
   /**
    * Before each render: every token moves as one rigid piece by the shift the background gives the map surface it stands on
@@ -91,7 +88,7 @@ export function createTokensLive({ current, tokensOn, frameState, mapRect }) {
       setPt(mesh.pivot, mp.x, mp.y);
       const halo = halos?.get(doc.id);
       if (halo) { e.halo = halo; rideAlong(halo, dx, dy); }
-      else if (e.halo) { unfollow(e.halo); e.halo = null; }
+      else if (e.halo) { unride(e.halo); e.halo = null; }
       n++;
       if (dx || dy) moved++;
     }
@@ -116,18 +113,13 @@ export function createTokensLive({ current, tokensOn, frameState, mapRect }) {
     else if (m) for (const [id, c] of m) if (c.destroyed || c.parent !== canvas.primary) m.delete(id);
     return m;
   }
-  function rideAlong(o, dx, dy) {
-    const p = (dx || dy) ? pivotFor({ x: dx, y: dy }, o.rotation ?? 0, o.scale?.x ?? 1, o.scale?.y ?? 1) : { x: 0, y: 0 };
-    setPt(o.pivot, p.x, p.y);
-  }
-  function unfollow(o) { try { if (!o.destroyed) setPt(o.pivot, 0, 0); } catch { /* gone */ } }
 
   /** One token back where Foundry put it. */
   function unshift(t, e = null) {
     try {
       if (!t.destroyed && t.pivot) setPt(t.pivot, 0, 0);
       if (t.mesh && !t.mesh.destroyed) setPt(t.mesh.pivot, 0, 0);
-      if (e?.halo) unfollow(e.halo);
+      if (e?.halo) unride(e.halo);
     } catch { /* gone */ }
   }
 
