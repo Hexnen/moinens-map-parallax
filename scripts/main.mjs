@@ -27,7 +27,7 @@ import {
   DETAIL_DEFAULT, DETAIL_STRENGTH_DEFAULT, DETAIL_STRENGTH_RANGE, detailGain, detailSigma, cleanDetailFlag, detailChoice, detailMigration,
   DETAIL_WHERE_KEY, DETAIL_WHERE, DETAIL_WHERE_DEFAULT, steadyOf
 } from "./light.mjs";
-import { leanUnit } from "./tokens.mjs";
+import { leanUnit, leanTilt } from "./tokens.mjs";
 import { registerTokenConfig } from "./token-config.mjs";
 import { createSurface } from "./surface.mjs";
 import { registerSceneConfig, registerTileConfig } from "./scene-config.mjs";
@@ -361,6 +361,18 @@ async function runJob(kind, jobData) {
  * Per-frame inputs of the filters, computed once per frame (the background and every tile filter read the same values: one
  * displacement field, one light position).
  */
+/** api.tokenLean / tokenTilt: the token's drawn centre `s` (screen px), the screen centre `c`, the frame's lean `fs` and the view
+ *  `v`, or null when this client shows no parallax on it (no live view, held, parallax off and fully ramped out). */
+function leanAtToken(token) {
+  const t = typeof token === "string" ? canvas.tokens?.get(token) : token?.object ?? token;
+  const v = view, mesh = t?.mesh;
+  if (!mesh || mesh.destroyed || !v || v.phase !== "live" || !v.filter || v.hold || !(v.d?.parallax || v.parLin > 0)) return null;
+  const fs = frameState();
+  if (!fs) return null;
+  const wt = mesh.worldTransform;
+  return { s: { x: wt.tx, y: wt.ty }, c: { x: fs.cx, y: fs.cy }, fs, v };
+}
+
 function frameState() {
   const v = view;
   if (!v?.mesh) return null;
@@ -951,13 +963,21 @@ Hooks.once("init", () => {
      * sides (ai-gen's thick tokens show them on the side opposite to this). Read it while rendering (the drawn place).
      */
     tokenLean(token) {
-      const t = typeof token === "string" ? canvas.tokens?.get(token) : token?.object ?? token;
-      const v = view, mesh = t?.mesh;
-      if (!mesh || mesh.destroyed || !v || v.phase !== "live" || !v.filter || v.hold || !(v.d?.parallax || v.parLin > 0)) return null;
-      const fs = frameState();
-      if (!fs) return null;
-      const r = canvas.app.renderer, wt = mesh.worldTransform;
-      return leanUnit({ x: wt.tx, y: wt.ty }, { x: fs.cx, y: fs.cy }, fs.kz, fs.cap, capPx(v.d.cap, r.screen.width, r.screen.height));
+      const a = leanAtToken(token);
+      if (!a) return null;
+      const r = canvas.app.renderer;
+      return leanUnit(a.s, a.c, a.fs.kz, a.fs.cap, capPx(a.v.d.cap, r.screen.width, r.screen.height));
+    },
+    /**
+     * 2026-12-09: the camera's tilt at the token as drawn now (tokens.mjs leanTilt: screen px of lean per screen px of height,
+     * away from the screen centre; it grows with the fade-in and the scene's strength, holds at the lean cap), or null when this
+     * client shows no parallax here. For ai-gen's cut-out tokens: their own relief leans with the map's camera. Read it while
+     * rendering (the drawn place).
+     */
+    tokenTilt(token) {
+      const a = leanAtToken(token);
+      if (!a) return null;
+      return leanTilt(a.s, a.c, a.fs.kz, a.fs.cap, (canvas.dimensions?.size ?? 100) * (canvas.stage?.scale?.x ?? 1));
     },
     /** Read settings and flags again and restart on the current scene. */
     refresh: () => refresh("api"),

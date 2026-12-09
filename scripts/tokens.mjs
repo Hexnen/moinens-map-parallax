@@ -131,6 +131,19 @@ export function leanUnit(s, c, kz, cap, full) {
   return m > 1 ? { x: x / m, y: y / m } : { x, y };
 }
 
+/**
+ * The camera's tilt at screen point `s` (2026-12-09, for ai-gen's cut-out tokens: "tokeny defaultowo mają wychylenie mapy"): how far
+ * one screen px of height leans there, as a screen vector (px per px, a slope; away from the screen centre). The map draws a thing
+ * `dh` height units up L(s) dh px away (leanAt), one unit being RELIEF_SQUARES grid squares (`sqPx` = one square in screen px), so
+ * a thing H screen px tall leans H x this. Unlike leanUnit it is not normalised by the cap: it is the map's own camera, so something
+ * leaning by it stays in step with the map when the scene's strength, the zoom or the cap change. {0, 0} without a lean.
+ */
+export function leanTilt(s, c, kz, cap, sqPx) {
+  if (!(kz > 0) || !(sqPx > 0)) return { x: 0, y: 0 };
+  const L = leanAt(s, c, kz, 1, cap), k = 1 / (RELIEF_SQUARES * sqPx);
+  return { x: L.x * k, y: L.y * k };
+}
+
 // ------------------------------------------------------------------ per-token height settings (dev/light.md "Wysokość tokenu")
 // Token flags `flags.<module>.heightMode / heightElev / heightOffset`, set in the token's (and prototype token's) configuration,
 // own "Parallax" tab. Missing = today's behaviour: stands on the map (median), elevation counts when higher, no offset.

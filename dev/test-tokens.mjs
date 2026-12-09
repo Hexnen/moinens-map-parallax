@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import "./aigen-libs.mjs";
 import { cleanTokenHeight, heightFor, isDefaultHeight, offsetRange, HEIGHT_DEFAULT, TOP_SHARE, TOP_QUANT, FOOT_SHARE, FOOT_BUDGET } from "../scripts/tokens.mjs";
-import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, leanUnit, ELEV_MAX_UNITS, TOKEN_TAU_MS } from "../scripts/tokens.mjs";
+import { footHeight, elevHeight, tokenHeight, rigidShift, easeHeight, pivotFor, footKey, leanUnit, leanTilt, ELEV_MAX_UNITS, TOKEN_TAU_MS } from "../scripts/tokens.mjs";
 import { leanAt, sourceAt, marchHeight, stepsFor } from "../scripts/core.mjs";
 import { RELIEF_SQUARES } from "../scripts/light.mjs";
 
@@ -137,6 +137,23 @@ t("lean unit (thick tokens): 0 at the centre and without parallax, outward, the 
   assert.ok(far.x < 0 && far.y < 0);
   const half = leanUnit({ x: 0, y: 0 }, c, 0.045, 27, 54);
   near(Math.hypot(half.x, half.y), 0.5, 1e-9);
+});
+
+t("lean tilt (ai-gen cut-out tokens): the map's own lean per px of height, outward, capped like the map, 0 without parallax", () => {
+  const c = { x: 800, y: 450 };
+  assert.deepEqual(leanTilt(c, c, 0.09, 54, 100), { x: 0, y: 0 });
+  assert.deepEqual(leanTilt({ x: 1000, y: 450 }, c, 0, 0, 100), { x: 0, y: 0 });
+  assert.deepEqual(leanTilt({ x: 1000, y: 450 }, c, 0.09, 54, 0), { x: 0, y: 0 });
+  // a thing H px tall leans H x tilt: the same as the map's dh = H / (RELIEF_SQUARES x sqPx) units leaning L dh (rigidShift's L)
+  const s = { x: 1000, y: 450 }, sq = 80, a = leanTilt(s, c, 0.09, 54, sq), H = 3 * RELIEF_SQUARES * sq;
+  const map = rigidShift(s, c, 0.09, 54, 3, 0, 1);
+  near(a.x * H, map.x, 1e-9); near(a.y, 0);
+  // proportional to the strength (kz) until the cap; held at the cap
+  const b = leanTilt(s, c, 0.03, 54, sq);
+  near(a.x / b.x, 3, 1e-9);
+  const far = leanTilt({ x: 0, y: 0 }, c, 0.09, 54, sq);
+  near(Math.hypot(far.x, far.y), 54 / (RELIEF_SQUARES * sq), 1e-9);
+  assert.ok(far.x < 0 && far.y < 0);
 });
 
 // ------------------------------------------------------------------ per-token height settings
