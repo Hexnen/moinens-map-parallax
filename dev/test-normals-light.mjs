@@ -11,7 +11,7 @@ import { handle, testHooks } from "../scripts/depth-io.mjs";
 import { EditLayer, TILE_N, BIAS, DSCALE, LUT, to16, H16, composeRect, histOf } from "../scripts/depth-edit-core.mjs";
 import {
   slopeMap, slopeSigma, blur3, encodeSlope, decodeSlope, slopeFloats, encodeSlopes, normalSlopes, normalSlopeK, normalsChoice, lambert,
-  RELIEF_SQUARES, NORMAL_NZ_MIN, SLOPE_MAX
+  RELIEF_SQUARES, NORMAL_NZ_MIN, NORMAL_RELIEF, SLOPE_MAX
 } from "../scripts/light.mjs";
 import { slopeReach } from "../scripts/drape-core.mjs";
 
@@ -123,7 +123,7 @@ await t("normal slopes: facing the camera = flat (128); the Lambert of the decod
   // a ramp on the right quarter: normal leaning +x (facing right, camera space) and +y (facing up the picture); the flat left half
   // is the median floor, so the levelling takes nothing away
   const a = 0.5, b = 0.3, nTrue = [Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b)];
-  const s = normalSlopes(normalsRgba(w, h, (x) => (x >= 30 ? nTrue : [0, 0, 1])), w, h, k, 0);
+  const s = normalSlopes(normalsRgba(w, h, (x) => (x >= 30 ? nTrue : [0, 0, 1])), w, h, k, 0, 1);   // (gain 1: the true normals)
   const i = 15 * w + 35;
   assert.ok(s.x[i] < 0, "facing right: height falls to the right");
   assert.ok(s.y[i] > 0, "facing up the picture: height grows down the texture");
@@ -141,10 +141,24 @@ await t("normal slopes: a wall is held at NORMAL_NZ_MIN (finite); a picture tilt
   const w = 20, h = 20, k = normalSlopeK(10);
   const wall = normalSlopes(normalsRgba(w, h, (x) => (x < 10 ? [0, 0, 1] : x < 12 ? [1, 0, 0] : [0, 0, 1])), w, h, k, 0);
   const m = Math.max(...wall.x.map(Math.abs));
-  assert.ok(Number.isFinite(m) && m <= (1 / NORMAL_NZ_MIN) * k * 1.01, `${m}`);
+  assert.ok(Number.isFinite(m) && m <= (1 / NORMAL_NZ_MIN) * k * NORMAL_RELIEF * 1.01, `${m}`);
   const tilted = normalSlopes(normalsRgba(w, h, () => [0, 0.3, 0.95]), w, h, k);
   assert.ok(encodeSlopes(tilted).every((v) => v === 128), "an oblique picture's floor tilt is taken away, like the depth's");
   assert.ok(k * 10 < SLOPE_MAX * 100);
+});
+
+await t("normal slopes: the relief gain (NORMAL_RELIEF, 2026-12-09) scales the true slopes; flat stays flat", () => {
+  const w = 40, h = 30, k = normalSlopeK(20), fn = (x, y) => (x >= 30 ? [0.4, -0.2, 0.9] : [0.1 * Math.sin(y / 3), 0, 1]);
+  assert.ok(NORMAL_RELIEF > 1);
+  const one = normalSlopes(normalsRgba(w, h, fn), w, h, k, 0, 1), dflt = normalSlopes(normalsRgba(w, h, fn), w, h, k, 0);
+  for (let i = 0; i < w * h; i++) { near(dflt.x[i], one.x[i] * NORMAL_RELIEF, 1e-6); near(dflt.y[i], one.y[i] * NORMAL_RELIEF, 1e-6); }
+  assert.ok(encodeSlopes(normalSlopes(normalsRgba(w, h, () => [0, 0, 1]), w, h, k)).every((v) => v === 128));
+  // a 15° rib: the gain makes its Lambert half a radius from the light differ visibly from flat ground
+  const rib = normalSlopes(normalsRgba(w, h, (x) => (x >= 30 ? [Math.sin(0.26), 0, Math.cos(0.26)] : [0, 0, 1])), w, h, k, 0, 1);
+  const sq = 64, zr = RELIEF_SQUARES * sq, tpp = 20 / sq, L = [-120, 0, 0.6 * 4 * sq];
+  const lit = (g) => lambert({ x: g * tpp, y: 0 }, L[0], L[1], L[2], zr) / lambert({ x: 0, y: 0 }, L[0], L[1], L[2], zr);
+  const plain = Math.abs(lit(rib.x[35]) - 1), gained = Math.abs(lit(rib.x[35] * NORMAL_RELIEF) - 1);
+  assert.ok(plain < 0.3 && gained > 2 * plain, `${plain} ${gained}`);
 });
 
 // ---------------------------------------------------------------- (3) edits on top of normals

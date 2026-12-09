@@ -170,6 +170,17 @@ export function slopeMap(S, w, h, sigma = slopeSigma(w, h)) {
 export const NORMAL_NZ_MIN = 0.1;
 /** Light smoothing of the normals' slopes (texels): the picture is resampled to the depth's size. */
 export const NORMAL_SIGMA = 1;
+/**
+ * The normals' relief gain (2026-12-09, owner: "make the normals pay off"): their slopes x this. Lit as they are, true normals
+ * barely showed: under a light standing high over its spot (LIGHT_HEIGHT 0.6 of its radius) a 15° corrugation rib changes the
+ * Lambert by 3 % right under the light and ~20 % half a radius away, and the depth's own (blurred) slopes already gave the big
+ * shapes. x3 turns ribs, crate / plank edges, parapets, roof units and machinery into visible relief under the cursor light,
+ * Foundry's lights and the night lift alike (they all read the same slope map); walls are steep either way (SLOPE_MAX). Baked into
+ * the slope map: no shader change, no per-frame cost; maps without normals never get here. Agent's choice from a live A/B on
+ * "Industrial Yard" (dev/light.md "NB3 normals"): 1 = the plain normals (the 2026-12-09 first cut, hardly different from the old
+ * depth), 2.5 still subtle at table zoom, 4 began to read as painted stripes on the container ribs.
+ */
+export const NORMAL_RELIEF = 3;
 
 /** Height units per texel of a geometric slope (height / length) for `texPerSquare` depth texels per grid square. */
 export const normalSlopeK = (texPerSquare) => (Number(texPerSquare) > 0 ? 1 / (RELIEF_SQUARES * Number(texPerSquare)) : 0);
@@ -177,16 +188,17 @@ export const normalSlopeK = (texPerSquare) => (Number(texPerSquare) > 0 ? 1 / (R
 /**
  * Slopes from surface normals: `rgba` (w x h, 4 channels) in Nano Banana 3's encoding (ai-gen depth/nb3.mjs NORMALS_ENCODING:
  * R = (1 - nx)/2, G = (1 + ny)/2, B = (1 + nz)/2; camera space, +y up). Geometric slope dh/dx = -nx/nz, dh/dy (texture y down)
- * = +ny/nz, times `k` (normalSlopeK: height units per texel, so the shader's Lambert gets the normal itself back), smoothed by
- * NORMAL_SIGMA, then levelled: the median slope (the floor's tilt of an oblique picture; ~0 on a top-down map) is taken away,
- * as the depth's sloping floor is (depth-prep.mjs). @returns {{x: Float32Array, y: Float32Array}} height units per texel
+ * = +ny/nz, times `k` (normalSlopeK: height units per texel, so the shader's Lambert gets the normal itself back) and `gain`
+ * (NORMAL_RELIEF; 1 = the true normals), smoothed by NORMAL_SIGMA, then levelled: the median slope (the floor's tilt of an oblique
+ * picture; ~0 on a top-down map) is taken away, as the depth's sloping floor is (depth-prep.mjs).
+ * @returns {{x: Float32Array, y: Float32Array}} height units per texel
  */
-export function normalSlopes(rgba, w, h, k, sigma = NORMAL_SIGMA) {
-  const n = w * h, sx = new Float32Array(n), sy = new Float32Array(n);
+export function normalSlopes(rgba, w, h, k, sigma = NORMAL_SIGMA, gain = NORMAL_RELIEF) {
+  const n = w * h, sx = new Float32Array(n), sy = new Float32Array(n), kg = k * gain;
   for (let i = 0; i < n; i++) {
     const nx = 1 - (2 * rgba[i * 4]) / 255, ny = (2 * rgba[i * 4 + 1]) / 255 - 1, nz = Math.max(NORMAL_NZ_MIN, (2 * rgba[i * 4 + 2]) / 255 - 1);
-    sx[i] = (-nx / nz) * k;
-    sy[i] = (ny / nz) * k;
+    sx[i] = (-nx / nz) * kg;
+    sy[i] = (ny / nz) * kg;
   }
   const out = { x: blur3(sx, w, h, sigma), y: blur3(sy, w, h, sigma) };
   for (const a of [out.x, out.y]) {

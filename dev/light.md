@@ -558,3 +558,16 @@ dziedziczą je nowe tokeny aktora. Brak flag = zachowanie sprzed zmiany.
 Sprzątanie lane 3: scena testowa usunięta, ZZ-ultra aktywna, parallax + ai-gen wyłączone i ai-image-gen włączony z powrotem
 w `core.moduleConfiguration`, ustawienia świata obu modułów usunięte (5), kopie modułów i map usunięte, serwer zatrzymany,
 lock usunięty, przeglądarka zamknięta (z profilem), slot oddany.
+
+## NB3 normals: wzmocniona rzeźba (2026-12-09)
+
+Właściciel: normalne NB3 (f68c04b) prawie nie różniły się od starej głębi pod światłem; ma być wyraźnie lepiej, bez nowych
+generacji (zostają normalne 1K). Przyczyna: światło kursora wisi wysoko nad plamą (0,6 promienia), więc prawdziwe nachylenia
+żeber blachy (~15°) zmieniają Lamberta o 3-20 %, a duże kształty dawała już głębia. Rozwiązanie: `NORMAL_RELIEF` = 3 w
+`light.mjs normalSlopes` (nachylenia z normalnych x3, zapieczone w mapie nachyleń). Bez zmiany shadera, bez kosztu na klatkę;
+działa jednakowo dla światła kursora, świateł Foundry i nocnego podbicia. Mapy bez normalnych: ta sama ścieżka kodu co wcześniej
+(testy `dev/test-normals-light.mjs`: bajty jak stary kod). Cienie i paralaksa nadal z głębi.
+- [Z] Lane 1, A/B na "Industrial Yard – stara" / "– NB3" (x1 / x2,5 / x3 / x4): x3 daje żebra kontenerów z odblaskami,
+  krawędzie skrzyń, gzymsy dachu, klimatyzator i maszyny dźwigu jako rzeźbę; x4 zaczyna wyglądać jak malowane pasy.
+  Pod lampą Foundry (ciemność 0,85) różnica największa: dźwig i kontener wyraźnie trójwymiarowe, stara głębia rozmyta.
+- Niezweryfikowane: inne mapy z normalnymi NB3 (jest tylko ta jedna), gracz (ta sama mapa nachyleń co u MG).
