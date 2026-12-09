@@ -25,7 +25,7 @@ import { cameraNow } from "./virtual-cursor-core.mjs";
 import {
   lightUniforms, follow, cleanLight, DETAIL_KEY, DETAIL_STRENGTH_KEY, DETAIL_OFF_KEY, DETAIL_OLD_KEY, DETAIL_OLD_STRENGTH_KEY, DETAIL_FLAG_KEYS,
   DETAIL_DEFAULT, DETAIL_STRENGTH_DEFAULT, DETAIL_STRENGTH_RANGE, detailGain, detailSigma, cleanDetailFlag, detailChoice, detailMigration,
-  DETAIL_WHERE_KEY, DETAIL_WHERE, DETAIL_WHERE_DEFAULT, steadyOf
+  DETAIL_WHERE_KEY, DETAIL_WHERE, DETAIL_WHERE_DEFAULT, steadyOf, normalsChoice
 } from "./light.mjs";
 import { leanUnit, leanTilt } from "./tokens.mjs";
 import { registerTokenConfig } from "./token-config.mjs";
@@ -314,6 +314,12 @@ async function findDepth(scene, flag, src) {
     } catch { /* next */ }
   }
   return stale ? { path: flag.depth, rev: null, source: "scene" } : null;
+}
+
+/** ai-gen's NB3 normals of a found depth (api.depthMaps.normalsOf, ai-gen api v6+): {path, encoding, ...} or null. */
+async function normalsInfo(found) {
+  if (!found || found.source === "baked") return null;
+  try { return (await game.modules.get(AIGEN_ID)?.api?.depthMaps?.normalsOf?.(found.path)) ?? null; } catch { return null; }
 }
 
 // ------------------------------------------------------------------ worker
@@ -660,7 +666,11 @@ async function load(v) {
   // the surface texture in the light: the map picture baked at the depth's size (dev/surface-detail.md)
   const mr = mapRect(), texPerSquare = mr.w > 0 ? ((canvas.dimensions?.size ?? 100) * size.w) / mr.w : 0;
   const detail = v.wantSlope && detailLook.on && texPerSquare > 0 ? { url: urlOf(src), sigma: detailSigma(texPerSquare) } : null;
-  const r = await runJob("load", { ...v.loadArgs, light: v.wantSlope, holes, canon: v.canon, edits: editsJob(entry, v.canon), detail });
+  // 2026-12-09: the map's surface normals (ai-gen, Nano Banana 3) light the relief instead of the depth's slopes; none = as before
+  const nc = v.wantSlope ? normalsChoice(found, await normalsInfo(found), texPerSquare) : null;
+  if (!live()) return;
+  const normals = nc ? { url: urlOf(nc.path), k: nc.k } : null;
+  const r = await runJob("load", { ...v.loadArgs, light: v.wantSlope, holes, canon: v.canon, edits: editsJob(entry, v.canon), detail, ...(normals ? { normals } : {}) });
   if (!live()) return;
   v.cacheKey = r.cacheKey ?? "";
   if (r.editsError) { v.editsError = r.editsError; console.warn(`${MODULE_ID} | depth edits not applied: ${r.editsError}`); }
@@ -674,6 +684,8 @@ async function load(v) {
   if (r.flat && game.user?.isGM) console.warn(`${MODULE_ID} | ${src}: the depth map has no relief (${r.flat}); it is held flat, nothing moves. Make it again.`);
   v.pitLow = r.pitLow ?? 1;   // (moinen-maps crater pits: the lowest height they left; every later range keeps reaching it)
   v.times.slopeMs = r.slopeMs;
+  v.normals = r.normals ? nc.path : null;
+  if (r.normalsError) console.warn(`${MODULE_ID} | surface normals not used: ${r.normalsError}`);
   v.blocks = r.blocks ?? null;
   v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));
   if (r.g) v.slopeBase = depthBaseTexture(stripResource(r.g, r.w, r.h, 2));
@@ -932,6 +944,8 @@ Hooks.once("init", () => {
         align: v?.alignResult ?? null, times: v ? { ...v.times } : null, attached: !!v?.mesh?.filters?.includes(v?.filter),
         fade: v?.fadeT0 ? fadeAt(performance.now() - v.fadeT0) : 0, applies: v?.filter?.applies ?? 0, cpuMs: v?.filter?.cpuMs ?? 0,
         light: v?.d?.light ? { ...v.d.lightSet, pos: v.lightPos ?? null, slope: !!v.slopeBase, detail: v.detailBase ? detailLook.strength : 0 } : null,
+        /** 2026-12-09: the NB3 surface normals file the relief light uses (null = slopes from the depth, as before) */
+        normals: v?.normals ?? null,
         parallax: v ? easeRamp(v.parLin ?? 0) : 0,
         /** the surface texture on this scene for this client (light.mjs detailChoice): {on, strength, why} */
         surfaceTexture: { ...detailLook },

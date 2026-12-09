@@ -130,21 +130,91 @@ export function decodeSlope(v01) {
 }
 
 /**
+ * The slopes (height units per texel, central differences; y grows downwards like the texture) of rect `out` ({x, y, w, h})
+ * inside the (already blurred) heights B (rw x rh): {x, y} Float32 of out.w x out.h.
+ */
+export function slopeFloats(B, rw, rh, out) {
+  const sx = new Float32Array(out.w * out.h), sy = new Float32Array(out.w * out.h);
+  for (let y = 0; y < out.h; y++) {
+    const yy = out.y + y, ya = yy > 0 ? yy - 1 : 0, yb = yy < rh - 1 ? yy + 1 : rh - 1, dy = yb - ya || 1;
+    for (let x = 0; x < out.w; x++) {
+      const xx = out.x + x, xa = xx > 0 ? xx - 1 : 0, xb = xx < rw - 1 ? xx + 1 : rw - 1, dx = xb - xa || 1, j = y * out.w + x;
+      sx[j] = (B[yy * rw + xb] - B[yy * rw + xa]) / dx;
+      sy[j] = (B[yb * rw + xx] - B[ya * rw + xx]) / dy;
+    }
+  }
+  return { x: sx, y: sy };
+}
+
+/** Slopes {x, y} (Float32, height units per texel) -> RG bytes (encodeSlope). `add` ({x, y}, optional): added first. */
+export function encodeSlopes(s, add = null) {
+  const n = s.x.length, out = new Uint8Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    out[i * 2] = encodeSlope(add ? s.x[i] + add.x[i] : s.x[i]);
+    out[i * 2 + 1] = encodeSlope(add ? s.y[i] + add.y[i] : s.y[i]);
+  }
+  return out;
+}
+
+/**
  * The slope map of the cleaned heights S (0..1, w x h): blurred, central differences, RG bytes (x slope, y slope; y grows
  * downwards like the texture). A flat floor is 128 / 128 = slope 0.
  */
 export function slopeMap(S, w, h, sigma = slopeSigma(w, h)) {
-  const B = blur3(S, w, h, sigma), out = new Uint8Array(w * h * 2);
-  for (let y = 0; y < h; y++) {
-    const ya = y > 0 ? y - 1 : 0, yb = y < h - 1 ? y + 1 : h - 1, dy = yb - ya || 1;
-    for (let x = 0; x < w; x++) {
-      const xa = x > 0 ? x - 1 : 0, xb = x < w - 1 ? x + 1 : w - 1, dx = xb - xa || 1;
-      const i = y * w + x;
-      out[i * 2] = encodeSlope((B[y * w + xb] - B[y * w + xa]) / dx);
-      out[i * 2 + 1] = encodeSlope((B[yb * w + x] - B[ya * w + x]) / dy);
-    }
+  return encodeSlopes(slopeFloats(blur3(S, w, h, sigma), w, h, { x: 0, y: 0, w, h }));
+}
+
+// ------------------------------------------------------------------ slopes from surface normals (NB3, 2026-12-09)
+
+/** A normal steeper than this (nz, camera-facing component) is read as this steep: a wall's slope stays finite. */
+export const NORMAL_NZ_MIN = 0.1;
+/** Light smoothing of the normals' slopes (texels): the picture is resampled to the depth's size. */
+export const NORMAL_SIGMA = 1;
+
+/** Height units per texel of a geometric slope (height / length) for `texPerSquare` depth texels per grid square. */
+export const normalSlopeK = (texPerSquare) => (Number(texPerSquare) > 0 ? 1 / (RELIEF_SQUARES * Number(texPerSquare)) : 0);
+
+/**
+ * Slopes from surface normals: `rgba` (w x h, 4 channels) in Nano Banana 3's encoding (ai-gen depth/nb3.mjs NORMALS_ENCODING:
+ * R = (1 - nx)/2, G = (1 + ny)/2, B = (1 + nz)/2; camera space, +y up). Geometric slope dh/dx = -nx/nz, dh/dy (texture y down)
+ * = +ny/nz, times `k` (normalSlopeK: height units per texel, so the shader's Lambert gets the normal itself back), smoothed by
+ * NORMAL_SIGMA, then levelled: the median slope (the floor's tilt of an oblique picture; ~0 on a top-down map) is taken away,
+ * as the depth's sloping floor is (depth-prep.mjs). @returns {{x: Float32Array, y: Float32Array}} height units per texel
+ */
+export function normalSlopes(rgba, w, h, k, sigma = NORMAL_SIGMA) {
+  const n = w * h, sx = new Float32Array(n), sy = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const nx = 1 - (2 * rgba[i * 4]) / 255, ny = (2 * rgba[i * 4 + 1]) / 255 - 1, nz = Math.max(NORMAL_NZ_MIN, (2 * rgba[i * 4 + 2]) / 255 - 1);
+    sx[i] = (-nx / nz) * k;
+    sy[i] = (ny / nz) * k;
+  }
+  const out = { x: blur3(sx, w, h, sigma), y: blur3(sy, w, h, sigma) };
+  for (const a of [out.x, out.y]) {
+    const m = medianOf(a);
+    if (m) for (let i = 0; i < n; i++) a[i] -= m;
   }
   return out;
+}
+
+/**
+ * Which normals a load uses: `found` = the depth found for the map (main.mjs findDepth), `info` = ai-gen's
+ * api.depthMaps.normalsOf(found.path) ({path, encoding} or null). A baked depth (the GM's edits written into a file) has none:
+ * it behaves as before; so does a map without normals, an unknown encoding or no grid. -> {path, k} or null
+ */
+export function normalsChoice(found, info, texPerSquare) {
+  if (!found || found.source === "baked") return null;
+  if (!info || typeof info.path !== "string" || !info.path || info.encoding !== "nb3") return null;
+  const k = normalSlopeK(texPerSquare);
+  return k > 0 ? { path: info.path, k } : null;
+}
+
+/** Median of a sample of at most 65,536 values (strided). */
+function medianOf(a) {
+  const step = Math.max(1, Math.floor(a.length / 65536)), s = [];
+  for (let i = 0; i < a.length; i += step) s.push(a[i]);
+  if (!s.length) return 0;
+  s.sort((p, q) => p - q);
+  return s[s.length >> 1];
 }
 
 // ------------------------------------------------------------------ shading (JS twin of the shader)

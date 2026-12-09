@@ -12,7 +12,7 @@
 import { drawTransform } from "./core.mjs";
 import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
-import { slopeMap, slopeSigma, blur3, encodeSlope, detailBump, detailGrad } from "./light.mjs";
+import { slopeMap, slopeSigma, blur3, encodeSlope, slopeFloats, encodeSlopes, normalSlopes, detailBump, detailGrad } from "./light.mjs";
 import { blockMax } from "./tiles.mjs";
 import { holeDiff, patchJob, patchRegion, writeRect, slopeReach, hasPit, pitCode } from "./drape-core.mjs";
 import { codeLut } from "./core.mjs";
@@ -56,8 +56,38 @@ async function tileDetail(job) {
 }
 
 /**
+ * The surface normals of a map (2026-12-09, NB3: ai-gen saves them next to its depth map) as slopes at the depth's size:
+ * job.normals = {url, k} drawn exactly like the depth (same alignment transform, same size), light.mjs normalSlopes.
+ */
+async function normalsOf(job) {
+  const bmp = await bitmapOf(job.normals.url);
+  try {
+    const tr = drawTransform(job.mapW, job.mapH, bmp.width, bmp.height, job.w, job.h, job.align);
+    return normalSlopes(pixelsOf(bmp, job.w, job.h, tr), job.w, job.h, job.normals.k);
+  } finally { bmp.close?.(); }
+}
+
+/**
+ * The light's slope bytes of rect `out` (inside a read rect at `at` of the kept depth, rw x rh) when the view has normals:
+ * the normals' slopes + what the edits changed (slope of the edited heights F minus slope of the generated heights F0, both
+ * blurred like the depth's slopes), so a painted crater still shades on top of the normals.
+ */
+function normalRectBytes(c, F, F0, rw, rh, at, out) {
+  const s1 = F0 ? slopeFloats(blur3(F, rw, rh, c.sigma), rw, rh, out) : null, s0 = F0 ? slopeFloats(blur3(F0, rw, rh, c.sigma), rw, rh, out) : null;
+  const g = new Uint8Array(out.w * out.h * 2);
+  for (let y = 0; y < out.h; y++) for (let x = 0; x < out.w; x++) {
+    const i = (at.y + out.y + y) * c.w + at.x + out.x + x, j = y * out.w + x;
+    g[j * 2] = encodeSlope(c.N.x[i] + (s0 ? s1.x[j] - s0.x[j] : 0));
+    g[j * 2 + 1] = encodeSlope(c.N.y[i] + (s0 ? s1.y[j] - s0.y[j] : 0));
+  }
+  return g;
+}
+
+/**
  * The depth texture data of one map. job = {url, mapW, mapH, w, h, align, ground, clean, light}. With `light` also the slope
- * map of the cursor light (RG bytes, light.mjs slopeMap) as `g`. `detail` = {url, sigma} (dev/surface-detail.md): with job.light
+ * map of the cursor light (RG bytes, light.mjs slopeMap) as `g`. `normals` ({url, k}, 2026-12-09): with `light` the slopes
+ * come from the map's surface normals instead (+ the edits' own change); a file that cannot be read: `normalsError` and the
+ * depth's slopes as before. Without `normals` nothing changes. `detail` = {url, sigma} (dev/surface-detail.md): with job.light
  * the map picture's bump (light.mjs detailBump) gives the light's surface texture (RG bytes, detailGrad) as `dt`; the heights
  * are not touched. A picture that cannot be read: `detailError`, no `dt`.
  * @returns {{q: Uint8Array, g?: Uint8Array, dt?: Uint8Array, blocks: {m, mw, mh}, w, h, ground, groundAuto, hMin, hMax, srcW, srcH, ms, slopeMs?, detailMs?}}
@@ -71,8 +101,21 @@ export async function loadDepth(job) {
     try { r.dt = await detailOf(job.detail.url, job.w, job.h, job.detail.sigma); } catch (e) { r.detailError = String(e?.message ?? e); }
     r.detailMs = performance.now() - ts;
   }
+  let N = null;
+  if (job.light && job.normals?.url) {
+    try { N = await normalsOf(job); } catch (e) { r.normalsError = String(e?.message ?? e); }
+  }
   Object.assign(r, await withEdits(S, r, job));
-  if (job.light) { const ts = performance.now(); r.g = slopeMap(S, job.w, job.h); r.slopeMs = performance.now() - ts; }
+  if (job.light) {
+    const ts = performance.now();
+    if (N) {
+      cache.N = N;
+      const all = { x: 0, y: 0, w: job.w, h: job.h };
+      r.g = normalRectBytes(cache, S, r.edited ? composeRect(cache.G16, job.w, job.h, null, all, r.ground) : null, job.w, job.h, all, { x: 0, y: 0, w: job.w, h: job.h });
+      r.normals = true;
+    } else r.g = slopeMap(S, job.w, job.h);
+    r.slopeMs = performance.now() - ts;
+  }
   // moinen-maps craters already on screen (drape-core.mjs): flattened before anything is uploaded; the untouched bytes come back
   // too (a hole that goes away later is restored from them)
   if (job.holes) Object.assign(r, flattenAll(r, job));
@@ -150,7 +193,7 @@ async function cleanDiff(job) {
   return { d: cleanBytes(D, S), w: job.w, h: job.h };
 }
 
-/** The worker's one kept depth: {key, w, h, ground, G16, E (canonical), hist (of the bytes before craters), light, sigma}. */
+/** The worker's one kept depth: {key, w, h, ground, G16, E (canonical), hist (of the bytes before craters), light, sigma, N (normals' slopes or null)}. */
 let cache = null;
 /** What a view's depth is keyed by (the edit layer is not part of it: a new save is patched in, not reloaded). */
 export const cacheKey = (job) => [job.url, job.w, job.h, JSON.stringify(job.align ?? null), job.ground ?? "", job.clean !== false].join("|");
@@ -181,7 +224,7 @@ async function withEdits(S, r, job) {
   }
   const edited = E ? applyEdits(S, w, h, E, r.ground, r.q, G16) : 0;
   const hist = histOf(r.q), range = rangeOf(hist, r.ground);
-  cache = { key: cacheKey(job), w, h, ground: r.ground, G16, E: E ?? new EditLayer(canon.w, canon.h), hist, light: !!job.light, sigma: slopeSigma(w, h) };
+  cache = { key: cacheKey(job), w, h, ground: r.ground, G16, E: E ?? new EditLayer(canon.w, canon.h), hist, light: !!job.light, sigma: slopeSigma(w, h), N: null };
   return { hMin: range.hMin, hMax: range.hMax, cacheKey: cache.key, edited, editTiles: E?.tiles.size ?? 0, editsError };
 }
 
@@ -199,22 +242,19 @@ function paintPrep(job) {
 }
 
 /** RG slope bytes (light.mjs slopeMap) of rect `out` inside blurred heights B (rw x rh). */
-function slopeBytes(B, rw, rh, out) {
-  const g = new Uint8Array(out.w * out.h * 2);
-  for (let y = 0; y < out.h; y++) {
-    const yy = out.y + y, ya = yy > 0 ? yy - 1 : 0, yb = yy < rh - 1 ? yy + 1 : rh - 1, dy = yb - ya || 1;
-    for (let x = 0; x < out.w; x++) {
-      const xx = out.x + x, xa = xx > 0 ? xx - 1 : 0, xb = xx < rw - 1 ? xx + 1 : rw - 1, dx = xb - xa || 1, j = (y * out.w + x) * 2;
-      g[j] = encodeSlope((B[yy * rw + xb] - B[yy * rw + xa]) / dx);
-      g[j + 1] = encodeSlope((B[yb * rw + xx] - B[ya * rw + xx]) / dy);
-    }
-  }
-  return g;
-}
-/** The light's slopes of rect `out` of a 16-bit height rect b (rw x rh; the painted B grown by twice the slope reach). */
+const slopeBytes = (B, rw, rh, out) => encodeSlopes(slopeFloats(B, rw, rh, out));
+/**
+ * The light's slopes of rect `out` of a 16-bit height rect b (rw x rh; the painted B grown by twice the slope reach). With
+ * `key` + `at` (the read rect's corner) and a kept depth with normals (2026-12-09): the normals' slopes + the painting's change.
+ */
 function slopeRect(job) {
   const { b, rw, rh, sigma, out } = job, F = new Float32Array(b.length);
   for (let i = 0; i < b.length; i++) F[i] = b[i] / H16;
+  const c = cache;
+  if (c?.N && job.key && c.key === job.key && job.at) {
+    const read = { x: job.at.x, y: job.at.y, w: rw, h: rh };
+    return { g: normalRectBytes(c, F, composeRect(c.G16, c.w, c.h, null, read, c.ground), rw, rh, job.at, out) };
+  }
   return { g: slopeBytes(blur3(F, rw, rh, sigma), rw, rh, out) };
 }
 
@@ -250,7 +290,10 @@ async function reedit(job) {
         q[y * R.w + x] = nb;
         if (nb !== ob) { c.hist[ob]--; c.hist[nb]++; }
       }
-      const g = c.light ? slopeBytes(blur3(F, read.w, read.h, c.sigma), read.w, read.h, { x: write.x - read.x, y: write.y - read.y, w: write.w, h: write.h }) : null;
+      const out = { x: write.x - read.x, y: write.y - read.y, w: write.w, h: write.h };
+      // (2026-12-09: a depth with normals keeps them under the new edits: normals + the edits' change)
+      const g = !c.light ? null : c.N ? normalRectBytes(c, F, composeRect(c.G16, c.w, c.h, null, read, c.ground), read.w, read.h, read, out)
+        : slopeBytes(blur3(F, read.w, read.h, c.sigma), read.w, read.h, out);
       rects.push({ rect: R, q, grect: g ? write : null, g });
     }
   }

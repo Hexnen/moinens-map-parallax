@@ -475,7 +475,8 @@ export function createSession(host, v, ctl) {
     for (let y = 0; y < read.h; y++) b.set(B16.subarray((read.y + y) * w + read.x, (read.y + y) * w + read.x + read.w), y * read.w);
     slopeBusy = true;
     stats.slopeJobs++;
-    host.runJob("slope", { b, rw: read.w, rh: read.h, sigma, out: { x: write.x - read.x, y: write.y - read.y, w: write.w, h: write.h } })
+    // (key + at: a depth with surface normals keeps them under the painting, depth-io.mjs slopeRect)
+    host.runJob("slope", { b, rw: read.w, rh: read.h, sigma, out: { x: write.x - read.x, y: write.y - read.y, w: write.w, h: write.h }, key: v.cacheKey, at: { x: read.x, y: read.y } })
       .then((r) => { if (!dead && host.view() === v && v.phase === "live") host.writeSlope(v, write, r.g); })
       .catch((e) => console.warn(`${MODULE_ID} | depth paint slopes`, e))
       .finally(() => { slopeBusy = false; });
