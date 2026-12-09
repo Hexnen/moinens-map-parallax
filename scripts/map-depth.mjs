@@ -6,8 +6,9 @@
 //  - "moinensAiGen.mapReplaced" (ai-gen upscale "Use as the map" / "Restore", before the new picture is set): this module's
 //    per-map values go to the new picture (carryPatch; an edit layer of another canonical size is resized in the worker);
 //  - runSceneDepth: the Parallax tab's "Generate depth" (scene-config.mjs), with a per-scene run state that survives the
-//    window's re-renders (status line, bar, cancel).
-import { attachPatch, carryPatch } from "./map-depth-core.mjs";
+//    window's re-renders (status line, bar, cancel). 2026-12-09, api.depth 5+: it opens ai-gen's run window instead
+//    (scene.choose: engine, model, thinking, Now / Batch, price); a Batch result comes back later through the same hook.
+import { attachPatch, carryPatch, sceneDepthRunKind } from "./map-depth-core.mjs";
 import { foreignSidecar, depthSize, mapKey, autoEntryOf, sceneMapSrc } from "./core.mjs";
 import { bakedOf, editFileKey } from "./depth-shape-core.mjs";
 import { editPath, editDir, EDIT_V } from "./depth-edit-core.mjs";
@@ -60,12 +61,18 @@ export const runOf = (sceneId) => runs.get(sceneId) ?? null;
 /** fn(sceneId) whenever a run's state changes. @returns {() => void} */
 export const onRun = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 /** Cancel a scene's run. */
-export const cancelRun = (sceneId) => runs.get(sceneId)?.ctl.abort();
+export const cancelRun = (sceneId) => runs.get(sceneId)?.ctl?.abort();
 
-/** Run ai-gen's depth of the scene's map (the tab's button); attach is done by the hook below. @returns {Promise<boolean>} made */
+/**
+ * Run ai-gen's depth of the scene's map (the tab's button); attach is done by the hook below (a Now run at once, a Batch result
+ * when ai-gen's batch handler saves it, at any later start). api.depth 5+: ai-gen's run window (sceneDepthRunKind "choose"), with
+ * its own progress, cancel and notifications; older ai-gen: scene.run with the type's settings and this tab's progress.
+ * @returns {Promise<boolean>} made now (a batch sent = false)
+ */
 export async function runSceneDepth(scene, levelId = "") {
   const api = sceneDepthApi();
   if (!api || runs.has(scene.id)) return false;
+  if (sceneDepthRunKind(api) === "choose") return chooseSceneDepth(api, scene, levelId);
   const st = { ctl: new AbortController(), text: L("GenStart"), pct: null, busy: true };
   runs.set(scene.id, st);
   changed(scene.id);
@@ -93,19 +100,45 @@ export async function runSceneDepth(scene, levelId = "") {
   }
 }
 
+/** api.depth 5+: ai-gen's run window; the tab shows "in ai-gen's window" (no cancel of its own: the window has one) until it ends. */
+async function chooseSceneDepth(api, scene, levelId) {
+  runs.set(scene.id, { text: L("GenChoosing"), pct: null, busy: true, noCancel: true });
+  changed(scene.id);
+  try {
+    // null = closed / refused / failed (ai-gen said so), {batch} = sent (attached when the result arrives), else the Now run's result
+    const r = await api.scene.choose(scene, { levelId });
+    return !!r && !r.batch;
+  } catch (e) {
+    ui.notifications?.error(L("GenFailed", { error: String(e?.message ?? e) }));
+    console.error("moinens-map-parallax | generate depth", e);
+    return false;
+  } finally {
+    runs.delete(scene.id);
+    changed(scene.id);
+  }
+}
+
 // ------------------------------------------------------------------ the hooks
+
+/**
+ * "moinensAiGen.sceneDepthSaved" (ai-gen's sceneDepth, on the GM who made it): the new map becomes map `src`'s depth. Every run
+ * ends here the same way, whatever `why` says: "button" (a Now run of the tab's or the Scenes tab's window), "batch" (a Batch
+ * result saved by ai-gen's handler "aiimg.scene-depth", at any later start), "auto". `write` = flagPatch (node tests: a stub).
+ */
+export async function attachSavedDepth(MODULE_ID, { scene, src, depth } = {}, { write = flagPatch } = {}) {
+  if (!game.user?.isGM || !scene || !src || !depth) return false;
+  try {
+    const { entries, unbaked, cleared } = attachPatch(scene.flags?.[MODULE_ID], src, depth, { foreign: foreignSidecar });
+    if (cleared) clearOpenField(MODULE_ID, scene);
+    await write(scene, entries);
+    if (unbaked) ui.notifications?.info(L("GenUnbaked"));
+    return true;
+  } catch (e) { console.warn(`${MODULE_ID} | attach the new depth map`, e); return false; }
+}
 
 /** Hooks (init). `runJob(kind, data)` = the depth worker's jobs (main.mjs), `urlOf(path, rev)` = Data path -> URL. */
 export function registerMapDepth(MODULE_ID, { runJob, urlOf }) {
-  Hooks.on("moinensAiGen.sceneDepthSaved", async ({ scene, src, depth } = {}) => {
-    if (!game.user?.isGM || !scene || !src || !depth) return;
-    try {
-      const { entries, unbaked, cleared } = attachPatch(scene.flags?.[MODULE_ID], src, depth, { foreign: foreignSidecar });
-      if (cleared) clearOpenField(MODULE_ID, scene);
-      await flagPatch(scene, entries);
-      if (unbaked) ui.notifications?.info(L("GenUnbaked"));
-    } catch (e) { console.warn(`${MODULE_ID} | attach the new depth map`, e); }
-  });
+  Hooks.on("moinensAiGen.sceneDepthSaved", (data) => attachSavedDepth(MODULE_ID, data));
 
   Hooks.on("moinensAiGen.mapReplaced", (data) => {
     if (!game.user?.isGM || !data?.scene) return;

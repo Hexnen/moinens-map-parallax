@@ -20,6 +20,7 @@ import { esc, escTextOf } from "./util.mjs";
 import { flagPatch } from "./sync/lib.mjs";
 import { sceneDepthApi, levelOf, hasDepth, runOf, onRun, cancelRun, runSceneDepth } from "./map-depth.mjs";
 import { bakedOf } from "./depth-shape-core.mjs";
+import { sceneDepthRunKind } from "./map-depth-core.mjs";
 
 
 /** The id of our tab and part in the scene configuration (namespaced: other modules add tabs too). */
@@ -121,7 +122,7 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
             <button type="button" class="mmpx-gen-cancel" hidden><i class="fa-solid fa-xmark" inert></i> ${L("GenCancel")}</button>
           </div>
           <div class="mmpx-gen-progress" hidden><progress max="1"></progress><span class="mmpx-gen-status"></span></div>
-          <p class="hint">${L(sceneDepthApi() ? "GenHint" : "GenNoApi")} ${sceneDepthApi() ? `<a class="mmpx-gen-settings"><i class="fa-solid fa-sliders" inert></i> ${L("GenSettings")}</a>` : ""}</p>
+          <p class="hint">${L(!sceneDepthApi() ? "GenNoApi" : sceneDepthRunKind(sceneDepthApi()) === "choose" ? "GenHintChoose" : "GenHint")} ${sceneDepthApi() ? `<a class="mmpx-gen-settings"><i class="fa-solid fa-sliders" inert></i> ${L("GenSettings")}</a>` : ""}</p>
         </div>
         <div class="form-group">
           <label>${L("Ground")}</label>
@@ -245,15 +246,16 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
         wrap.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));
       });
-      // "Generate depth" (map-depth.mjs, ai-gen api.depth v3): the run's state lives per scene (it survives this window's
-      // re-renders: the attach at its end updates the scene); the button says "Generate again" when the map has a depth
+      // "Generate depth" (map-depth.mjs, ai-gen api.depth v3; v5+: ai-gen's run window): the run's state lives per scene (it
+      // survives this window's re-renders: the attach at its end updates the scene); the button says "Generate again" when the
+      // map has a depth
       const gen = { run: wrap.querySelector(".mmpx-gen-run"), cancel: wrap.querySelector(".mmpx-gen-cancel"), box: wrap.querySelector(".mmpx-gen-progress") };
       const { level: genLevel, src: genSrc } = levelOf(scene);
       let genHas = false;
       const paintGen = () => {
         if (!gen.run?.isConnected) return;
         const st = runOf(scene.id);
-        gen.run.hidden = !!st; gen.cancel.hidden = !st; gen.box.hidden = !st;
+        gen.run.hidden = !!st; gen.cancel.hidden = !st || !!st.noCancel; gen.box.hidden = !st;
         gen.run.querySelector("span").textContent = game.i18n.localize(`MMPX.Scene.${genHas ? "GenAgain" : "GenRun"}`);
         if (st) {
           gen.box.querySelector(".mmpx-gen-status").textContent = st.text ?? "";
@@ -281,7 +283,7 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
         runSceneDepth(scene, genLevel?.id ?? "");
       });
       gen.cancel?.addEventListener("click", (ev) => { ev.preventDefault(); cancelRun(scene.id); });
-      wrap.querySelector(".mmpx-gen-settings")?.addEventListener("click", (ev) => { ev.preventDefault(); sceneDepthApi()?.scene.openSettings(); });
+      wrap.querySelector(".mmpx-gen-settings")?.addEventListener("click", (ev) => { ev.preventDefault(); sceneDepthApi()?.scene.openSettings(scene); });
       // depth preview (this client only, never saved: the select has no name) and the way to the Depth layer
       const viewSel = wrap.querySelector(".mmpx-depth-view");
       if (viewSel && !onCanvas) viewSel.disabled = true;

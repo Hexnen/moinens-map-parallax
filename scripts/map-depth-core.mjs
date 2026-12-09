@@ -18,6 +18,20 @@ import { TILE, BIAS, EditLayer } from "./depth-edit-core.mjs";
 const mapPath = (src) => String(src ?? "").split(/[?#]/)[0];
 const obj = (v) => (v && typeof v === "object" ? v : null);
 
+/**
+ * How the Parallax tab's "Generate depth" runs with ai-gen's `api.depth` `d` (2026-12-09):
+ *  - "choose": api.depth 5+ — ai-gen's run window (`d.scene.choose(scene, {levelId})`: engine, model, size tier, thinking,
+ *    Now / Batch with prices). A Now run and a batch result (later, through ai-gen's batch handler "aiimg.scene-depth") both
+ *    end in ai-gen's sceneDepth, which calls "moinensAiGen.sceneDepthSaved": the attach is the same hook either way;
+ *  - "run": api.depth 3-4 — `d.scene.run({...})` with the scene type's Depth settings, this module's own progress / cancel;
+ *  - "": no scene-map depth API.
+ */
+export function sceneDepthRunKind(d) {
+  if (!d || !(d.version >= 3) || !d.scene) return "";
+  if (d.version >= 5 && typeof d.scene.choose === "function") return "choose";
+  return typeof d.scene.run === "function" ? "run" : "";
+}
+
 /** The stored alignment of a depth made from the map itself: identity, for that depth file. */
 export const identityAlign = (depth) => ({ sx: 1, sy: 1, tx: 0, ty: 0, auto: true, made: true, depth });
 
