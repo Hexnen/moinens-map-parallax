@@ -190,10 +190,11 @@ export const normalSlopeK = (texPerSquare) => (Number(texPerSquare) > 0 ? 1 / (R
  * R = (1 - nx)/2, G = (1 + ny)/2, B = (1 + nz)/2; camera space, +y up). Geometric slope dh/dx = -nx/nz, dh/dy (texture y down)
  * = +ny/nz, times `k` (normalSlopeK: height units per texel, so the shader's Lambert gets the normal itself back) and `gain`
  * (NORMAL_RELIEF; 1 = the true normals), smoothed by NORMAL_SIGMA, then levelled: the median slope (the floor's tilt of an oblique
- * picture; ~0 on a top-down map) is taken away, as the depth's sloping floor is (depth-prep.mjs).
+ * picture; ~0 on a top-down map) is taken away, as the depth's sloping floor is (depth-prep.mjs). A bake's normals (bakedNormals:
+ * already smoothed and levelled, the edits in them) are read with sigma 0 and `level` false: normalsRead.
  * @returns {{x: Float32Array, y: Float32Array}} height units per texel
  */
-export function normalSlopes(rgba, w, h, k, sigma = NORMAL_SIGMA, gain = NORMAL_RELIEF) {
+export function normalSlopes(rgba, w, h, k, sigma = NORMAL_SIGMA, gain = NORMAL_RELIEF, level = true) {
   const n = w * h, sx = new Float32Array(n), sy = new Float32Array(n), kg = k * gain;
   for (let i = 0; i < n; i++) {
     const nx = 1 - (2 * rgba[i * 4]) / 255, ny = (2 * rgba[i * 4 + 1]) / 255 - 1, nz = Math.max(NORMAL_NZ_MIN, (2 * rgba[i * 4 + 2]) / 255 - 1);
@@ -201,7 +202,7 @@ export function normalSlopes(rgba, w, h, k, sigma = NORMAL_SIGMA, gain = NORMAL_
     sy[i] = (ny / nz) * kg;
   }
   const out = { x: blur3(sx, w, h, sigma), y: blur3(sy, w, h, sigma) };
-  for (const a of [out.x, out.y]) {
+  if (level) for (const a of [out.x, out.y]) {
     const m = medianOf(a);
     if (m) for (let i = 0; i < n; i++) a[i] -= m;
   }
@@ -210,14 +211,43 @@ export function normalSlopes(rgba, w, h, k, sigma = NORMAL_SIGMA, gain = NORMAL_
 
 /**
  * Which normals a load uses: `found` = the depth found for the map (main.mjs findDepth), `info` = ai-gen's
- * api.depthMaps.normalsOf(found.path) ({path, encoding} or null). A baked depth (the GM's edits written into a file) has none:
- * it behaves as before; so does a map without normals, an unknown encoding or no grid. -> {path, k} or null
+ * api.depthMaps.normalsOf(found.path) ({path, encoding} or null). A baked depth (the GM's edits written into a file) uses the
+ * normals its bake wrote (found.normals, depth-paint.mjs bake -> bakedNormals; `baked: true`: read without a second smoothing,
+ * levelling or gain, normalsRead); a bake without them behaves as before; so does a map without normals, an unknown encoding or
+ * no grid. -> {path, k[, baked]} or null
  */
 export function normalsChoice(found, info, texPerSquare) {
-  if (!found || found.source === "baked") return null;
-  if (!info || typeof info.path !== "string" || !info.path || info.encoding !== "nb3") return null;
+  if (!found) return null;
+  const baked = found.source === "baked";
+  const n = baked ? found.normals : info;
+  if (!n || typeof n.path !== "string" || !n.path || n.encoding !== "nb3") return null;
   const k = normalSlopeK(texPerSquare);
-  return k > 0 ? { path: info.path, k } : null;
+  return k > 0 ? { path: n.path, k, ...(baked ? { baked: true } : {}) } : null;
+}
+
+/**
+ * The light's slopes of a normals picture (depth-io.mjs): ai-gen's NB3 normals as normalSlopes makes them; a bake's own normals
+ * (`baked`) are the light's slopes already (smoothed, levelled, the edits in them) divided by k x NORMAL_RELIEF, so they get k x
+ * NORMAL_RELIEF back and nothing else: the gain is applied once.
+ */
+export const normalsRead = (rgba, w, h, k, baked = false) => (baked ? normalSlopes(rgba, w, h, k, 0, NORMAL_RELIEF, false) : normalSlopes(rgba, w, h, k));
+
+/**
+ * The bake keeps the normals (2026-12-09): the light's slopes `s` of the baked depth (the normals' slopes + what the edits
+ * changed, height units per texel at k = normalSlopeK of the bake's grid) -> NB3-encoded RGBA bytes whose normals, read back by
+ * normalsRead(..., k, true), give `s` again (to the 8 bits of the encoding): geometric gradient = s / (k x NORMAL_RELIEF).
+ */
+export function bakedNormals(s, w, h, k) {
+  const n = w * h, out = new Uint8ClampedArray(n * 4), inv = k > 0 ? 1 / (k * NORMAL_RELIEF) : 0;
+  for (let i = 0; i < n; i++) {
+    const gx = s.x[i] * inv, gy = s.y[i] * inv, nz = 1 / Math.hypot(1, gx, gy);
+    // dh/dx = -nx/nz, dh/dy (texture y down) = +ny/nz: nx = -gx nz, ny = gy nz
+    out[i * 4] = Math.round(((1 + gx * nz) / 2) * 255);
+    out[i * 4 + 1] = Math.round(((1 + gy * nz) / 2) * 255);
+    out[i * 4 + 2] = Math.round(((1 + nz) / 2) * 255);
+    out[i * 4 + 3] = 255;
+  }
+  return out;
 }
 
 /** Median of a sample of at most 65,536 values (strided). */

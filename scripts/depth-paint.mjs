@@ -19,7 +19,7 @@ import {
   editPath, editDir, nextEntry, nextSlot, emptySlot, isBlank, BUILTIN
 } from "./depth-edit-core.mjs";
 import {
-  rectField, polyField, rampField, stampField, stampFieldRows, withoutOffsets, bakePath, bakeDir, editFileKey, builtinStamp, stampFromRgba,
+  rectField, polyField, rampField, stampField, stampFieldRows, withoutOffsets, bakePath, bakeNormalsPath, bakeDir, editFileKey, builtinStamp, stampFromRgba,
   stampSize
 } from "./depth-shape-core.mjs";
 import { hitSurface, sampleLinear } from "./depth-view-core.mjs";
@@ -294,6 +294,7 @@ export function createSession(host, v, ctl) {
    * Bake (design §3.3, P11 left open: a separate, explicit action): B (the generated depth with every edit, 16 bit) becomes a
    * 16-bit PNG of this map in the world folder; the map loads it from then on (no clean-up, the same ground, no alignment) and
    * its edit layer starts empty. The edits entry and any earlier bake are kept in the bake's `prev` ("undo bake").
+   * 2026-12-09: a map whose light has surface normals (ai-gen's NB3, or an earlier bake's) keeps them: bakeNormals.
    */
   async function bake() {
     if (phase !== "ready" || stroke || ops.length || baking) return false;
@@ -305,9 +306,10 @@ export function createSession(host, v, ctl) {
       const { png } = await host.runJob("encodePng16", { b: B16.slice(), w, h });
       const path = bakePath(game.world.id, scene.id, key, tag);
       await upload(path, png, bakeDir(game.world.id));
+      const normals = await bakeNormals(path);
       const raw = scene.flags?.[MODULE_ID] ?? {}, prevEdits = raw.edits?.[key] ?? null, prevBaked = raw.auto?.[key]?.baked ?? null;
       const baked = {
-        path, ground, w, h, at, by: game.user.id, tag,
+        path, ground, w, h, at, by: game.user.id, tag, ...(normals ? { normals } : {}),
         prev: { edits: prevEdits ? foundry.utils.deepClone(prevEdits) : null, baked: prevBaked ? { ...foundry.utils.deepClone(prevBaked), prev: null } : null }
       };
       const f = { [`auto.${key}.map`]: String(v.src ?? "").split(/[?#]/)[0], [`auto.${key}.baked`]: baked };
@@ -320,6 +322,27 @@ export function createSession(host, v, ctl) {
       ui.notifications?.error(game.i18n.format("MMPX.Depth.BakeFailed", { error: String(e?.message ?? e) }));
       return false;
     } finally { baking = false; if (!dead) ctl.changed(); }
+  }
+  /**
+   * The bake's surface normals (2026-12-09): when the view's light has normals (host.normalsFor: ai-gen's NB3 file, or the
+   * previous bake's own), the light's slopes of B now (the normals' + what the edits changed) go into an NB3 PNG next to the
+   * baked depth (depth-io.mjs "bakeNormals", light.mjs bakedNormals; read back without a second gain). -> {path, encoding} or
+   * null (no normals: the bake as before; a failure only warns, the bake goes on without them).
+   */
+  async function bakeNormals(path) {
+    let nf = null;
+    try { nf = await host.normalsFor?.(v); } catch { nf = null; }
+    if (!nf) return null;
+    try {
+      const a = v.loadArgs ?? {};
+      const { png } = await host.runJob("bakeNormals", { b: B16.slice(), g: G16.slice(), w, h, sigma, normals: nf.job, mapW: a.mapW, mapH: a.mapH, align: a.align ?? null });
+      const np = bakeNormalsPath(path);
+      await upload(np, png, bakeDir(game.world.id));
+      return { path: np, encoding: "nb3" };
+    } catch (e) {
+      console.warn(`${MODULE_ID} | depth bake: surface normals not kept`, e);
+      return null;
+    }
   }
   function addDabs(p) {
     const st = stroke, { points, last } = dabsAlong(st.last, p, Math.max(1, st.r / 4));

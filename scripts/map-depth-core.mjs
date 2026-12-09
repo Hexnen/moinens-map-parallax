@@ -8,6 +8,11 @@
 //    A baked depth of this map (depth-paint.md §13) would win too: the bake goes, the edits from before the FIRST bake come
 //    back as the map's edit layer ("Undo bake" until none is left), and the usual "generated again" warning (genChanged:
 //    the edits were painted over another depth file) offers keep / drop the offsets / drop everything.
+//  - followPatch (2026-12-09): ai-gen's "Align to picture" (api.depth.realign) saved a NEW version of an image's map
+//    ("moinensAiGen.depthSaved" with `of` = the version it replaces): every map of a scene that uses that old version (its
+//    stored depth: the scene-wide field, else auto.<map>.depth; or nothing stored, so ai-gen's index answered) follows to the new
+//    one through attachPatch, with `keepBake` (a bake is the GM's own later depth: it stays and keeps winning; the new version
+//    lies under it for "undo bake"). Maps on any other depth are not touched.
 //  - carryPatch: a level got an upscaled picture of the same framing (ai-gen "Use as the map" / "Restore"): this module's
 //    per-map values (the found depth file, the bake, the edit layer) are copied to the new picture's key when it has none;
 //    the alignment is NOT copied (it is in map px and a generative upscale may shift the picture: the GM's next load measures
@@ -44,20 +49,46 @@ export function rootEdits(baked) {
 
 /**
  * The flag patch (flagPatch entries: relative path -> value, undefined deletes) that makes `depth` the depth of map `src`.
- * `raw` = the scene's flags of this module. @returns {{entries: object, unbaked: boolean, cleared: boolean}}
+ * `raw` = the scene's flags of this module. `keepBake`: a bake of the map stays (followPatch).
+ * @returns {{entries: object, unbaked: boolean, cleared: boolean}}
  */
-export function attachPatch(raw, src, depth, { foreign = () => false } = {}) {
+export function attachPatch(raw, src, depth, { foreign = () => false, keepBake = false } = {}) {
   const key = mapKey(src), r = obj(raw) ?? {};
   const base = `auto.${key}`;
   const entries = { [`${base}.map`]: mapPath(src), [`${base}.depth`]: depth, [`${base}.align`]: identityAlign(depth) };
   const e = obj(r.auto?.[key]);
-  const baked = e && (typeof e.map !== "string" || e.map === mapPath(src)) ? obj(e.baked) : null;
+  const baked = !keepBake && e && (typeof e.map !== "string" || e.map === mapPath(src)) ? obj(e.baked) : null;
   let unbaked = false;
   if (baked) { entries[`${base}.baked`] = undefined; entries[`edits.${key}`] = rootEdits(baked) ?? undefined; unbaked = true; }
   const flagDepth = typeof r.depth === "string" ? r.depth.trim() : "";
   const cleared = !!flagDepth && flagDepth !== depth && !foreign(flagDepth, src);
   if (cleared) entries.depth = "";
   return { entries, unbaked, cleared };
+}
+
+/**
+ * The flag patch that makes the maps `srcs` of a scene (those of the image whose map was realigned) follow from depth version
+ * `of` to `depth` (see the header: followPatch). `raw` = the scene's flags of this module.
+ * @returns {{entries: object, maps: string[], cleared: boolean}} `maps` = the maps that follow (none: entries is empty)
+ */
+export function followPatch(raw, srcs, of, depth, { foreign = () => false } = {}) {
+  const r = obj(raw) ?? {}, old = mapPath(of), entries = {}, maps = [];
+  let cleared = false;
+  if (!old || !depth || mapPath(depth) === old) return { entries, maps, cleared };
+  const flagDepth = typeof r.depth === "string" ? r.depth.trim() : "";
+  for (const src of new Set((srcs ?? []).filter(Boolean))) {
+    const key = mapKey(src), e = obj(r.auto?.[key]);
+    const auto = e && (typeof e.map !== "string" || e.map === mapPath(src)) && typeof e.depth === "string" ? e.depth.trim() : "";
+    // what this map loads besides a bake (main.mjs findDepth): the scene-wide field unless it is another map's sidecar, else the
+    // stored per-map file, else ai-gen's index (which already answers the new version)
+    const used = flagDepth && !foreign(flagDepth, src) ? flagDepth : auto;
+    if (used && mapPath(used) !== old) continue;
+    const p = attachPatch(r, src, depth, { foreign, keepBake: true });
+    Object.assign(entries, p.entries);
+    cleared ||= p.cleared;
+    maps.push(src);
+  }
+  return { entries, maps, cleared };
 }
 
 /**

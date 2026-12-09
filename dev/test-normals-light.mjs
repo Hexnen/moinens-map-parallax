@@ -7,13 +7,16 @@
 // depth) run in the browser (checked live on a lane).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { handle, testHooks } from "../scripts/depth-io.mjs";
+import { handle, testHooks, bakeSlopes } from "../scripts/depth-io.mjs";
 import { EditLayer, TILE_N, BIAS, DSCALE, LUT, to16, H16, composeRect, histOf } from "../scripts/depth-edit-core.mjs";
 import {
   slopeMap, slopeSigma, blur3, encodeSlope, decodeSlope, slopeFloats, encodeSlopes, normalSlopes, normalSlopeK, normalsChoice, lambert,
+  normalsRead, bakedNormals,
   RELIEF_SQUARES, NORMAL_NZ_MIN, NORMAL_RELIEF, SLOPE_MAX
 } from "../scripts/light.mjs";
 import { slopeReach } from "../scripts/drape-core.mjs";
+import { bakedOf, bakeNormalsPath, bakePath } from "../scripts/depth-shape-core.mjs";
+import { mapKey } from "../scripts/core.mjs";
 
 let n = 0;
 const t = async (name, fn) => { try { await fn(); n++; console.log(`ok   ${name}`); } catch (e) { console.error(`FAIL ${name}\n`, e); process.exitCode = 1; } };
@@ -188,11 +191,16 @@ await t("with normals: the load's slope = normals + the edits' change; the paint
 });
 
 // ---------------------------------------------------------------- (4) which loads use normals
-await t("normalsChoice: only an nb3 file of a non-baked depth, with a grid; else null (as before)", () => {
+await t("normalsChoice: an nb3 file (ai-gen's, or a bake's own), with a grid; else null (as before)", () => {
   const info = { path: "worlds/x/yard-webp-1.generative-r9_normals.png", encoding: "nb3" };
   assert.deepEqual(normalsChoice({ path: "a_depth.png", source: "scene" }, info, 20), { path: info.path, k: normalSlopeK(20) });
   assert.deepEqual(normalsChoice({ path: "a_depth.png", source: "aigen" }, info, 20)?.path, info.path);
-  assert.equal(normalsChoice({ path: "a.png", source: "baked" }, info, 20), null, "a baked depth: no normals");
+  assert.equal(normalsChoice({ path: "a.png", source: "baked" }, info, 20), null, "a bake without normals of its own: none (ai-gen's are never asked)");
+  assert.equal(normalsChoice({ path: "a.png", source: "baked", normals: null }, info, 20), null);
+  const bn = { path: "worlds/w/moinens-map-parallax/baked/S-m1-t-normals.png", encoding: "nb3" };
+  assert.deepEqual(normalsChoice({ path: "a.png", source: "baked", normals: bn }, null, 20), { path: bn.path, k: normalSlopeK(20), baked: true });
+  assert.equal(normalsChoice({ path: "a.png", source: "baked", normals: { ...bn, encoding: "x" } }, null, 20), null);
+  assert.equal(normalsChoice({ path: "a.png", source: "baked", normals: bn }, null, 0), null);
   assert.equal(normalsChoice({ path: "a_depth.png", source: "scene" }, null, 20), null);
   assert.equal(normalsChoice({ path: "a_depth.png", source: "scene" }, { ...info, encoding: "other" }, 20), null);
   assert.equal(normalsChoice({ path: "a_depth.png", source: "scene" }, info, 0), null);
@@ -201,13 +209,79 @@ await t("normalsChoice: only an nb3 file of a non-baked depth, with a grid; else
 
 await t("wiring: main asks ai-gen's normalsOf only for the light, passes {url, k}; loadDepth falls back to slopeMap", () => {
   const m = read("scripts/main.mjs");
-  assert.match(m, /const nc = v\.wantSlope \? normalsChoice\(found, await normalsInfo\(found\), texPerSquare\) : null;/);
+  assert.match(m, /const nf = v\.wantSlope \? await normalsFor\(found, texPerSquare\) : null;/);
+  assert.match(m, /const nc = normalsChoice\(found, await normalsInfo\(found\), texPerSquare\);/);
+  assert.match(m, /job: \{ url: urlOf\(nc\.path\), k: nc\.k, \.\.\.\(nc\.baked \? \{ baked: true \} : \{\}\) \}/);
   assert.match(m, /\.\.\.\(normals \? \{ normals \} : \{\}\)/);
+  assert.match(m, /normalsFor: \(v\) => \(v\?\.depth \? normalsFor\(v\.depth, v\.loadTexPerSquare \?\? 0\)/);
+  assert.match(m, /source: "baked", ground: bk\.ground, tag: bk\.tag, normals: bk\.normals \}/);
+  const dp = read("scripts/depth-paint.mjs");
+  assert.match(dp, /const normals = await bakeNormals\(path\);/);
+  assert.match(dp, /tag, \.\.\.\(normals \? \{ normals \} : \{\}\),/);
+  assert.match(dp, /host\.runJob\("bakeNormals", \{ b: B16\.slice\(\), g: G16\.slice\(\), w, h, sigma, normals: nf\.job/);
   assert.match(m, /api\?\.depthMaps\?\.normalsOf\?\.\(found\.path\)/);
   const io = read("scripts/depth-io.mjs");
   assert.match(io, /if \(job\.light && job\.normals\?\.url\)/);
   assert.match(io, /\} else r\.g = slopeMap\(S, job\.w, job\.h\);/);
   assert.match(read("scripts/depth-paint.mjs"), /key: v\.cacheKey, at: \{ x: read\.x, y: read\.y \}/);
+});
+
+// ---------------------------------------------------------------- (5) the bake keeps the normals (2026-12-09)
+/** A paint session's G16 / B16 of kept depth `c` (B = G + the edited roof). */
+const sessionOf = (c) => ({ g: c.G16.slice(), b: roofB16(c) });
+
+await t("bake: the baked normals read back (normalsRead baked) give the bake-time light slopes, the gain once (8-bit encoding)", async () => {
+  const w = 200, h = 100, tps = 25, k = normalSlopeK(tps);
+  const N = normalSlopes(normalsRgba(w, h, (x, y) => [0.25 * Math.sin(x / 6), 0.2 * Math.cos(y / 4), 1]), w, h, k);
+  const c = kept(w, h, { N }), { g, b } = sessionOf(c);
+  const s = await bakeSlopes({ b, g, w, h, sigma: c.sigma }, N);
+  // the bake-time slopes are what the light shows now: normals + the edits' change (the load / paint job's own bytes)
+  const live = (await handle("slope", { b, rw: w, rh: h, sigma: c.sigma, out: { x: 0, y: 0, w, h }, key: "k1", at: { x: 0, y: 0 } })).g;
+  assert.deepEqual(Array.from(encodeSlopes(s)), Array.from(live));
+  const px = bakedNormals(s, w, h, k), back = normalsRead(px, w, h, k, true);
+  let worst = 0, worstByte = 0;
+  const bb = encodeSlopes(back), sb = encodeSlopes(s);
+  for (let i = 0; i < w * h; i++) {
+    for (const [a, z] of [[back.x[i], s.x[i]], [back.y[i], s.y[i]]]) {
+      const ga = a / (k * NORMAL_RELIEF), gz = z / (k * NORMAL_RELIEF);
+      worst = Math.max(worst, Math.abs(ga - gz) / (1 + gz * gz));   // geometric gradient error, relative to the 8-bit normal's step
+    }
+    worstByte = Math.max(worstByte, Math.abs(bb[i * 2] - sb[i * 2]), Math.abs(bb[i * 2 + 1] - sb[i * 2 + 1]));
+  }
+  assert.ok(worst < 0.02, `gradient error ${worst}`);
+  // the light's Lambert under a light: the same within 1 %
+  const sq = 64, zr = RELIEF_SQUARES * sq, tpp = tps / sq;
+  for (const i of [15 * w + 35, 30 * w + 64, 60 * w + 120, 90 * w + 190]) for (const L of [[100, -40, 120], [-80, 30, 60]]) {
+    const at = (S) => lambert({ x: S.x[i] * tpp, y: S.y[i] * tpp }, L[0], L[1], L[2], zr);
+    near(at(back), at(s), 0.01, `texel ${i}`);
+  }
+  // the gain is applied once: the file holds the slopes WITHOUT it (its true normals = s / NORMAL_RELIEF), the read adds it back
+  const plain = normalSlopes(px, w, h, k, 0, 1, false), j = 30 * w + 64;
+  near(plain.x[j] * NORMAL_RELIEF, s.x[j], k * NORMAL_RELIEF * 0.012);
+  near(back.x[j], s.x[j], k * NORMAL_RELIEF * 0.012);
+  console.log(`     (round trip: worst gradient error ${worst.toFixed(4)}, worst slope byte ${worstByte})`);
+  assert.ok(worstByte <= 8, `byte ${worstByte}`);
+});
+
+await t("bake: the painted roof is in the baked normals; without edits the bake's normals are the normals", async () => {
+  const w = 200, h = 100, k = normalSlopeK(25);
+  const N = normalSlopes(normalsRgba(w, h, (x) => [0.15 * Math.sin(x / 5), 0, 1]), w, h, k);
+  const c = kept(w, h, { N });
+  const { g, b } = sessionOf(c);
+  const back = normalsRead(bakedNormals(await bakeSlopes({ b, g, w, h, sigma: c.sigma }, N), w, h, k), w, h, k, true);
+  const j = 30 * w + 64;
+  assert.ok(back.x[j] > N.x[j] + 0.01, "the roof's edge shades after the bake");
+  const plain = normalsRead(bakedNormals(await bakeSlopes({ b: g, g, w, h, sigma: c.sigma }, N), w, h, k), w, h, k, true);
+  for (const i of [5 * w + 5, 50 * w + 100, j]) near(plain.x[i] / (k * NORMAL_RELIEF), N.x[i] / (k * NORMAL_RELIEF), 0.012);
+});
+
+await t("bake: the baked map entry carries its normals (bakedOf), their file sits next to the bake", () => {
+  const src = "maps/a.webp", key = mapKey(src), path = bakePath("w", "S", key, "t1");
+  assert.equal(bakeNormalsPath(path), `worlds/w/moinens-map-parallax/baked/S-${key}-t1-normals.png`);
+  const raw = (normals) => ({ auto: { [key]: { map: src, baked: { path, ground: 0.2, w: 4, h: 4, at: 1, ...(normals !== undefined ? { normals } : {}) } } } });
+  assert.deepEqual(bakedOf(raw({ path: bakeNormalsPath(path), encoding: "nb3" }), src).normals, { path: bakeNormalsPath(path), encoding: "nb3" });
+  assert.equal(bakedOf(raw(undefined), src).normals, null, "a bake from before 2026-12-09 / of a map without normals");
+  assert.equal(bakedOf(raw({ path: "" }), src).normals, null);
 });
 
 function near(a, b, eps = 1e-9, msg = "") { assert.ok(Math.abs(a - b) < eps, `${msg} ${a} != ${b}`); }

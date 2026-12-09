@@ -295,7 +295,7 @@ async function findDepth(scene, flag, src) {
   // a baked depth of this map (depth-paint.md §13: the GM's edits written into a 16-bit file) comes first: it is per map and
   // newer than anything the scene names; "undo bake" gives the map its previous depth back
   const bk = bakedOf(scene?.flags?.[MODULE_ID], src);
-  if (bk) return { path: bk.path, rev: null, source: "baked", ground: bk.ground, tag: bk.tag };
+  if (bk) return { path: bk.path, rev: null, source: "baked", ground: bk.ground, tag: bk.tag, normals: bk.normals };
   const stale = !!flag.depth && foreignSidecar(flag.depth, src);
   if (flag.depth && !stale) return { path: flag.depth, rev: null, source: "scene" };
   const known = autoEntryOf(scene?.flags?.[MODULE_ID], src).depth;
@@ -320,6 +320,14 @@ async function findDepth(scene, flag, src) {
 async function normalsInfo(found) {
   if (!found || found.source === "baked") return null;
   try { return (await game.modules.get(AIGEN_ID)?.api?.depthMaps?.normalsOf?.(found.path)) ?? null; } catch { return null; }
+}
+/**
+ * The normals the light of `found` uses (light.mjs normalsChoice: ai-gen's, or a bake's own) as {path, job: the worker jobs'
+ * `normals` ({url, k[, baked]})}, or null. The load and the bake (depth-paint.mjs, through the layer's host) ask the same way.
+ */
+async function normalsFor(found, texPerSquare) {
+  const nc = normalsChoice(found, await normalsInfo(found), texPerSquare);
+  return nc ? { path: nc.path, job: { url: urlOf(nc.path), k: nc.k, ...(nc.baked ? { baked: true } : {}) } } : null;
 }
 
 // ------------------------------------------------------------------ worker
@@ -667,9 +675,10 @@ async function load(v) {
   const mr = mapRect(), texPerSquare = mr.w > 0 ? ((canvas.dimensions?.size ?? 100) * size.w) / mr.w : 0;
   const detail = v.wantSlope && detailLook.on && texPerSquare > 0 ? { url: urlOf(src), sigma: detailSigma(texPerSquare) } : null;
   // 2026-12-09: the map's surface normals (ai-gen, Nano Banana 3) light the relief instead of the depth's slopes; none = as before
-  const nc = v.wantSlope ? normalsChoice(found, await normalsInfo(found), texPerSquare) : null;
+  v.loadTexPerSquare = texPerSquare;   // (the bake asks for the same normals: normalsFor)
+  const nf = v.wantSlope ? await normalsFor(found, texPerSquare) : null;
   if (!live()) return;
-  const normals = nc ? { url: urlOf(nc.path), k: nc.k } : null;
+  const normals = nf?.job ?? null;
   const r = await runJob("load", { ...v.loadArgs, light: v.wantSlope, holes, canon: v.canon, edits: editsJob(entry, v.canon), detail, ...(normals ? { normals } : {}) });
   if (!live()) return;
   v.cacheKey = r.cacheKey ?? "";
@@ -684,7 +693,7 @@ async function load(v) {
   if (r.flat && game.user?.isGM) console.warn(`${MODULE_ID} | ${src}: the depth map has no relief (${r.flat}); it is held flat, nothing moves. Make it again.`);
   v.pitLow = r.pitLow ?? 1;   // (moinen-maps crater pits: the lowest height they left; every later range keeps reaching it)
   v.times.slopeMs = r.slopeMs;
-  v.normals = r.normals ? nc.path : null;
+  v.normals = r.normals ? nf.path : null;
   if (r.normalsError) console.warn(`${MODULE_ID} | surface normals not used: ${r.normalsError}`);
   v.blocks = r.blocks ?? null;
   v.base = depthBaseTexture(stripResource(r.q, r.w, r.h));
@@ -892,6 +901,8 @@ Hooks.once("init", () => {
   try {
     depth = registerDepthLayer(MODULE_ID, {
       MODULE_ID, view: () => view, refresh, background, frameState, tileFilterClass, program, warmProgram, runJob, writeBase, writeSlope, baseQ,
+      /** the bake (depth-paint.mjs): the normals view `v`'s light uses, as its load asked for them (null: none) */
+      normalsFor: (v) => (v?.depth ? normalsFor(v.depth, v.loadTexPerSquare ?? 0) : Promise.resolve(null)),
       requestFull: () => { if (!paintFull) { paintFull = true; refresh("paint"); } },
       urlOf,
       /** this client only: moinen-maps' damage (drawing, craters and pits in the depth) hidden while painting */

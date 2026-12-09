@@ -386,12 +386,15 @@ export function withoutOffsets(t) {
 
 /** Data path of a baked depth (16-bit PNG in the world folder). */
 export const bakePath = (worldId, sceneId, key, tag) => `worlds/${worldId}/moinens-map-parallax/baked/${sceneId}-${key}-${tag}.png`;
+/** Data path of a bake's surface normals (2026-12-09: an NB3 PNG next to the baked depth, light.mjs bakedNormals). */
+export const bakeNormalsPath = (path) => String(path).replace(/\.png$/i, "") + "-normals.png";
 export const bakeDir = (worldId) => [`worlds/${worldId}/moinens-map-parallax`, `worlds/${worldId}/moinens-map-parallax/baked`];
 export const stampDir = (worldId) => [`worlds/${worldId}/moinens-map-parallax`, `worlds/${worldId}/moinens-map-parallax/stamps`];
 
 /**
- * The baked depth of map `src` (flags.<module>.auto[mapKey].baked, any shape) -> {path, ground, w, h, at, by, tag, prev} or null.
- * `prev` = what the bake replaced ({edits: the edits entry, baked: the bake before}), for "undo bake".
+ * The baked depth of map `src` (flags.<module>.auto[mapKey].baked, any shape) -> {path, ground, w, h, at, by, tag, prev, normals} or null.
+ * `prev` = what the bake replaced ({edits: the edits entry, baked: the bake before}), for "undo bake". `normals` (2026-12-09) = the
+ * surface normals the bake wrote ({path, encoding}: the view's light slopes at bake time, light.mjs bakedNormals) or null.
  */
 export function bakedOf(raw, src) {
   const e = raw?.auto?.[mapKey(src)];
@@ -402,7 +405,9 @@ export function bakedOf(raw, src) {
   return {
     path: b.path, ground: Number.isFinite(g) ? clamp(g, 0, 1) : null, w: Math.round(Number(b.w) || 0), h: Math.round(Number(b.h) || 0),
     at: Number(b.at) || 0, by: String(b.by ?? ""), tag: String(b.tag ?? "") || (Number(b.at) || 0).toString(36),
-    prev: b.prev && typeof b.prev === "object" ? { edits: b.prev.edits ?? null, baked: b.prev.baked ?? null } : { edits: null, baked: null }
+    prev: b.prev && typeof b.prev === "object" ? { edits: b.prev.edits ?? null, baked: b.prev.baked ?? null } : { edits: null, baked: null },
+    normals: b.normals && typeof b.normals === "object" && typeof b.normals.path === "string" && b.normals.path
+      ? { path: b.normals.path, encoding: String(b.normals.encoding ?? "") } : null
   };
 }
 /** The file key of a map's edit layer: its own namespace on a baked depth, so its files never overwrite the stashed ones. */

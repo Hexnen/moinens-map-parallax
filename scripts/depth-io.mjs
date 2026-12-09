@@ -12,7 +12,7 @@
 import { drawTransform } from "./core.mjs";
 import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
-import { slopeMap, slopeSigma, blur3, encodeSlope, slopeFloats, encodeSlopes, normalSlopes, detailBump, detailGrad } from "./light.mjs";
+import { slopeMap, slopeSigma, blur3, slopeFloats, encodeSlopes, normalsRead, bakedNormals, detailBump, detailGrad } from "./light.mjs";
 import { blockMax } from "./tiles.mjs";
 import { holeDiff, patchJob, patchRegion, writeRect, slopeReach, hasPit, pitCode } from "./drape-core.mjs";
 import { codeLut } from "./core.mjs";
@@ -57,31 +57,34 @@ async function tileDetail(job) {
 
 /**
  * The surface normals of a map (2026-12-09, NB3: ai-gen saves them next to its depth map) as slopes at the depth's size:
- * job.normals = {url, k} drawn exactly like the depth (same alignment transform, same size), light.mjs normalSlopes.
+ * job.normals = {url, k[, baked]} drawn exactly like the depth (same alignment transform, same size), light.mjs normalsRead
+ * (a bake's own normals: `baked`, no second smoothing / levelling / gain).
  */
 async function normalsOf(job) {
   const bmp = await bitmapOf(job.normals.url);
   try {
     const tr = drawTransform(job.mapW, job.mapH, bmp.width, bmp.height, job.w, job.h, job.align);
-    return normalSlopes(pixelsOf(bmp, job.w, job.h, tr), job.w, job.h, job.normals.k);
+    return normalsRead(pixelsOf(bmp, job.w, job.h, tr), job.w, job.h, job.normals.k, !!job.normals.baked);
   } finally { bmp.close?.(); }
 }
 
 /**
- * The light's slope bytes of rect `out` (inside a read rect at `at` of the kept depth, rw x rh) when the view has normals:
- * the normals' slopes + what the edits changed (slope of the edited heights F minus slope of the generated heights F0, both
- * blurred like the depth's slopes), so a painted crater still shades on top of the normals.
+ * The light's slopes (floats) of rect `out` (inside a read rect at `at` of normals' slopes N, nw texels wide; heights rw x rh)
+ * when the view has normals: the normals' slopes + what the edits changed (slope of the edited heights F minus slope of the
+ * generated heights F0, both blurred by `sigma` like the depth's slopes), so a painted crater still shades on top of the normals.
  */
-function normalRectBytes(c, F, F0, rw, rh, at, out) {
-  const s1 = F0 ? slopeFloats(blur3(F, rw, rh, c.sigma), rw, rh, out) : null, s0 = F0 ? slopeFloats(blur3(F0, rw, rh, c.sigma), rw, rh, out) : null;
-  const g = new Uint8Array(out.w * out.h * 2);
+function normalRectSlopes(N, nw, sigma, F, F0, rw, rh, at, out) {
+  const s1 = F0 ? slopeFloats(blur3(F, rw, rh, sigma), rw, rh, out) : null, s0 = F0 ? slopeFloats(blur3(F0, rw, rh, sigma), rw, rh, out) : null;
+  const sx = new Float32Array(out.w * out.h), sy = new Float32Array(out.w * out.h);
   for (let y = 0; y < out.h; y++) for (let x = 0; x < out.w; x++) {
-    const i = (at.y + out.y + y) * c.w + at.x + out.x + x, j = y * out.w + x;
-    g[j * 2] = encodeSlope(c.N.x[i] + (s0 ? s1.x[j] - s0.x[j] : 0));
-    g[j * 2 + 1] = encodeSlope(c.N.y[i] + (s0 ? s1.y[j] - s0.y[j] : 0));
+    const i = (at.y + out.y + y) * nw + at.x + out.x + x, j = y * out.w + x;
+    sx[j] = N.x[i] + (s0 ? s1.x[j] - s0.x[j] : 0);
+    sy[j] = N.y[i] + (s0 ? s1.y[j] - s0.y[j] : 0);
   }
-  return g;
+  return { x: sx, y: sy };
 }
+/** normalRectSlopes of the kept depth `c` as the light's RG bytes. */
+const normalRectBytes = (c, F, F0, rw, rh, at, out) => encodeSlopes(normalRectSlopes(c.N, c.w, c.sigma, F, F0, rw, rh, at, out));
 
 /**
  * The depth texture data of one map. job = {url, mapW, mapH, w, h, align, ground, clean, light}. With `light` also the slope
@@ -258,14 +261,20 @@ function slopeRect(job) {
   return { g: slopeBytes(blur3(F, rw, rh, sigma), rw, rh, out) };
 }
 
+/** RGBA bytes (w x h, alpha 255) -> PNG bytes (the canvas encoder: an opaque picture keeps its bytes exactly). */
+async function pngOfRgba(px, w, h) {
+  const c = makeCanvas(w, h), ctx = c.getContext("2d", { colorSpace: "srgb" });
+  ctx.putImageData(new ImageData(px, w, h), 0, 0);
+  const blob = c.convertToBlob ? await c.convertToBlob({ type: "image/png" }) : await new Promise((res) => c.toBlob(res, "image/png"));
+  return blob.arrayBuffer();
+}
+
 /** A save: the edit layer as PNG bytes (the canvas encoder: bytes exact, phase 0). The kept layer becomes this one. */
 async function encodeEdits(job) {
   const E = EditLayer.fromList(job.w, job.h, job.tiles);
-  const px = encodeRGBA(E), c = makeCanvas(job.w, job.h), ctx = c.getContext("2d", { colorSpace: "srgb" });
-  ctx.putImageData(new ImageData(px, job.w, job.h), 0, 0);
-  const blob = c.convertToBlob ? await c.convertToBlob({ type: "image/png" }) : await new Promise((res) => c.toBlob(res, "image/png"));
+  const png = await pngOfRgba(encodeRGBA(E), job.w, job.h);
   if (cache && cache.key === job.key && cache.E.w === job.w && cache.E.h === job.h) cache.E = E;
-  return { png: await blob.arrayBuffer() };
+  return { png };
 }
 
 /**
@@ -314,6 +323,23 @@ async function bakePng(job) {
 }
 
 /**
+ * The slopes the bake's normals carry (2026-12-09): job = {b (B16: the generated depth + every edit), g (G16: the generated
+ * depth), w, h, sigma, normals: {url, k[, baked]} (the view's normals, main.mjs normalsFor), mapW, mapH, align} -> {x, y}: the
+ * view's light slopes over the whole bake (the normals' + what the edits changed, as the load / painting make them).
+ */
+export async function bakeSlopes(job, N = null) {
+  const { w, h } = job, all = { x: 0, y: 0, w, h };
+  N ??= await normalsOf(job);
+  const F = Float32Array.from(job.b, (v) => v / H16), F0 = Float32Array.from(job.g, (v) => v / H16);
+  return normalRectSlopes(N, w, job.sigma, F, F0, w, h, all, all);
+}
+/** The bake's normals as an NB3 PNG (light.mjs bakedNormals: read back with normalsRead(..., baked) = the same slopes). */
+async function bakeNormalsPng(job) {
+  const s = await bakeSlopes(job);
+  return { png: await pngOfRgba(bakedNormals(s, job.w, job.h, job.normals.k), job.w, job.h) };
+}
+
+/**
  * An edit layer carried to an upscaled picture of another canonical size (map-depth.mjs): job = {edits: {url, w, h}, nw, nh}
  * -> {png, tiles} (map-depth-core resizeEditTiles: nearest texel).
  */
@@ -341,6 +367,7 @@ export async function handle(kind, job) {
     case "reedit": return reedit(job);
     case "readEdits": return readEditsJob(job);
     case "encodePng16": return bakePng(job);
+    case "bakeNormals": return bakeNormalsPng(job);
     case "cleanDiff": return cleanDiff(job);
     case "tileDetail": return tileDetail(job);
     default: throw new Error(`unknown job ${kind}`);

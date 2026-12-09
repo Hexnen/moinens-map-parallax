@@ -3,12 +3,14 @@
 //  - "moinensAiGen.sceneDepthSaved" (the GM who made it): the new map becomes this map's depth for everyone at once
 //    (map-depth-core attachPatch: auto.<map>.depth + identity alignment, a bake undone to the edits before it, a scene-wide
 //    path that would win emptied, also in an open scene configuration's field);
+//  - "moinensAiGen.depthSaved" with `of` (2026-12-09: ai-gen's "Align to picture" saved a new version of an image's map, on the
+//    GM who ran it): every scene map still on the old version follows to the new one (map-depth-core followPatch);
 //  - "moinensAiGen.mapReplaced" (ai-gen upscale "Use as the map" / "Restore", before the new picture is set): this module's
 //    per-map values go to the new picture (carryPatch; an edit layer of another canonical size is resized in the worker);
 //  - runSceneDepth: the Parallax tab's "Generate depth" (scene-config.mjs), with a per-scene run state that survives the
 //    window's re-renders (status line, bar, cancel). 2026-12-09, api.depth 5+: it opens ai-gen's run window instead
 //    (scene.choose: engine, model, thinking, Now / Batch, price); a Batch result comes back later through the same hook.
-import { attachPatch, carryPatch, sceneDepthRunKind } from "./map-depth-core.mjs";
+import { attachPatch, followPatch, carryPatch, sceneDepthRunKind } from "./map-depth-core.mjs";
 import { foreignSidecar, depthSize, mapKey, autoEntryOf, sceneMapSrc } from "./core.mjs";
 import { bakedOf, editFileKey } from "./depth-shape-core.mjs";
 import { editPath, editDir, EDIT_V } from "./depth-edit-core.mjs";
@@ -136,9 +138,42 @@ export async function attachSavedDepth(MODULE_ID, { scene, src, depth } = {}, { 
   } catch (e) { console.warn(`${MODULE_ID} | attach the new depth map`, e); return false; }
 }
 
+/** Every map picture of a scene (each level's background; a scene without levels: its background). */
+export function sceneMaps(scene) {
+  const lv = scene?.levels;
+  const srcs = lv !== undefined ? [...(lv?.contents ?? lv ?? [])].map((l) => l?.background?.src) : [sceneMapSrc(scene)];
+  return [...new Set(srcs.filter((s) => typeof s === "string" && s))];
+}
+
+/**
+ * "moinensAiGen.depthSaved" (ai-gen, on the GM who saved it): a NEW version `depth` of image `key`'s map that replaces version
+ * `of` (realign; a save without `of` is a first map or another run: nothing here). Every scene whose map of that image is still
+ * on `of` follows (map-depth-core followPatch; one update per scene: every client reloads its depth). `keyOf(src)` = ai-gen's
+ * image key, `write` = flagPatch (node tests: stubs). @returns {Promise<number>} scenes updated
+ */
+export async function followNewVersion(MODULE_ID, { key, depth, of } = {}, {
+  scenes = game.scenes, write = flagPatch, keyOf = (src) => game.modules.get(AIGEN_ID)?.api?.depthMaps?.keyOf?.(src) ?? null
+} = {}) {
+  if (!game.user?.isGM || !key || !depth || !of) return 0;
+  let n = 0;
+  for (const scene of scenes ?? []) {
+    try {
+      const srcs = sceneMaps(scene).filter((src) => keyOf(src) === key);
+      if (!srcs.length) continue;
+      const { entries, maps, cleared } = followPatch(scene.flags?.[MODULE_ID], srcs, of, depth, { foreign: foreignSidecar });
+      if (!maps.length) continue;
+      if (cleared) clearOpenField(MODULE_ID, scene);
+      await write(scene, entries);
+      n++;
+    } catch (e) { console.warn(`${MODULE_ID} | follow the new depth version (${scene?.name})`, e); }
+  }
+  return n;
+}
+
 /** Hooks (init). `runJob(kind, data)` = the depth worker's jobs (main.mjs), `urlOf(path, rev)` = Data path -> URL. */
 export function registerMapDepth(MODULE_ID, { runJob, urlOf }) {
   Hooks.on("moinensAiGen.sceneDepthSaved", (data) => attachSavedDepth(MODULE_ID, data));
+  Hooks.on("moinensAiGen.depthSaved", (data) => { if (data?.of) followNewVersion(MODULE_ID, data); });
 
   Hooks.on("moinensAiGen.mapReplaced", (data) => {
     if (!game.user?.isGM || !data?.scene) return;

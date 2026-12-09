@@ -1,7 +1,7 @@
 // node dev/test-map-depth.mjs — a scene map's depth made or carried over by ai-gen (scripts/map-depth-core.mjs, 2026-12-04).
 import assert from "node:assert/strict";
-import { identityAlign, rootEdits, attachPatch, carryPatch, resizeEditTiles } from "../scripts/map-depth-core.mjs";
-import { mapKey } from "../scripts/core.mjs";
+import { identityAlign, rootEdits, attachPatch, followPatch, carryPatch, resizeEditTiles } from "../scripts/map-depth-core.mjs";
+import { mapKey, foreignSidecar } from "../scripts/core.mjs";
 import { TILE, BIAS, EditLayer } from "../scripts/depth-edit-core.mjs";
 
 let n = 0;
@@ -71,5 +71,95 @@ t("resizeEditTiles: nearest texel, blank stays blank", () => {
   assert.deepEqual(get(100, 60), [BIAS, 0]);
   assert.deepEqual(resizeEditTiles([], w, h, 10, 10), []);
 });
+
+// ---- 2026-12-09: a realign's new version is followed by the scenes still on the old one (followPatch / followNewVersion)
+const OLD = "worlds/w/ai-depth/a-webp/a.generative-r1_depth.png", NEW = "worlds/w/ai-depth/a-webp/a.generative-r2_depth.png";
+
+t("follow: a map stored on the old version (auto) moves to the new one with identity alignment", () => {
+  const raw = { auto: { [ka]: { map: A, depth: OLD, align: identityAlign(OLD) } } };
+  const { entries, maps, cleared } = followPatch(raw, [A], OLD, NEW);
+  assert.deepEqual(maps, [A]); assert.equal(cleared, false);
+  assert.deepEqual(entries, attachPatch(raw, A, NEW).entries);
+  assert.equal(entries[`auto.${ka}.depth`], NEW);
+  assert.deepEqual(entries[`auto.${ka}.align`], identityAlign(NEW));
+});
+
+t("follow: the scene-wide field on the old version moves too (emptied, the map's own entry takes the new one)", () => {
+  const r = followPatch({ depth: OLD }, [A], `${OLD}?v=3`, NEW);
+  assert.deepEqual(r.maps, [A]); assert.equal(r.cleared, true);
+  assert.equal(r.entries.depth, ""); assert.equal(r.entries[`auto.${ka}.depth`], NEW);
+});
+
+t("follow: nothing stored (ai-gen's index answered) = pinned to the new version, so every client reloads", () => {
+  const r = followPatch(undefined, [A], OLD, NEW);
+  assert.deepEqual(r.maps, [A]); assert.equal(r.entries[`auto.${ka}.depth`], NEW);
+});
+
+t("follow: maps on another depth, a winning scene-wide field, the same version, or no old version: untouched", () => {
+  const empty = { entries: {}, maps: [], cleared: false };
+  assert.deepEqual(followPatch({ auto: { [ka]: { map: A, depth: "maps/own_depth.png" } } }, [A], OLD, NEW), empty);
+  assert.deepEqual(followPatch({ depth: "maps/picked.png", auto: { [ka]: { map: A, depth: OLD } } }, [A], OLD, NEW), empty, "the field wins over auto");
+  assert.deepEqual(followPatch({ auto: { [ka]: { map: A, depth: OLD } } }, [A], OLD, OLD), empty);
+  assert.deepEqual(followPatch({ auto: { [ka]: { map: A, depth: OLD } } }, [A], "", NEW), empty);
+  assert.deepEqual(followPatch({ auto: { [ka]: { map: A, depth: OLD } } }, [], OLD, NEW), empty);
+  // another map's sidecar in the field does not count (findDepth: stale), the map's own entry does
+  const r = followPatch({ depth: "maps/b_depth.webp", auto: { [ka]: { map: A, depth: OLD } } }, [A], OLD, NEW, { foreign: foreignSidecar });
+  assert.deepEqual(r.maps, [A]); assert.equal(r.cleared, false); assert.ok(!("depth" in r.entries));
+});
+
+t("follow: a bake stays (it keeps winning; the new version lies under it for undo bake); edits stay", () => {
+  const baked = { path: "b.png", tag: "b1", prev: { edits: { path: "e0.png" }, baked: null } }, ed = { path: "e1.png" };
+  const raw = { auto: { [ka]: { map: A, depth: OLD, baked } }, edits: { [ka]: ed } };
+  const { entries, maps } = followPatch(raw, [A], OLD, NEW);
+  assert.deepEqual(maps, [A]);
+  assert.ok(!(`auto.${ka}.baked` in entries) && !(`edits.${ka}` in entries));
+  assert.equal(entries[`auto.${ka}.depth`], NEW);
+  // attachPatch without keepBake is unchanged (a new map from "Generate depth" undoes the bake, as before)
+  assert.equal(attachPatch(raw, A, NEW).unbaked, true);
+});
+
+t("follow: two levels of the same picture's key in one scene, only those on the old version", () => {
+  const C = "maps/c.webp", kc = mapKey(C);
+  const raw = { auto: { [ka]: { map: A, depth: OLD }, [kc]: { map: C, depth: "maps/c_depth.png" } } };
+  const r = followPatch(raw, [A, C, A], OLD, NEW);
+  assert.deepEqual(r.maps, [A]); assert.ok(!(`auto.${kc}.depth` in r.entries));
+});
+
+// followNewVersion: the hook's handler (GM; every scene of the world; one update per scene that follows)
+{
+  const { followNewVersion, sceneMaps } = await import("../scripts/map-depth.mjs");
+  globalThis.game = { user: { isGM: true } };
+  const MOD = "moinens-map-parallax", C = "maps/c.webp";
+  const lv = (...srcs) => ({ contents: srcs.map((src) => ({ background: { src } })) });
+  const scenes = [
+    { name: "on old", levels: lv(A, C), flags: { [MOD]: { auto: { [ka]: { map: A, depth: OLD } } } } },
+    { name: "other depth", levels: lv(A), flags: { [MOD]: { auto: { [ka]: { map: A, depth: "maps/own_depth.png" } } } } },
+    { name: "other picture", levels: lv(C), flags: {} },
+    { name: "no levels", background: { src: A }, flags: { [MOD]: { depth: OLD } } }
+  ];
+  const writes = [], keyOf = (src) => (src === A ? "KEY-A" : "KEY-C");
+  const go = (data, o = {}) => followNewVersion(MOD, data, { scenes, keyOf, write: async (sc, e) => { writes.push([sc.name, e]); }, ...o });
+  let k = 0;
+  const run = async () => {
+    assert.deepEqual(sceneMaps(scenes[0]), [A, C]); assert.deepEqual(sceneMaps(scenes[3]), [A]);
+    assert.equal(await go({ key: "KEY-A", depth: NEW, of: OLD }), 2);
+    assert.deepEqual(writes.map((w) => w[0]), ["on old", "no levels"]);
+    assert.equal(writes[0][1][`auto.${ka}.depth`], NEW);
+    // (an ai-gen "..._depth.png" in the scene-wide field is another picture's sidecar to findDepth: stale, the index answered;
+    // the map is pinned to the new version, which wins over the stale field)
+    assert.equal(writes[1][1][`auto.${ka}.depth`], NEW); assert.ok(!("depth" in writes[1][1]));
+    writes.length = 0;
+    assert.equal(await go({ key: "KEY-A", depth: NEW }), 0, "a save without `of` (a first map, another run): nothing");
+    globalThis.game.user.isGM = false;
+    assert.equal(await go({ key: "KEY-A", depth: NEW, of: OLD }), 0, "players never write");
+    globalThis.game.user.isGM = true;
+    assert.equal(await go({ key: "KEY-A", depth: NEW, of: OLD }, { keyOf: () => null }), 0, "no ai-gen key: nothing");
+    assert.equal(writes.length, 0);
+    k = 1;
+  };
+  await run();
+  assert.equal(k, 1);
+  n++;
+}
 
 console.log(`ok test-map-depth (${n})`);
