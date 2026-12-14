@@ -357,6 +357,7 @@ export function depthBaseTexture(res) {
 export function uploadRect(renderer, base, r) {
   const res = base.resource, gl = renderer?.gl, glt = base._glTextures?.[renderer?.CONTEXT_UID];
   if (!(r?.w > 0) || !(r?.h > 0)) return false;
+  base.mmpxRev = (base.mmpxRev ?? 0) + 1;   // (the data changed: what was made from it is made again, tiltshift.mjs)
   // (not whole on the GPU yet: its strips read the data; WebGL 1: every row again)
   if (!res?.done) return false;
   if (!gl || !glt || renderer.context.webGLVersion < 2) { res.rows = 0; res.rowsNext = res.height; base.update(); return false; }

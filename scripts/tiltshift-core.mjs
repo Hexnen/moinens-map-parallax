@@ -57,13 +57,15 @@ export const SOURCES = Object.freeze({
 });
 export const SOURCE_IDS = Object.freeze(Object.keys(SOURCES));
 /**
- * The STRENGTHS of the look. band: sharp half-width (band) or radius (spot) as a share of the screen height; ramp: share of the screen
+ * The STRENGTHS of the look (Minimal: half of Gentle). band: sharp half-width (band) or radius (spot) as a share of the screen height; ramp: share of the screen
  * height from the sharp zone to the full blur; blur: full blur (x BLUR_SHARE x screen height); depth: weight of the map's heights (0 =
  * flat card); angle: band tilt (degrees, + = clockwise); sat / con: saturation / contrast (1 = as drawn); vig: vignette (the whole
  * screen); bokeh: highlights spread wider (glows); aniso: horizontal / vertical blur ratio. Gentle, Medium, Strong grow; Cinematic is
  * Strong's blur with a slanted band, glowing highlights, muted colours and a dark vignette (openings, cutscenes).
  */
 export const STRENGTHS = Object.freeze({
+  // (owner 2026-12-14: half of Gentle: the same sharp zone, half the blur, the map's heights and the saturation)
+  minimal: Object.freeze({ band: 0.16, ramp: 0.4, blur: 0.225, depth: 0.3, angle: 0, sat: 1.02, con: 1.0, vig: 0, bokeh: 0, aniso: 1 }),
   gentle: Object.freeze({ band: 0.16, ramp: 0.4, blur: 0.45, depth: 0.6, angle: 0, sat: 1.04, con: 1.0, vig: 0, bokeh: 0, aniso: 1 }),
   medium: Object.freeze({ band: 0.1, ramp: 0.36, blur: 0.7, depth: 1.0, angle: 0, sat: 1.1, con: 1.03, vig: 0.04, bokeh: 0.08, aniso: 1 }),
   strong: Object.freeze({ band: 0.06, ramp: 0.36, blur: 1.0, depth: 1.0, angle: 0, sat: 1.32, con: 1.1, vig: 0.1, bokeh: 0.15, aniso: 1 }),
@@ -102,6 +104,7 @@ const zc = (band, ramp, blur) => Object.freeze({ band: Object.freeze(band), ramp
  * Miniature and Cinematic keep theirs, Medium lies between Gentle and Strong; Cinematic, for openings: a very gentle curve).
  */
 export const ZOOM_CURVES = Object.freeze({
+  minimal: zc([2.4, 1.5, 1, 0.85], [1.3, 1.1, 1, 1], [0.15, 0.55, 1, 1.25]),
   gentle: zc([2.4, 1.5, 1, 0.85], [1.3, 1.1, 1, 1], [0.15, 0.55, 1, 1.25]),
   medium: zc([3.0, 1.7, 1, 0.8], [1.45, 1.15, 1, 0.95], [0.12, 0.52, 1, 1.27]),
   strong: zc([4.0, 1.9, 1, 0.75], [1.6, 1.2, 1, 0.9], [0.1, 0.5, 1, 1.3]),
@@ -292,6 +295,44 @@ export function subjectBandPx(p, sw, sh, H) {
   const hw = Math.max(0, sw) / 2, hh = Math.max(0, sh) / 2, ax = axisOf(p.angle);
   const band = Math.abs(ax.x) * hw + Math.abs(ax.y) * hh, spot = Math.hypot(hw / Math.max(0.1, p.aspect), hh);
   return Math.min(SUBJECT_CAP * H, SUBJECT_PAD * (band + (spot - band) * p.spot));
+}
+
+// The height the tilt-shift reads is the depth map SOFTENED over grid squares, never the map itself: the blur size follows the height,
+// so thin tall things (a floor plan's walls) cut the sharp window into a ragged edge that crawled with a slow pan (live 2026-12-14,
+// "Nowa mapa": the edge 74 px up and down, jumping 67 px between two frames). Large things (a building's roof) keep their height.
+
+/** Cell of the softened height, grid squares. */
+export const SOFT_SQUARES = 2;
+
+/**
+ * The softened height: depth bytes `q` (w x h) averaged over cells of about `cell` texels, then one 1-2-1 pass each way; read
+ * bilinearly it is smooth. The grid covers the same uv square as `q`. Big cells are sampled every few texels (cost, not look).
+ * @returns {{data: Uint8Array, w: number, h: number}}
+ */
+export function softHeight(q, w, h, cell) {
+  const c = Math.max(1, Number(cell) || 1), cw = Math.max(1, Math.round(w / c)), ch = Math.max(1, Math.round(h / c));
+  const step = Math.max(1, Math.floor(c / 16)), sum = new Float64Array(cw * ch), n = new Uint32Array(cw * ch);
+  for (let y = 0; y < h; y += step) {
+    const row = Math.min(ch - 1, (y * ch / h) | 0) * cw;
+    for (let x = 0; x < w; x += step) {
+      const i = row + Math.min(cw - 1, (x * cw / w) | 0);
+      sum[i] += q[y * w + x]; n[i]++;
+    }
+  }
+  const mean = sum.map((s, i) => s / Math.max(1, n[i])), across = new Float64Array(cw * ch), data = new Uint8Array(cw * ch);
+  const tent = (src, i, k, len, d) => (src[i - (k > 0 ? d : 0)] + 2 * src[i] + src[i + (k < len - 1 ? d : 0)]) / 4;
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) across[y * cw + x] = tent(mean, y * cw + x, x, cw, 1);
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) data[y * cw + x] = Math.round(tent(across, y * cw + x, y, ch, cw));
+  return { data, w: cw, h: ch };
+}
+
+/** `s` (softHeight) at uv, bilinearly between texel centres (as the GPU reads it), 0..255; null outside the map. */
+export function softAt(s, u, v) {
+  if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null;
+  const x = Math.max(0, Math.min(s.w - 1, u * s.w - 0.5)), y = Math.max(0, Math.min(s.h - 1, v * s.h - 0.5));
+  const x0 = x | 0, y0 = y | 0, x1 = Math.min(s.w - 1, x0 + 1), y1 = Math.min(s.h - 1, y0 + 1), fx = x - x0, fy = y - y0;
+  const at = (i, j) => s.data[j * s.w + i];
+  return (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy) + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy;
 }
 
 /** Full blur sigma (screen px) of a parameter set on a screen `h` px high. */

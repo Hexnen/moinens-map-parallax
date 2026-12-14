@@ -34,10 +34,13 @@ Two separate choices (since 2026-12-06; before, five presets mixed them).
 
 | Strength (en / pl) | Look |
 |---|---|
+| Minimal / Minimalna | half of Gentle: the same sharp zone, half the blur, half the effect of the map's heights and of the colour lift |
 | Gentle / Łagodna | a wide sharp zone, light blur only towards the edges, colours unchanged: meant to stay on for whole sessions (the default) |
 | Medium / Średnia | a narrower sharp zone, a clear blur, slightly richer colours |
 | Strong / Mocna | the classic toy-town photo: a narrow sharp zone, strong blur above and below, richer colours and contrast, a faint vignette |
 | Cinematic / Kinowa | a narrow band slanted by 15 degrees, a wide horizontal blur with glowing highlights (bokeh), muted colours, a dark vignette: openings and cutscenes |
+
+The height the tilt-shift reads is softened over about two grid squares: thin tall things (walls) do not cut the sharp zone into a ragged edge that would crawl with a slow pan, large things (roofs) keep their height.
 
 Any source goes with any strength. The Token oval is a little larger than a band of the same strength (x 1.3 its half-width) so it holds as much of the scene. The old presets are read as: Miniature = Camera + Strong, Gentle = Camera + Gentle, Cursor = Mouse + Medium, Token = Token + Medium, Cinematic = Camera + Cinematic (a world or scene that stored one keeps its look; the GM's client rewrites the stored values once at start).
 
@@ -55,6 +58,7 @@ Distance is measured in **grid squares seen over the screen height**, so it mean
 
 | Squares over the screen height | 3 (max zoom) | 6 | 12 (play) | 24+ (overview) |
 |---|---|---|---|---|
+| Minimal: band / blur | x2.4 / x0.15 | x1.5 / x0.55 | x1 / x1 | x0.85 / x1.25 |
 | Gentle: band / blur | x2.4 / x0.15 | x1.5 / x0.55 | x1 / x1 | x0.85 / x1.25 |
 | Medium | x3 / x0.12 | x1.7 / x0.52 | x1 / x1 | x0.8 / x1.27 |
 | Strong | x4 / x0.1 | x1.9 / x0.5 | x1 / x1 | x0.75 / x1.3 |
@@ -68,7 +72,7 @@ A client that nobody moves the mouse on (moinens-obs-director's **Kamera**, a re
 
 ### Who controls it
 
-- **World settings "Tilt-shift: source"** (*Off*, *Camera*, *Mouse*, *Token*; default **Camera**) and **"Tilt-shift: strength"** (*Gentle*, *Medium*, *Strong*, *Cinematic*; default **Gentle**) (GM): what every scene uses.
+- **World settings "Tilt-shift: source"** (*Off*, *Camera*, *Mouse*, *Token*; default **Camera**) and **"Tilt-shift: strength"** (*Minimal*, *Gentle*, *Medium*, *Strong*, *Cinematic*; default **Gentle**) (GM): what every scene uses.
 - **Scene configuration, Parallax tab, Tilt-shift: "Source"** (*As in the world*, *Off* or a source) and **"Strength"** (*As in the world* or a strength) (GM): each one on its own, so a scene can keep the world's source and change only the strength, or the other way round. The choice is shown at once on the GM's own screen (live preview) and saved with the scene.
 - **World setting "Tilt-shift follows the zoom"** (GM): default **on**; **scene configuration, Parallax tab, "Follows the zoom"**: *As in the world*, *On* or *Off* (see *Following the zoom*).
 - **World setting "Players may turn the tilt-shift off"** (GM): default **on**.
@@ -83,7 +87,7 @@ The tilt-shift is one filter on Foundry's primary canvas group, after this modul
 
 `game.modules.get("moinens-map-parallax").api.tiltShift`:
 
-- `sources`: `camera`, `mouse`, `token`; `strengths`: `gentle`, `medium`, `strong`, `cinematic`; `presets`: the old preset ids (`miniature`, `gentle`, `cursor`, `token`, `cinematic`), still taken by `preview`.
+- `sources`: `camera`, `mouse`, `token`; `strengths`: `minimal`, `gentle`, `medium`, `strong`, `cinematic`; `presets`: the old preset ids (`miniature`, `gentle`, `cursor`, `token`, `cinematic`), still taken by `preview`.
 - `status()`: what this client shows now (`source`, `strength`, `preset` = `"source.strength"`, `why` it is off, `focus`, `focusHeight`, `sigma`, `band`, `ramp`, `zoom` {`on`, `weight`, `rows`, `band`, `ramp`, `blur`}, `quality`, ...).
 - `preview(source, strength)`: this client only, never saved, whatever the world and scene say: `preview("mouse", "strong")`, one of them alone `preview({ strength: "cinematic" })` (the other as the world and scene have it), `preview("off")`, an old preset `preview("miniature")`; `preview(null)` goes back to them.
 

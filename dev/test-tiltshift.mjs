@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  SOURCES, SOURCE_IDS, STRENGTHS, STRENGTH_IDS, LEGACY, LEGACY_IDS, WORLD_CHOICES, SCENE_CHOICES, SCENE_STRENGTHS, NUMERIC, QUALITY, MAX_TAPS, TILT_FLAG,
+  softHeight, softAt, SOURCES, SOURCE_IDS, STRENGTHS, STRENGTH_IDS, LEGACY, LEGACY_IDS, WORLD_CHOICES, SCENE_CHOICES, SCENE_STRENGTHS, NUMERIC, QUALITY, MAX_TAPS, TILT_FLAG,
   TILT_STRENGTH_FLAG, TILT_DEFAULT, TILT_STRENGTH_DEFAULT, decideTilt, sceneChoice, worldChoice, migrateWorld, migrateSceneFlag, lookId, paramsOf, neutralOf,
   mixParams, cocAt, axisOf, sigmaMax, BLUR_SHARE, handoverTarget, TRANS_MS
 } from "../scripts/tiltshift-core.mjs";
@@ -18,7 +18,7 @@ const LOOKS = SOURCE_IDS.flatMap((src) => STRENGTH_IDS.map((str) => [src, str]))
 
 t("sources and strengths: complete, distinct ids, sane ranges; every look's numbers", () => {
   assert.deepEqual([...SOURCE_IDS], ["camera", "mouse", "token"]);
-  assert.deepEqual([...STRENGTH_IDS], ["gentle", "medium", "strong", "cinematic"]);
+  assert.deepEqual([...STRENGTH_IDS], ["minimal", "gentle", "medium", "strong", "cinematic"]);
   for (const id of SOURCE_IDS) {
     const s = SOURCES[id];
     assert.ok(["centre", "cursor", "token"].includes(s.follow) && (s.spot === 0 || s.spot === 1) && (s.fh === 0 || s.fh === 1), id);
@@ -34,6 +34,8 @@ t("sources and strengths: complete, distinct ids, sane ranges; every look's numb
   }
   // the strengths grow: band narrows, blur grows (Cinematic: Strong's blur, its own look)
   const G = STRENGTHS.gentle, M = STRENGTHS.medium, S = STRENGTHS.strong;
+  const m = STRENGTHS.minimal;
+  assert.ok(m.blur === G.blur / 2 && m.depth === G.depth / 2 && m.band === G.band && m.ramp === G.ramp, "minimal: half of gentle");
   assert.ok(G.band > M.band && M.band > S.band && G.blur < M.blur && M.blur < S.blur, "gentle < medium < strong");
   assert.ok(STRENGTHS.cinematic.vig > S.vig && STRENGTHS.cinematic.angle !== 0, "cinematic: vignette, slanted band");
   assert.deepEqual(WORLD_CHOICES, ["off", ...SOURCE_IDS]);
@@ -191,7 +193,7 @@ t("lang: every key the tilt-shift uses exists in en and pl; the old preset keys 
   for (const o of [en, pl]) for (const k of Object.keys(o)) if (k.startsWith("MMPX.Tilt")) assert.ok(!Object.keys(o).some((x) => x.startsWith(`${k}.`)), `${k} is a parent`);
   // the Polish names (owner: closest word, fewer words)
   assert.deepEqual(SOURCE_IDS.map((k) => pl[`MMPX.Tilt.Source.${k}`]), ["Kamera", "Mysz", "Token"]);
-  assert.deepEqual(STRENGTH_IDS.map((k) => pl[`MMPX.Tilt.Strength.${k}`]), ["Łagodna", "Średnia", "Mocna", "Kinowa"]);
+  assert.deepEqual(STRENGTH_IDS.map((k) => pl[`MMPX.Tilt.Strength.${k}`]), ["Minimalna", "Łagodna", "Średnia", "Mocna", "Kinowa"]);
   assert.equal(pl["MMPX.Tilt.SourceLabel"], "Źródło"); assert.equal(pl["MMPX.Tilt.StrengthLabel"], "Siła");
 });
 
@@ -365,6 +367,18 @@ t("zoom: frame() scales band, ramp and blur by the followed zoom; main.mjs leave
     const o = JSON.parse(readFileSync(new URL(`../lang/${l}.json`, import.meta.url), "utf8"));
     for (const k of ["MMPX.Settings.TiltZoom.Name", "MMPX.Settings.TiltZoom.Hint", "MMPX.Tilt.Zoom", "MMPX.Tilt.ZoomHint", ...Z.ZOOM_CHOICES.map((c) => `MMPX.Tilt.ZoomChoice.${c}`)]) assert.ok(o[k], `${l} ${k}`);
   }
+});
+
+t("softened height: thin walls fade, a large roof keeps its height, the same uv", () => {
+  const w = 400, h = 200, q = new Uint8Array(w * h).fill(60);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x >= 100 && x < 106) q[y * w + x] = 240; else if (x >= 200) q[y * w + x] = 200;
+  const s = softHeight(q, w, h, 40);
+  assert.deepEqual([s.w, s.h], [10, 5]);
+  assert.ok(softAt(s, 103 / w, 0.5) < 90, "a 6 texel wall barely raises it");
+  assert.equal(Math.round(softAt(s, 320 / w, 0.5)), 200);
+  assert.equal(softAt(s, 1.01, 0.5), null);
+  // no step between neighbouring texels
+  for (let x = 1; x < w; x++) assert.ok(Math.abs(softAt(s, (x + 0.5) / w, 0.5) - softAt(s, (x - 0.5) / w, 0.5)) <= 3, `step at ${x}`);
 });
 
 console.log(`test-tiltshift: ${n} ok`);

@@ -46,7 +46,7 @@ t("lift: the map lit by day x the lift = the light's own part as by day, the amb
   const I = nightLift(u.amb, 1, u.col, DAY, DAY);
   for (const v of I) near(v, 1, 1e-12);
   // the light's colour comes through once (the map filter already tints by it: I x (amb + w) holds it once)
-  const red = lightUniforms(cleanLight({ light: true, lightColor: "#ff0000", lightShade: 0 }), 100, 1, 1);
+  const red = lightUniforms(cleanLight({ light: true, lightStrength: 1, lightColor: "#ff0000", lightShade: 0 }), 100, 1, 1);
   const Ir = nightLift(red.amb, 1, red.col, DARK, DAY);
   near(Ir[1], DARK[1], 1e-12, "green: no light in it, the night"); assert.ok(Ir[0] > 0.5, "red lifted");
 });

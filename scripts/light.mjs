@@ -9,11 +9,11 @@
 import { clamp } from "./core.mjs";
 
 /** Light settings of one scene: strength (gain), radius (grid squares), shade (darkening outside the light), colour. */
-export const LIGHT_STRENGTH_DEFAULT = 1;
+export const LIGHT_STRENGTH_DEFAULT = 0.5;
 export const LIGHT_STRENGTH_RANGE = Object.freeze([0.1, 2, 0.05]);
-export const LIGHT_RADIUS_DEFAULT = 4;
+export const LIGHT_RADIUS_DEFAULT = 3;
 export const LIGHT_RADIUS_RANGE = Object.freeze([2, 20, 0.5]);
-export const LIGHT_SHADE_DEFAULT = 0.35;
+export const LIGHT_SHADE_DEFAULT = 0;
 export const LIGHT_SHADE_RANGE = Object.freeze([0, 0.8, 0.05]);
 export const LIGHT_COLOR_DEFAULT = "#ffe4c0";
 /** Height of the light above the ground, as a share of its radius. */

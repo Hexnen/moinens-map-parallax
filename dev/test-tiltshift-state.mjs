@@ -154,7 +154,7 @@ await t("settings and migration: two world settings; the old preset in the world
   ts.register();
   assert.ok(registered.has("tiltShift") && registered.has("tiltShiftStrength"));
   assert.deepEqual(Object.keys(registered.get("tiltShift").type.choices), ["off", "camera", "mouse", "token"]);
-  assert.deepEqual(Object.keys(registered.get("tiltShiftStrength").type.choices), ["gentle", "medium", "strong", "cinematic"]);
+  assert.deepEqual(Object.keys(registered.get("tiltShiftStrength").type.choices), ["minimal", "gentle", "medium", "strong", "cinematic"]);
   assert.equal(registered.get("tiltShift").type.initial, "camera"); assert.equal(registered.get("tiltShiftStrength").type.initial, "gentle");
   // an old world: only the source setting stored, holding "cursor"; scenes with old presets and new values
   stored.delete("moinens-map-parallax.tiltShiftStrength"); settings.tiltShiftStrength = "gentle"; settings.tiltShift = "cursor";

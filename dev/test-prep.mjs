@@ -1,7 +1,7 @@
 // node dev/test-prep.mjs — depth preparation (scripts/depth-prep.mjs) and auto-alignment (scripts/align.mjs) on synthetic data.
 import assert from "node:assert/strict";
 import "./aigen-libs.mjs";   // ai-gen's relief tools (levelMap / reliefOf) used by prepareHeights
-import { heightsFromRgba, morph, closing, median3, prepareHeights } from "../scripts/depth-prep.mjs";
+import { heightsFromRgba, morph, closing, median3, prepareHeights, wantsLevel, fillBlank } from "../scripts/depth-prep.mjs";
 import { findAlignment, warp, ncc, edges } from "../scripts/align.mjs";
 import { quantize, groundMode } from "../scripts/core.mjs";
 import { footHeight } from "../scripts/tokens.mjs";
@@ -9,6 +9,26 @@ import { footHeight } from "../scripts/tokens.mjs";
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
 const near = (a, b, e, m = "") => assert.ok(Math.abs(a - b) <= e, `${m} ${a} vs ${b}`);
+
+t("an image model's map is never levelled; every other depth file is", () => {
+  assert.equal(wantsLevel("a/b/pokoj.generative-mxnocmwq_depth.png?rev=2"), false);
+  assert.equal(wantsLevel("a/b/pokoj.da2-small-abc_depth.png"), true);
+  assert.equal(wantsLevel(undefined), true);
+  const w = 64, h = 48, D = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) D[y * w + x] = 0.1 + 0.4 * (x / w) + (x > 20 && x < 30 && y > 20 && y < 30 ? 0.3 : 0);
+  assert.ok(prepareHeights(D, w, h).leveled > 0);
+  assert.equal(prepareHeights(D, w, h, { level: false }).leveled, 0);
+});
+
+t("an image model's blank outside takes the floor's height; a map whose floor is 0 is left alone", () => {
+  const D = new Float32Array(1000);
+  for (let i = 0; i < 1000; i++) D[i] = i < 200 ? 0 : i < 900 ? 0.5 : 1;
+  near(fillBlank(D)[0], 0.5, 0.01);
+  near(prepareHeights(D, 40, 25, { level: false }).ground, 0.5, 0.01);
+  const F = new Float32Array(1000);
+  for (let i = 0; i < 1000; i++) F[i] = i < 600 ? 0 : i < 700 ? 0.1 : 0.8;
+  assert.equal(fillBlank(F), F);
+});
 
 t("heights from RGBA: R channel, uncovered rim takes the nearest covered pixel", () => {
   const w = 4, h = 3, rgba = new Uint8ClampedArray(w * h * 4);

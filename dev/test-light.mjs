@@ -21,7 +21,7 @@ t("settings: defaults, junk, ranges, colour", () => {
 });
 
 t("uniforms scale with grid and zoom; fade brings the map back to plain", () => {
-  const L = cleanLight({ light: true, lightRadius: 5, lightColor: "#ffffff", lightShade: 0.4 });
+  const L = cleanLight({ light: true, lightStrength: 1, lightRadius: 5, lightColor: "#ffffff", lightShade: 0.4 });
   const u = lightUniforms(L, 100, 2, 1);
   near(u.radius, 1000); near(u.lz, LIGHT_HEIGHT * 1000); near(u.zr, RELIEF_SQUARES * 200);
   assert.deepEqual(u.col, [1, 1, 1]); near(u.amb, 0.6);

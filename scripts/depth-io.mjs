@@ -10,7 +10,7 @@
 // read in its 16 bits) and the "clean-up" preview (what the clean-up changed, "cleanDiff"). The PNG code (decoder, writer, the
 // 12-bit rounding of D270 = ai-gen D230) is ai-gen's, through api.imgLib (aigen.mjs; the worker gets it from depth-worker.mjs).
 import { drawTransform } from "./core.mjs";
-import { heightsFromRgba, prepareHeights } from "./depth-prep.mjs";
+import { heightsFromRgba, prepareHeights, wantsLevel } from "./depth-prep.mjs";
 import { findAlignment } from "./align.mjs";
 import { slopeMap, slopeSigma, blur3, slopeFloats, encodeSlopes, normalsRead, bakedNormals, detailBump, detailGrad } from "./light.mjs";
 import { blockMax } from "./tiles.mjs";
@@ -98,7 +98,7 @@ const normalRectBytes = (c, F, F0, rw, rh, at, out) => encodeSlopes(normalRectSl
 export async function loadDepth(job) {
   const t0 = performance.now();
   const { D, srcW, srcH } = await heightsOf(job);
-  const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, keep: true });
+  const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, level: wantsLevel(job.url), keep: true });
   if (job.detail?.url && job.light) {
     const ts = performance.now();
     try { r.dt = await detailOf(job.detail.url, job.w, job.h, job.detail.sigma); } catch (e) { r.detailError = String(e?.message ?? e); }
@@ -192,7 +192,7 @@ export function cleanBytes(D, S) {
 async function cleanDiff(job) {
   const { D } = await heightsOf(job);
   if (job.clean === false) return { d: new Uint8Array(D.length).fill(128), w: job.w, h: job.h, none: true };
-  const { S } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: true, keep: true });
+  const { S } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: true, level: wantsLevel(job.url), keep: true });
   return { d: cleanBytes(D, S), w: job.w, h: job.h };
 }
 

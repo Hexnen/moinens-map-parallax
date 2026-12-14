@@ -13,11 +13,11 @@
 // (VignetteQuad below), the rendered group's child right under the interface: over primary, the lighting, the fog and anything
 // another module draws outside primary (moinens-map-edge-glow's margin past the canvas rectangle and over the fog), under the
 // grid, token borders / bars / names, rulers and the HTML UI. Nothing is darkened twice: primary's filter has no vignette. Highlights can weigh more in the blur (bokeh glows), the horizontal blur can be wider (anamorphic).
-// Settings: world source (off / Camera / Mouse / Token) and strength (Gentle / Medium / Strong / Cinematic), each overridden per scene
+// Settings: world source (off / Camera / Mouse / Token) and strength (Minimal / Gentle / Medium / Strong / Cinematic), each overridden per scene
 // (Parallax tab); old stored presets are read as they are and rewritten once by the GM at ready (migrate()).
 // Programs: linked in the background by the shared moinen-glwarm warm-up (filter.mjs warmProgram) before the filter goes on.
 // Every change (source, strength, on / off, scene, focus) eases: the numbers over TRANS_MS, the focus point and its height follow smoothly.
-import { VS, warmProgram } from "./filter.mjs";
+import { VS, warmProgram, stripResource, depthBaseTexture } from "./filter.mjs";
 import { follow } from "./light.mjs";
 import { screenToUv } from "./tiles.mjs";
 import { settingGet } from "./sync/settings.mjs";
@@ -26,7 +26,7 @@ import {
   TILT_FLAG, TILT_KEY, TILT_DEFAULT, TILT_STRENGTH_FLAG, TILT_STRENGTH_KEY, TILT_STRENGTH_DEFAULT, TILT_OPT_OUT_KEY, TILT_OFF_KEY, TRANS_MS, QUALITY,
   MAX_TAPS, TAP_SIGMAS, DEPTH_SHARE, SOURCES, SOURCE_IDS, STRENGTHS, STRENGTH_IDS, LEGACY, LEGACY_IDS, WORLD_CHOICES, SCENE_CHOICES, SCENE_STRENGTHS,
   decideTilt, worldChoice, lookId, migrateWorld, migrateSceneFlag, paramsOf, neutralOf, mixParams, sigmaMax, axisOf, sceneChoice, ease,
-  handoverTarget, subjectBandPx, TILT_ZOOM_FLAG, TILT_ZOOM_KEY, ZOOM_CHOICES, ZOOM_TAU, zoomRows, zoomScale, zoomChoice, decideZoom
+  handoverTarget, subjectBandPx, softHeight, softAt, SOFT_SQUARES, TILT_ZOOM_FLAG, TILT_ZOOM_KEY, ZOOM_CHOICES, ZOOM_TAU, zoomRows, zoomScale, zoomChoice, decideZoom
 } from "./tiltshift-core.mjs";
 import { apply, unapply, carry, clampToScreen, stageMatrix, copyM, cameraNow, CUT_SHARE, EDGE_SHARE } from "./virtual-cursor-core.mjs";
 
@@ -36,6 +36,8 @@ const RACK_TAU = 0.3;
 const DILATE = 0.4;
 /** ms after which a link that has not finished is left to PIXI (it compiles on first use, as it always did). */
 const LINK_TIMEOUT_MS = 8000;
+/** ms between two rebuilds of the softened height while the depth changes (a GM painting it). */
+const SOFT_REBUILD_MS = 250;
 
 // the blur size at screen px s (0..1 of the full sigma): tiltshift-core.mjs cocAt, plus the parallax's lean (the height of the surface
 // this pixel shows: one step of its search) and a small dilation of the height
@@ -200,6 +202,7 @@ export function createTiltShift(deps) {
   const st = { id: null, source: null, strength: null, why: "world", cur: null, from: null, to: null, t0: 0, off: false, kind: "centre", fromKind: "centre", focus: null, fh: null, depthW: 0, lastT: 0, attached: false, onPre: null, prevM: null, tgPrev: null,
     zoomOn: true, zl: null, zw: null, zs: {} };
   const fs = { on: false };      // this frame's uniforms (prerender)
+  let soft = null;               // the softened height of the depth now: {base, rev, grid, tex, at}
   const stats = { applies: 0, cpuMs: 0, attaches: 0, detaches: 0 };
 
   /** Has the world a stored strength (worldChoice: an old world holds a preset id in the source setting, "token" included)? */
@@ -330,6 +333,7 @@ export function createTiltShift(deps) {
     if (p?.filters?.includes(filter)) { p.filters = p.filters.filter((x) => x !== filter); stats.detaches++; }
     st.attached = false;
     fs.on = false;
+    dropSoft();
     vig?.parent?.removeChild(vig);
     listen(false);
   }
@@ -428,7 +432,27 @@ export function createTiltShift(deps) {
     }
     return { x: W / 2, y: H / 2, h: null, k: 0, ky: 0, sw: 0, sh: 0 };
   }
-  /** The parallax's depth this frame: {tex, info, s2m}, or null (none loaded, not live yet). */
+  /** The softened height (tiltshift-core.mjs softHeight) of view `v`'s depth, made again when the depth changes. */
+  function softOf(v, mapW) {
+    const base = v.depthTex.baseTexture, data = base?.resource?.data;
+    if (!data) return null;
+    const rev = base.mmpxRev ?? 0, now = performance.now();
+    if (soft && soft.base === base && (soft.rev === rev || now - soft.at < SOFT_REBUILD_MS)) return soft;
+    const t0 = performance.now(), cell = SOFT_SQUARES * (canvas.dimensions?.size ?? 100) * v.info.w / Math.max(1, mapW);
+    const grid = softHeight(data, v.info.w, v.info.h, cell);
+    dropSoft();
+    soft = { base, rev, grid, tex: new PIXI.Texture(depthBaseTexture(stripResource(grid.data, grid.w, grid.h))), at: now };
+    stats.softMs = performance.now() - t0;
+    return soft;
+  }
+  function dropSoft() {
+    if (!soft) return;
+    if (fs.coc) fs.coc.uDepth = PIXI.Texture.EMPTY;
+    if (blurF) blurF.uniforms.uDepth = PIXI.Texture.EMPTY;
+    soft.tex.destroy(true);
+    soft = null;
+  }
+  /** The parallax's depth this frame: {tex (softened), grid, info, m}, or null (none loaded, not live yet). */
   function depthNow() {
     const v = deps.view(), mesh = deps.background();
     if (!v || v.phase !== "live" || !v.depthTex || !v.info || !mesh || mesh.destroyed) return null;
@@ -436,7 +460,9 @@ export function createTiltShift(deps) {
     if (!o?.width) return null;
     // (the mesh's transform under the camera NOW, like the focus: in "prerender" PIXI still holds the last frame's; cameraNow)
     const m = screenToUv(cameraNow(mesh, canvas.stage, MW), o.width, o.height, mesh.anchor?.x ?? 0, mesh.anchor?.y ?? 0);
-    return m ? { tex: v.depthTex, info: v.info, m } : null;
+    if (!m) return null;
+    const s = softOf(v, canvas.dimensions?.sceneRect?.width ?? o.width);
+    return s ? { tex: s.tex, grid: s.grid, info: v.info, m } : null;
   }
 
   function frame() {
@@ -474,7 +500,13 @@ export function createTiltShift(deps) {
     st.tgPrev = tg.id ? { id: tg.id, sx: tg.sx, sy: tg.sy } : null;
     st.prevM = copyM(M, st.prevM ?? {});
     st.focus = st.focus ? follow(st.focus, tg, dt, c.tau) : { x: tg.x, y: tg.y };
-    const fhTarget = ground + (tg.h !== null && Number.isFinite(tg.h) ? (tg.h - ground) * c.fh : 0);
+    // (the focal plane goes through the same softened height the blur reads: what is focused on stays sharp)
+    let th = tg.h;
+    if (dn && th !== null && Number.isFinite(th)) {
+      const b = softAt(dn.grid, dn.m.a * tg.x + dn.m.c * tg.y + dn.m.tx, dn.m.b * tg.x + dn.m.d * tg.y + dn.m.ty);
+      if (b !== null) th = (dn.info.lo ?? 0) + (1 - (dn.info.lo ?? 0)) * b / 255;
+    }
+    const fhTarget = ground + (th !== null && Number.isFinite(th) ? (th - ground) * c.fh : 0);
     st.fh = st.fh === null || !dn ? fhTarget : follow({ x: st.fh, y: 0 }, { x: fhTarget, y: 0 }, dt, RACK_TAU).x;
     // the zoom (tiltshift-core.mjs ZOOM_CURVES): the grid rows seen now, followed (a wheel step glides, no pop), the GM's switch eased
     const lr = Math.log(zoomRows(M.a, canvas.grid?.sizeY || canvas.dimensions?.size, H));
@@ -630,7 +662,7 @@ export function createTiltShift(deps) {
   }
 
   const api = {
-    /** The source ids (camera, mouse, token) and the strength ids (gentle, medium, strong, cinematic). */
+    /** The source ids (camera, mouse, token) and the strength ids (minimal, gentle, medium, strong, cinematic). */
     sources: SOURCE_IDS,
     strengths: STRENGTH_IDS,
     /** The old preset ids (before 2026-12-06): preview() still takes them. */

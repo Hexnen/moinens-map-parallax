@@ -163,17 +163,20 @@ export const closingRadius = (w, h, mapScale = 1) => Math.max(1, Math.round(Math
  * `keep` also returns the float heights as `S`.
  * @returns {{q: Uint8Array, ground: number, groundAuto: number, hMin: number, hMax: number, S?: Float32Array}}
  */
-export function prepareHeights(D, w, h, { ground = null, clean = true, keep = false } = {}) {
+export function prepareHeights(D, w, h, { ground = null, clean = true, level = true, keep = false } = {}) {
   const img = lib("img");
+  if (!level) D = fillBlank(D);   // only image-model maps are not levelled (wantsLevel)
   const relief = img.reliefOf(D, w, h);
   if (relief.flat) return flatHeights(D, w, h, ground, relief, keep);
   let leveled = 0;
-  if (clean) { const L = img.levelMap(D, w, h); if (L.leveled) { D = L.D; leveled = L.tilt; } }
+  if (clean && level) { const L = img.levelMap(D, w, h); if (L.leveled) { D = L.D; leveled = L.tilt; } }
   const groundAuto = groundMode(D);
   const g = ground ?? groundAuto;
   let S = D;
   if (clean) {
-    const L = flattenFloor(D, w, h, g);
+    // an image-model map (not levelled): its floor is flat already, and the local fit would raise whatever lies next to
+    // something lower (a balcony); only nothing goes below the floor
+    const L = level ? flattenFloor(D, w, h, g) : D.map((v) => (v > g ? v : g));
     S = new Float32Array(D.length);
     for (let i = 0; i < D.length; i++) S[i] = snapFloor(L[i], g);
     S = median3(closing(S, w, h, closingRadius(w, h)), w, h);
@@ -187,6 +190,28 @@ export function prepareHeights(D, w, h, { ground = null, clean = true, keep = fa
   const r = { q, ground: gq, groundAuto, hMin: Math.min(mn / 255, gq), hMax: Math.max(mx / 255, gq), flat: false, leveled };
   if (keep) r.S = S;   // the float heights before quantising (the cursor light's slope map is made from them)
   return r;
+}
+
+/**
+ * Does this depth file want its "sloping floor" taken away? Not a map an image model drew (ai-gen "generative-" files): it is
+ * drawn straight from above, and the floor fit reads a tilt into it that bends every wall (2026-12-14, "nowa mapa").
+ */
+export const wantsLevel = (url) => !/\.generative-[^/]*_depth\.\w+(\?|$)/i.test(String(url ?? ""));
+
+/**
+ * An image model draws "nothing there" (the black outside a building) as no depth, saved as 0: left alone it becomes the
+ * ground and the whole floor stands up from it. Such a map (a real share of zeros with a clear gap above them) takes its
+ * floor's height there instead. A map whose floor IS 0 has no gap and stays as it is.
+ */
+export function fillBlank(D, { minShare = 0.05, gapShare = 0.03 } = {}) {
+  let blank = 0, gap = 0, n = 0;
+  for (let i = 0; i < D.length; i++) { if (D[i] <= 0.02) blank++; else if (D[i] <= 0.2) gap++; }
+  if (!(blank >= minShare * D.length) || gap > gapShare * D.length) return D;
+  const rest = new Float32Array(D.length - blank - gap);
+  for (let i = 0; i < D.length; i++) if (D[i] > 0.2) rest[n++] = D[i];
+  if (!n) return D;
+  const floor = groundMode(rest);
+  return D.map((v) => (v <= 0.02 ? floor : v));
 }
 
 /** A depth with no relief: every texel at the ground (the scene's own, else the mode), so nothing leans and no token rises. */
