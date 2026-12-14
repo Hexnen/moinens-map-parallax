@@ -309,5 +309,17 @@
   "MMPX.Scene.GenDone": "Depth map ready ({s} s).",
   "MMPX.Scene.GenCancelled": "Depth map cancelled.",
   "MMPX.Scene.GenFailed": "Depth map failed: {error}",
-  "MMPX.Scene.GenUnbaked": "The bake of this map was undone: the new depth is used, with the edits from before the bake."
+  "MMPX.Scene.GenUnbaked": "The bake of this map was undone: the new depth is used, with the edits from before the bake.",
+  "MMPX.Scene.Viewpoint": "Viewpoint",
+  "MMPX.Scene.ViewpointSet": "Set on the map",
+  "MMPX.Scene.ViewpointCentre": "Centre",
+  "MMPX.Scene.ViewpointHint": "For a map picture that was not drawn from straight above its middle: drag the dot to where it was drawn from (often a little down). Raised things then lean away from that place. Saved with the scene, for everyone.",
+  "MMPX.Scene.ViewpointOther": "View this scene to set its viewpoint on the map.",
+  "MMPX.Viewpoint.Title": "Viewpoint",
+  "MMPX.Viewpoint.AtCentre": "middle of the map",
+  "MMPX.Viewpoint.At": "{x} % across, {y} % down",
+  "MMPX.Viewpoint.Drag": "Drag the dot: raised things lean away from it.",
+  "MMPX.Viewpoint.NoParallax": "The parallax does not run on this screen now, so nothing moves.",
+  "MMPX.Viewpoint.Centre": "Centre",
+  "MMPX.Viewpoint.Done": "Done"
 }

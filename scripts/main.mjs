@@ -1,5 +1,6 @@
 // Moinen's Map Parallax, phase 1 (proposal §10.1 "Rdzeń"): the whole scene background leans with the camera, per client, no
-// sync. Ground pixels never move (tokens, walls, grid, fog stay aligned); higher things lean away from the screen centre.
+// sync. Ground pixels never move (tokens, walls, grid, fog stay aligned); higher things lean away from the screen centre (or from
+// where the scene's viewpoint puts that centre: viewpoint.mjs).
 // The cursor light (light.mjs, proposal §7): off by default, the GM switches it on per scene; each client's own pointer lights
 // the map from the same depth (its own program variant and a slope map baked in the worker); it runs with or without the
 // parallax and stays on under reduced motion. "Light only" (the map never moves) works at every level: the scene's two boxes,
@@ -19,6 +20,7 @@ import {
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { createNightLight } from "./night-light.mjs";
+import { createViewpoint } from "./viewpoint.mjs";
 import { program, filterClass, tileFilterClass, stripResource, depthBaseTexture, uploadStep, uploadRect, registerEdgeSettings, warmProgram } from "./filter.mjs";
 import { screenToUv } from "./tiles.mjs";
 import { cameraNow } from "./virtual-cursor-core.mjs";
@@ -407,9 +409,11 @@ function filterState(v) {
   v.parLin = rampParallax(v.parLin, v.d.parallax && !depth?.flatNow(), v.parT ? now - v.parT : 0);
   v.parT = now;
   const pa = amount * easeRamp(v.parLin);
+  // the lean centre: the screen centre, moved for a scene with a viewpoint (every reader of the lean takes it from here)
+  const centre = viewpoint.centre(v, sw, sh, now);
   return {
-    mesh: v.mesh, cx: sw / 2, cy: sh / 2,
-    ...leanFor({ strength: v.d.strength, grid, zoom, capShare: v.d.cap, sw, sh, amount: pa }),
+    mesh: v.mesh, cx: centre.x, cy: centre.y,
+    ...leanFor({ strength: v.d.strength, grid, zoom, capShare: v.d.cap, sw, sh, amount: pa, centre }),
     light: v.d.light ? lightState(v, now, sw, sh, grid, zoom, amount) : null,
     ...(v.tiles ? bgMapping(v) : null)
   };
@@ -875,6 +879,9 @@ function depthNeed(why) {
 
 // ------------------------------------------------------------------ hooks
 
+// the scene's viewpoint (viewpoint.mjs): where the lean centre is, and the GM's dot on the map that sets it
+const viewpoint = createViewpoint({ MODULE_ID, mapRect });
+
 // api.surface (surface.mjs): other modules (pixel-vfx effects) ride the parallax like the tokens; called after syncTokens
 const surface = createSurface({ view: () => view, frameState, mapRect, grid: () => canvas?.dimensions?.size ?? 100,
   stage: () => { const s = canvas.stage; return { zoom: s.scale.x || 1, px: s.pivot.x, py: s.pivot.y, ox: s.position.x, oy: s.position.y }; } });
@@ -913,7 +920,7 @@ Hooks.once("init", () => {
       depthNeed
     });
   } catch (e) { depth = null; console.warn(`${MODULE_ID} | depth layer`, e); }
-  registerSceneConfig(MODULE_ID, { setPreview, depth });
+  registerSceneConfig(MODULE_ID, { setPreview, depth, viewpoint });
   registerMapDepth(MODULE_ID, { runJob, urlOf });   // ai-gen's scene map depth: attach a new map, carry the values on an upscale
   registerTileConfig(MODULE_ID);
   // Splatter's blood draped on the relief, moved to the floor, buried with destroyed ground (splatter.mjs): only with Splatter on
@@ -958,6 +965,9 @@ Hooks.once("init", () => {
         /** 2026-12-09: the NB3 surface normals file the relief light uses (null = slopes from the depth, as before) */
         normals: v?.normals ?? null,
         parallax: v ? easeRamp(v.parLin ?? 0) : 0,
+        /** the lean centre this frame (screen px) and the scene's viewpoint as this client uses it (null = the middle) */
+        lean: v?.fs ? { cx: v.fs.cx, cy: v.fs.cy, kz: v.fs.kz, cap: v.fs.cap } : null,
+        viewpoint: viewpoint.status(),
         /** the surface texture on this scene for this client (light.mjs detailChoice): {on, strength, why} */
         surfaceTexture: { ...detailLook },
         tiles: v?.tiles ? { filtered: v.tileCount ?? 0, known: v.tiles.size, linked: !!v.tileLinked, cpuMs: v.tileCpuMs ?? 0, detail: v.tileDetails?.status() ?? null } : null,
@@ -1004,6 +1014,11 @@ Hooks.once("init", () => {
       if (!a) return null;
       return leanTilt(a.s, a.c, a.fs.kz, a.fs.cap, (canvas.dimensions?.size ?? 100) * (canvas.stage?.scale?.x ?? 1));
     },
+    /**
+     * The scene's viewpoint (viewpoint.mjs): where on the map its picture was drawn from. get(scene) -> {x, y} shares of the map,
+     * or null (the middle). GM: set({x, y} | null, scene) stores it; open() / close() the dot on the map.
+     */
+    viewpoint: viewpoint.api,
     /** Read settings and flags again and restart on the current scene. */
     refresh: () => refresh("api"),
     /**
@@ -1072,7 +1087,7 @@ Hooks.once("ready", () => {
   setTimeout(() => startDrape(view), 0);
 });
 
-Hooks.on("canvasTearDown", () => stop());
+Hooks.on("canvasTearDown", () => { viewpoint.close(); stop(); });
 // canvasReady: nothing synchronous beyond reading the flag (the work starts after the first frames, in tick())
 Hooks.on("canvasReady", () => start(true));
 
@@ -1100,7 +1115,8 @@ Hooks.on("updateScene", (scene, change) => {
   if (f && !isOp(f) && view) {
     // the hand-painted depth (depth-paint.md §3.5): a new save is patched into the running view (no reload, no fade); the
     // painters' lock (phase 3) changes nothing on the map
-    const keys = Object.keys(f).filter((k) => k !== "edits" && k !== "editLock" && !TILT_FLAGS.includes(k));   // (the tilt-shift takes its own)
+    // (the viewpoint is read by every frame: nothing to do)
+    const keys = Object.keys(f).filter((k) => k !== "edits" && k !== "editLock" && k !== "viewpoint" && !TILT_FLAGS.includes(k));   // (the tilt-shift takes its own)
     if ("editLock" in f) depth?.lockChanged(scene);
     // a bake / undo bake (auto.<map>.baked with its edits entry in one update): the depth is loaded again, no hot swap first
     const bakeMoved = "auto" in f && !isOp(f.auto) && !autoUnchanged(scene, view) && view.depth

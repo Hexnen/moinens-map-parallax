@@ -309,5 +309,17 @@
   "MMPX.Scene.GenDone": "Mapa głębi gotowa ({s} s).",
   "MMPX.Scene.GenCancelled": "Mapa głębi anulowana.",
   "MMPX.Scene.GenFailed": "Mapa głębi nie powstała: {error}",
-  "MMPX.Scene.GenUnbaked": "Wypalenie tej mapy cofnięte: działa nowa głębia z poprawkami sprzed wypalenia."
+  "MMPX.Scene.GenUnbaked": "Wypalenie tej mapy cofnięte: działa nowa głębia z poprawkami sprzed wypalenia.",
+  "MMPX.Scene.Viewpoint": "Punkt widzenia",
+  "MMPX.Scene.ViewpointSet": "Ustaw na mapie",
+  "MMPX.Scene.ViewpointCentre": "Na środek",
+  "MMPX.Scene.ViewpointHint": "Dla obrazu mapy, który nie jest widziany prosto z góry nad środkiem: przeciągnij kropkę tam, skąd mapa jest widziana (często trochę w dół). Wysokie rzeczy wychylają się wtedy od tego miejsca. Zapisuje się ze sceną, dla wszystkich.",
+  "MMPX.Scene.ViewpointOther": "Otwórz tę scenę na planszy, żeby ustawić jej punkt widzenia.",
+  "MMPX.Viewpoint.Title": "Punkt widzenia",
+  "MMPX.Viewpoint.AtCentre": "środek mapy",
+  "MMPX.Viewpoint.At": "{x} % w poziomie, {y} % od góry",
+  "MMPX.Viewpoint.Drag": "Przeciągnij kropkę: wysokie rzeczy wychylają się od niej.",
+  "MMPX.Viewpoint.NoParallax": "Paralaksa nie działa teraz na tym ekranie, więc nic się nie rusza.",
+  "MMPX.Viewpoint.Centre": "Na środek",
+  "MMPX.Viewpoint.Done": "Gotowe"
 }

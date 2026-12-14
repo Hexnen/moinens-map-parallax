@@ -8,6 +8,16 @@ Depth effects for whole scene maps in Foundry VTT v14, per client (nothing is sy
 
 Requires **Moinen's AI Gen** (its shared parallax ray search, PNG code and worker client). A scene needs a depth map (white = high, black = low) for the parallax and the light; the tilt-shift works on any scene and uses the depth map when there is one.
 
+## Viewpoint (maps not drawn from straight above their middle)
+
+The parallax assumes a map picture drawn from straight above its middle: things lean away from the middle of the screen. Some pictures are drawn from a little to one side (often from below, so the south walls show). For such a scene the GM sets the **viewpoint** (Polish: **Punkt widzenia**) with a dot on the map.
+
+- **Setting it** (GM): scene configuration, Parallax tab, **Viewpoint**, **Set on the map**. The window closes, an orange dot appears on the map (a small ring marks the middle of the map) with a small bar at the top. Drag the dot: the lean changes while you drag (on your screen); letting go saves it with the scene and every player gets it at once, gliding over, without a reload. **Centre** (in the bar or in the tab), or dropping the dot on the ring, goes back to the middle; **Done** closes the dot. No keys.
+- **What it means**: the point on the screen that things lean away from sits at the same relative place as the dot on the map (dot 70 % down the map: 70 % down the screen; it stays there while you pan and zoom). So the lean follows the camera as before, plus one constant tilt, the same everywhere: with the dot below the middle everything raised also leans a little up. When the whole map fills the screen, things lean away from the dot itself.
+- The **Maximum lean** still holds for the whole screen: it is now measured to the corner farthest from that point, so a viewpoint far off the middle makes the pan-and-zoom part of the lean a little weaker (dot at the very bottom: about three quarters on a 16:9 screen, once the cap binds). Nothing is clamped pixel by pixel.
+- A scene without a viewpoint looks exactly as before. Everything that follows the lean follows the viewpoint: tiles, tokens, the cursor light, Foundry's lights in relief, the tilt-shift's depth, blood, moinen-maps' elements, `api.surface`.
+- Stored as the scene flag `viewpoint` = `{x, y}` (shares of the map from its left / top), one per scene (all levels). `api.viewpoint.get(scene)`, `.set({x, y} | null, scene)`, `.open()`, `.close()`.
+
 ## Tilt-shift
 
 A sharp band (or spot) of focus; the rest of the scene is blurred more the farther it is from it, as in a photo of a model town taken with a tilted lens. With a depth map the blur also follows height: the camera looks down at the table at a slant, so on the near side of the band (below it on screen) raised things blur first, on the far side (above it) they come into focus, and a tall building standing in the band itself softens.

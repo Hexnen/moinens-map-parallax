@@ -5,7 +5,9 @@
 // The model (proposal §2 A, §4): a camera above the map. A pixel at screen position s that shows something at height h (depth
 // value, 0..1, 1 = near) shows the map content from
 //     s - L(s) * (h - ground)          L(s) = k * zoom * (s - c)   (screen px per unit of height), |L| <= cap
-// where c is the screen centre. Ground pixels (h = ground) never move; higher things lean away from the screen centre, more
+// where c is the lean centre: the screen centre, or, for a scene with a viewpoint (a map picture not drawn from straight above its
+// middle), the screen point at the same relative place as the viewpoint on the map (leanCentre). Ground pixels (h = ground)
+// never move; higher things lean away from c, more
 // towards the edges and when zooming in, like a real camera; the cap keeps the lean at the screen edge in check: it lowers k * zoom
 // for the whole screen (leanFor), so L stays linear in s (a per-pixel clamp made a lens in the middle of the screen, 2026-12-06).
 
@@ -73,21 +75,41 @@ export function kFor(strength, gridSize = 100, amount = 1) {
 /** Cap in screen px: a share of the screen's shorter side. */
 export const capPx = (capShare, screenW, screenH) => Math.max(0, Number(capShare) || 0) * Math.max(0, Math.min(screenW, screenH));
 
+/** A viewpoint closer to the middle than this (share of the map, each axis) is the middle: nothing is stored. */
+const VIEWPOINT_EPS = 1e-4;
+
+/**
+ * The scene's viewpoint (flag `viewpoint`, any shape): where on the map its picture was drawn from, {x, y} as shares of the map
+ * (0..1 from its left / top), or null = the middle (nothing stored, junk, or the middle itself).
+ */
+export function cleanViewpoint(raw) {
+  if (!Number.isFinite(raw?.x) || !Number.isFinite(raw?.y)) return null;
+  const x = clamp(raw.x, 0, 1), y = clamp(raw.y, 0, 1);
+  return Math.abs(x - 0.5) < VIEWPOINT_EPS && Math.abs(y - 0.5) < VIEWPOINT_EPS ? null : { x, y };
+}
+
+/**
+ * The lean centre (screen px) of a viewpoint: the same relative place on the screen as the viewpoint has on the map; null = the
+ * screen centre. It does not depend on the camera, so the lean follows pans and zooms as it does from the middle: what the
+ * viewpoint adds is the same tilt everywhere, -kz (c - middle) per unit of height.
+ */
+export const leanCentre = (viewpoint, sw, sh) => ({ x: sw * (viewpoint?.x ?? 0.5), y: sh * (viewpoint?.y ?? 0.5) });
+
 /**
  * The lean of one frame, as every shader of the module gets it (uKZ, uCap): kz = k * zoom, cap in screen px; `amount` = the
  * fade-in times the parallax ramp (0 = no lean at all). sw / sh = the screen (px).
  *
- * The cap holds for the WHOLE screen, not per pixel: kz is lowered until the screen's corner (half the diagonal from the centre)
- * leans exactly `cap`, so L(s) stays linear in s everywhere and no pixel is ever clamped. (Until 2026-12-06 each pixel's lean was
+ * The cap holds for the WHOLE screen, not per pixel: kz is lowered until the screen's corner farthest from the lean centre
+ * `centre` (leanCentre; default the screen centre: half the diagonal) leans exactly `cap`, so L(s) stays linear in s everywhere and no pixel is ever clamped. (Until 2026-12-06 each pixel's lean was
  * clamped on its own: inside the radius cap / kz - 720 / 360 / 240 px at zoom 1 / 2 / 3 on a 1080p screen - raised surfaces were
  * magnified around the centre by 1 / (1 - kz (h - ground)), outside it only shifted by the cap; a lens in the middle of the screen
  * with a ring at its edge, the only part of the screen where the map leaned like a camera. Owner report 2026-12-06,
  * dev/centre-lens.mjs.) Zooming in strengthens the lean until the corner reaches the cap; from there it holds (a camera that
  * zooms its lens instead of coming closer).
  */
-export function leanFor({ strength, grid, zoom, capShare, sw, sh, amount = 1 }) {
+export function leanFor({ strength, grid, zoom, capShare, sw, sh, amount = 1, centre = leanCentre(null, sw, sh) }) {
   if (!(amount > 0)) return { kz: 0, cap: 0 };
-  const cap = capPx(capShare, sw, sh), reach = Math.hypot(sw, sh) / 2;
+  const cap = capPx(capShare, sw, sh), reach = Math.hypot(Math.max(centre.x, sw - centre.x), Math.max(centre.y, sh - centre.y));
   const kz = Math.min(kFor(strength, grid) * (Number(zoom) > 0 ? Number(zoom) : 0), reach > 0 ? cap / reach : 0);
   return { kz: kz * clamp(amount, 0, 1), cap: cap * amount };
 }

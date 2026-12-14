@@ -5,7 +5,7 @@ import "./aigen-libs.mjs";
 import {
   leanAt, leanFor, sourceAt, shiftOf, kFor, capPx, stepsFor, marchHeight, groundMode, snapFloor, quantize, depthSize, cleanAlign,
   drawTransform, mapToDepth, cornerError, fadeAt, cleanFlag, decide, depthCandidates, cleanNumber, K_PER_STRENGTH, MAX_STEPS, MIN_STEPS,
-  STRENGTH_RANGE, mapKey, autoEntryOf, pickAlign, foreignSidecar, sceneMapSrc
+  STRENGTH_RANGE, mapKey, autoEntryOf, pickAlign, foreignSidecar, sceneMapSrc, cleanViewpoint, leanCentre
 } from "../scripts/core.mjs";
 
 let n = 0;
@@ -68,6 +68,31 @@ t("lean of a frame: linear over the whole screen, never clamped per pixel (no le
   assert.equal(leanFor({ ...base, zoom: 3, capShare: 0 }).kz, 0);
   // the same aspect at another resolution: the same kz (a 1440p screen leans like a 1080p one)
   near(leanFor({ ...base, zoom: 3, sw: 2560, sh: 1440 }).kz, one.kz, 1e-12);
+});
+
+t("viewpoint: the lean centre takes the dot's relative place; the middle is exactly as before; the cap still holds", () => {
+  for (const raw of [null, undefined, {}, "x", { x: 0.5, y: 0.5 }, { x: "0.2", y: 0.7 }, { x: NaN, y: 0.2 }]) assert.equal(cleanViewpoint(raw), null);
+  assert.deepEqual(cleanViewpoint({ x: -1, y: 0.7 }), { x: 0, y: 0.7 });
+  for (const [sw, sh] of [[1920, 1080], [1280, 800], [1366, 657], [801, 1333]]) {
+    const base = { strength: 0.5, grid: 100, capShare: 0.06, sw, sh }, mid = leanCentre(null, sw, sh);
+    assert.deepEqual(mid, { x: sw / 2, y: sh / 2 });
+    for (const zoom of [0.2, 0.7, 1, 3]) assert.deepEqual(leanFor({ ...base, zoom, centre: mid }), leanFor({ ...base, zoom }));
+    const c = leanCentre({ x: 0.3, y: 0.8 }, sw, sh);
+    assert.deepEqual(c, { x: sw * 0.3, y: sh * 0.8 });
+    for (const zoom of [0.2, 1, 3]) {
+      const f = leanFor({ ...base, zoom, centre: c });
+      // no pixel is clamped (L linear over the whole screen), and no corner leans more than the cap
+      for (const s of [{ x: 0, y: 0 }, { x: sw, y: 0 }, { x: 0, y: sh }, { x: sw, y: sh }]) assert.ok(f.kz * Math.hypot(s.x - c.x, s.y - c.y) <= f.cap + 1e-9);
+      // what the viewpoint adds is one and the same tilt everywhere: -kz (c - middle)
+      for (const s of [{ x: 0, y: 0 }, { x: sw * 0.9, y: sh * 0.4 }]) {
+        const a = leanAt(s, c, f.kz, 1, f.cap), m = leanAt(s, mid, f.kz, 1, 1e9);
+        near(a.x - m.x, -f.kz * (c.x - mid.x)); near(a.y - m.y, -f.kz * (c.y - mid.y));
+      }
+    }
+  }
+  // a dot below the middle: a roof in the middle of the screen leans up
+  const c = leanCentre({ x: 0.5, y: 0.7 }, 1920, 1080), L = leanAt({ x: 960, y: 540 }, c, 0.05, 1, 100);
+  assert.ok(L.x === 0 && L.y < 0);
 });
 
 t("steps: none for sub-pixel travel, ~1 per 1.5 texels, bounded", () => {

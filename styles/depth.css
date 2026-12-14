@@ -99,3 +99,53 @@
 .mmpx-scene .mmpx-gen-progress progress { flex: 0 0 40%; }
 .mmpx-scene .mmpx-gen-status { flex: 1; font-size: var(--font-size-12); }
 .mmpx-scene .mmpx-gen-settings { cursor: pointer; white-space: nowrap; }
+
+/* The viewpoint editor (scripts/viewpoint.mjs): the dot the GM drags, the mark of the map's middle, the small bar. */
+.mmpx-viewpoint { position: fixed; inset: 0; z-index: 60; pointer-events: none; }
+.mmpx-viewpoint .mmpx-vp-dot, .mmpx-viewpoint .mmpx-vp-mark { position: absolute; left: 0; top: 0; border-radius: 50%; }
+.mmpx-viewpoint .mmpx-vp-dot {
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  box-sizing: border-box;
+  border: 3px solid #fff;
+  background: #ff7a1a;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.6);
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.mmpx-viewpoint .mmpx-vp-dot.mmpx-vp-held { cursor: grabbing; }
+.mmpx-viewpoint .mmpx-vp-mark {
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  box-sizing: border-box;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
+}
+.mmpx-viewpoint .mmpx-vp-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(18, 18, 22, 0.92);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  color: #e8e6e3;
+  font-size: 12px;
+  pointer-events: auto;
+  user-select: none;
+}
+.mmpx-viewpoint .mmpx-vp-title { font-weight: 600; }
+.mmpx-viewpoint .mmpx-vp-value { min-width: 13em; font-variant-numeric: tabular-nums; }
+.mmpx-viewpoint .mmpx-vp-help { color: #c9c6c1; }
+.mmpx-viewpoint .mmpx-vp-note { color: #ffb066; }
+.mmpx-viewpoint [hidden] { display: none; }
+.mmpx-viewpoint button { width: auto; min-height: 0; height: 22px; padding: 0 8px; margin: 0; line-height: 20px; font-size: 12px; white-space: nowrap; }

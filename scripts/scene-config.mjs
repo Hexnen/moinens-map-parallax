@@ -51,7 +51,7 @@ function addSceneTab(MODULE_ID) {
  * `setPreview(scene, flag | null)` (main.mjs): the tab's unsaved values shown live on this client; null = the saved ones again
  * (the window closed or the tab was drawn again from the saved scene).
  */
-export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null } = {}) {
+export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null, viewpoint = null } = {}) {
   let tabbed = false;
   try { tabbed = addSceneTab(MODULE_ID); } catch (e) { console.warn(`${MODULE_ID} | scene config tab`, e); }
   const unpreview = (scene) => { try { setPreview?.(scene, null); } catch (e) { console.warn(`${MODULE_ID} | preview`, e); } };
@@ -152,6 +152,13 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
         </fieldset>` : ""}
         <fieldset class="mmpx-lean">
         <legend>${L("LeanLegend")}</legend>
+        ${viewpoint ? `<div class="form-group">
+          <label>${L("Viewpoint")}</label>
+          <div class="form-fields"><span class="mmpx-vp-now">${esc(viewpoint.text(scene))}</span>
+            <button type="button" class="mmpx-vp-open" ${onCanvas ? "" : "disabled"}><i class="fa-solid fa-circle-dot" inert></i> ${L("ViewpointSet")}</button>
+            <button type="button" class="mmpx-vp-centre" ${viewpoint.api.get(scene) ? "" : "disabled"}><i class="fa-solid fa-arrows-to-circle" inert></i> ${L("ViewpointCentre")}</button></div>
+          <p class="hint">${L(onCanvas ? "ViewpointHint" : "ViewpointOther")}</p>
+        </div>` : ""}
         <div class="form-group">
           <label>${L("Strength")}</label>
           <div class="form-fields"><input type="number" name="${n("strength")}" min="${STRENGTH_RANGE[0]}" max="${STRENGTH_RANGE[1]}" step="${STRENGTH_RANGE[2]}" value="${f.strength ?? ""}" placeholder="${L("World")}"></div>
@@ -245,6 +252,25 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
         catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | realign`, e); return; }
         wrap.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));
+      });
+      // the viewpoint: its dot on the map (the window out of the way, the unsaved values saved first), or back to the middle
+      wrap.querySelector(".mmpx-vp-open")?.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        try { await app.submit(); }
+        catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | save before the viewpoint`, e); return; }
+        try { await app.close(); } catch { /* closed */ }
+        viewpoint.api.open();
+      });
+      wrap.querySelector(".mmpx-vp-centre")?.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        try { await viewpoint.api.set(null, scene); }
+        catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | viewpoint`, e); return; }
+        const now = wrap.querySelector(".mmpx-vp-now");
+        if (now) now.textContent = viewpoint.text(scene);
       });
       // "Generate depth" (map-depth.mjs, ai-gen api.depth v3; v5+: ai-gen's run window): the run's state lives per scene (it
       // survives this window's re-renders: the attach at its end updates the scene); the button says "Generate again" when the
