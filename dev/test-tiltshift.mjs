@@ -381,4 +381,10 @@ t("softened height: thin walls fade, a large roof keeps its height, the same uv"
   for (let x = 1; x < w; x++) assert.ok(Math.abs(softAt(s, (x + 0.5) / w, 0.5) - softAt(s, (x - 0.5) / w, 0.5)) <= 3, `step at ${x}`);
 });
 
+t("canvas edge: pass 2 premultiplies each texel before mixing where a tap is partly covered (pixels: check-tiltshift-shader)", () => {
+  const src = readFileSync(new URL("../scripts/tiltshift.mjs", import.meta.url), "utf8");
+  assert.match(src, /vec4 pm\(ivec2 i\)\{ vec4 c = texelFetch\(uSampler,[^\n]*vec4\(c\.rgb \* c\.a, c\.a\); \}/);
+  assert.match(src, /mix\(mix\(pm\(i\), pm\(i \+ ivec2\(1, 0\)\), f\.x\), mix\(pm\(i \+ ivec2\(0, 1\)\), pm\(i \+ ivec2\(1, 1\)\), f\.x\), f\.y\)/);
+});
+
 console.log(`test-tiltshift: ${n} ok`);

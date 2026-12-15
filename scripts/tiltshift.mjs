@@ -105,10 +105,18 @@ uniform float uBokeh;
 uniform float uFirst;         // 1: pass 1 (premultiplied in; straight colour + coverage out), 0: pass 2 (that in; + blur size out)
 uniform float uEdgeSg;        // the least sigma (screen px) of a texel not fully covered
 ${COC_GLSL}
-// an input texel premultiplied by its coverage (pass 1's input already is; pass 2's is straight colour + coverage)
+// an input sample premultiplied by its coverage (pass 1's input already is; pass 2's is straight colour + coverage)
+vec4 pm(ivec2 i){ vec4 c = texelFetch(uSampler, clamp(i, ivec2(0), textureSize(uSampler, 0) - 1), 0); return vec4(c.rgb * c.a, c.a); }
 vec4 tap(vec2 uv){
-  vec4 c = texture(uSampler, clamp(uv, uClampUv.xy, uClampUv.zw));
-  return uFirst > 0.5 ? c : vec4(c.rgb * c.a, c.a);
+  uv = clamp(uv, uClampUv.xy, uClampUv.zw);
+  vec4 c = texture(uSampler, uv);
+  if (uFirst > 0.5) return c;
+  if (c.a <= 0.0 || c.a >= 0.999) return vec4(c.rgb * c.a, c.a);
+  // partly covered: maybe between a drawn texel and an empty one (0, 0, 0), where the straight colours above came out mixed with that
+  // black (a darker band a few px inside the top and bottom canvas edges, 2026-12-15): premultiply each texel first, then mix
+  vec2 p = uv * vec2(textureSize(uSampler, 0)) - 0.5, f = fract(p);
+  ivec2 i = ivec2(floor(p));
+  return mix(mix(pm(i), pm(i + ivec2(1, 0)), f.x), mix(pm(i + ivec2(0, 1)), pm(i + ivec2(1, 1)), f.x), f.y);
 }
 void main(void){
   vec2 tc = vTextureCoord * uTc;

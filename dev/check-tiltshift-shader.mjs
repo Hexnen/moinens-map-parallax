@@ -2,7 +2,8 @@
 // linked and drawn with plain WebGL2 in chrome-headless-shell (GPU, ANGLE D3D11). Pass 2's blur size (its alpha out) is read back and
 // compared with the JS twin (tiltshift-core.mjs cocAt) for every preset, flat and over a depth with a raised block (no lean, no
 // dilation: uKZ = uDil = 0). The edge: a picture drawn on its right half only (the left empty, as primary past a map without padding),
-// blurred by passes 1 and 2: the drawn half keeps its colour up to the edge (no dark seam) and the coverage falls off across it.
+// blurred by passes 1 and 2: the drawn half keeps its colour up to the edge (no dark seam) and the coverage falls off across it. The
+// same with the top half empty, so pass 2 blurs across the edge: no darker band at it.
 // No Foundry, no PIXI.
 import { startHeadless, closeBrowser, session, firstPage, exeOf } from "../../moinen-maps/dev/lib/browser.mjs";
 import { VS } from "../scripts/filter.mjs";
@@ -63,9 +64,22 @@ const PAGE = async (VS, FRAG_BLUR, FRAG_MIX, cases, W, H, D, depth) => {
   gl.activeTexture(gl.TEXTURE0); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.uniform2f(U("uPx"), 0, 1 / H); gl.uniform1f(U("uFirst"), 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 6);
   const e2 = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, e2);
+  // the same edge lying the other way (the TOP half empty), so pass 2 blurs ACROSS it, reading pass 1's result between texels as in
+  // the module (there its input is half size): the drawn half keeps its colour
+  const low = new Uint8Array(W * H * 4);
+  for (let y = H >> 1; y < H; y++) for (let x = 0; x < W; x++) low.set([200, 200, 200, 255], (y * W + x) * 4);
+  tex(0, gl.RGBA8, gl.RGBA, W, H, low);
+  gl.activeTexture(gl.TEXTURE0); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.uniform2f(U("uPx"), 1 / W, 0); gl.uniform1f(U("uFirst"), 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 6);
+  const t1 = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, t1);
+  tex(0, gl.RGBA8, gl.RGBA, W, H, t1);
+  gl.activeTexture(gl.TEXTURE0); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.uniform2f(U("uPx"), 0, 0.9 / H); gl.uniform1f(U("uFirst"), 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 6);
+  const t2 = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, t2);
+  const across = Array.from({ length: H }, (_, y) => t2[(y * W + (W >> 1)) * 4]);
   const row = (px, ch) => Array.from({ length: W }, (_, x) => px[((H >> 1) * W + x) * 4 + ch]);
   gl.deleteProgram(mix);
-  return { res, edge: { rgb1: row(e1, 0), cov1: row(e1, 3), rgb2: row(e2, 0) } };
+  return { res, edge: { rgb1: row(e1, 0), cov1: row(e1, 3), rgb2: row(e2, 0) }, across };
 };
 
 const depth = []; for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) depth.push(depthAt((x + 0.5) * W / D, (y + 0.5) * H / D));
@@ -106,6 +120,9 @@ try {
   const edgeOk = worstIn <= 1 && covOk && (reach < 0 || reach >= 3);
   if (!edgeOk) fail++;
   console.log(`${edgeOk ? "ok  " : "FAIL"} edge: drawn half keeps its colour (worst ${worstIn} / 255), coverage ${e.cov1[0]} .. ${e.cov1[H2]} .. ${e.cov1[W - 1]}, colour reaches ${reach < 0 ? H2 : reach} px past the edge`);
+  const dark = Math.max(...v.across.slice((H >> 1) - 3).map((c) => Math.abs(c - 200)));
+  if (dark > 1) fail++;
+  console.log(`${dark <= 1 ? "ok  " : "FAIL"} edge across pass 2: the colour holds at and just past the edge (worst ${dark} / 255)`);
 } finally { await closeBrowser(b, { port }); }
 console.log(fail ? `check-tiltshift-shader: ${fail} FAILED` : "check-tiltshift-shader: all ok");
 process.exit(fail ? 1 : 0);
