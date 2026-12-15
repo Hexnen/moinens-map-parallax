@@ -313,9 +313,12 @@ export function registerDepthLayer(MODULE_ID, host) {
       bar = null;
       if (ring) ring.visible = false;
       // leaving the layer saves (design §3.5) and lets the lock go; the session stays with the view (undo history) until the scene goes
-      let sv = null;
+      // BH6-MPX2: the lock is taken off this page NOW (the scene's lease, not the one on the board once the save is in: a scene
+      // change leaves the layer while the save uploads) and released on the server after the save
+      let letGo = () => {}, sv = null;
+      step("lock", () => { letGo = dropLock(); });
       step("save", () => { sv = s?.save("layer"); });
-      Promise.resolve(sv).catch(() => false).finally(() => step("lock", release));
+      Promise.resolve(sv).catch(() => false).finally(() => step("lock", letGo));
       step("preview", apply);
       return;
     }
@@ -348,15 +351,21 @@ export function registerDepthLayer(MODULE_ID, host) {
       lockLease()?.renew().catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
     }, LOCK_REFRESH_MS);
   }
-  function release() {
+  /**
+   * This page stops holding the lock of the scene on the board now (no renewing, no "took over" notice); the returned fn()
+   * releases THAT scene's lease on the server (call it at once, or after a save: by then the board may show another scene).
+   */
+  function dropLock() {
     clearInterval(lockTimer); lockTimer = 0;
     const had = hadLock;
     hadLock = false;
     // (detached, never awaited by the caller: without the socket a claim / release answers false after the library's timeouts;
     // a lease that is not released lapses by itself after LOCK_STALE_MS)
     let lease = null;
-    try { lease = lockLease(); } catch (e) { console.warn(`${MODULE_ID} | depth lock`, e); }
-    if (had && lease) Promise.resolve(claiming).catch(() => false).then(() => lease.release()).catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
+    try { lease = had ? lockLease() : null; } catch (e) { console.warn(`${MODULE_ID} | depth lock`, e); }
+    const pending = claiming;
+    if (!lease) return () => {};
+    return () => { Promise.resolve(pending).catch(() => false).then(() => lease.release()).catch((e) => console.warn(`${MODULE_ID} | depth lock`, e)); };
   }
   /** Before an edit: free or mine = take it; another GM's = a warning, nothing painted. */
   function mayPaint() {
