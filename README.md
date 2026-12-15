@@ -9,7 +9,7 @@ drives a light that follows each person's cursor, Foundry's lights in relief, an
 Everything is drawn per client; nothing is synced while you play.
 
 ![The Depth layer: the depth map as a colour ramp over the map, with the painting tools](docs/images/depth-layer.webp)
-<sub>The Depth layer with the Colour ramp preview (red = high) and the Raise / lower brush. The village is a sample map with a depth map made for these screenshots.</sub>
+<sub>The Depth layer with the Colour ramp preview (red = high) and the Raise / lower brush. The depth map of this village was made with a free local depth model.</sub>
 
 ## Features
 
@@ -26,7 +26,7 @@ Everything is drawn per client; nothing is synced while you play.
 ## Parallax and light
 
 ![The village map without and with the lean, at the edge of the screen](docs/images/lean.webp)
-<sub>Near the top-left corner of the screen. Left: the map as Foundry draws it. Right: with parallax the roofs lean away from the middle of the screen and show their walls.</sub>
+<sub>Near the top-left corner of the screen. Left: the map as Foundry draws it. Right: with parallax the walls lean away from the middle of the screen and show their sides.</sub>
 
 ![The cursor light on the village map](docs/images/cursor-light.webp)
 <sub>The cursor light over the square: slopes facing it brighten, tall things cast short shadows, and here **Darken the rest** is raised.</sub>
