@@ -63,7 +63,7 @@ export function createSession(host, v, ctl) {
   const ops = [];
   let stroke = null;
   const undo = [], redo = [];
-  let editSeq = 0, savedSeq = 0, saving = null, saveAgain = false, saveTimer = 0, lastSave = null;
+  let editSeq = 0, savedSeq = 0, saving = null, again = null, saveTimer = 0, lastSave = null;
   let budget = BUDGET_START, slopeDirty = null, slopeBusy = false, shrink = false;
   let draft = null, saveAfter = null, lastBulk = null, baking = false;
   const stats = { frames: 0, workMs: 0, maxMs: 0, texels: 0, dabs: 0, strokes: 0, slopeJobs: 0, lastMs: 0, shapes: 0 };
@@ -546,7 +546,9 @@ export function createSession(host, v, ctl) {
   function save(why = "manual") {
     clearTimeout(saveTimer);
     if (phase !== "ready" || editSeq === savedSeq) return saving ?? Promise.resolve(false);
-    if (saving) { saveAgain = true; return saving; }
+    // BH7-MPX1: a save is running: one more follows it for the edits made since, dead session or not (flush() on a scene change
+    // drops the session while the upload runs); every caller waits for that one (flush, leave, bake / undo bake)
+    if (saving) return (again ??= saving.then(() => { again = null; return save(why); }));
     const seq = editSeq, scene = v.scene, key = v.mapKey, ts = performance.now();
     E.prune();
     const list = E.toList();
@@ -581,7 +583,6 @@ export function createSession(host, v, ctl) {
     }).finally(() => {
       saving = null;
       ctl.changed();
-      if (saveAgain && !dead) { saveAgain = false; save(why); }
     });
     return saving;
   }
