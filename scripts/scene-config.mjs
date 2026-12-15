@@ -9,7 +9,7 @@
 // `flags.<module>.<key>` and sit inside the window's form, so the window's own Save writes them; nothing else is touched.
 // Every change is also shown at once on this client only (live preview, main.mjs setPreview); closing without Save puts the
 // saved values back. The preview writes nothing.
-import { cleanFlag, autoEntryOf, sceneMapSrc, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
+import { cleanFlag, autoEntryOf, sceneMapSrc, forgetAutoPatch, STRENGTH_RANGE, CAP_RANGE } from "./core.mjs";
 import {
   cleanLight, LIGHT_STRENGTH_RANGE, LIGHT_RADIUS_RANGE, LIGHT_SHADE_RANGE, cleanDetailFlag, detailChoice, DETAIL_MODES, DETAIL_STRENGTH_RANGE,
   DETAIL_KEY, DETAIL_STRENGTH_KEY, DETAIL_WHERE_KEY, DETAIL_WHERE_MODES, DETAIL_WHERE_DEFAULT, cleanDetailWhere
@@ -247,8 +247,8 @@ export function registerSceneConfig(MODULE_ID, { setPreview = null, depth = null
         // the button before the await: currentTarget is null once the click has finished dispatching (bughunt r3)
         const btn = ev.currentTarget;
         btn.disabled = true;
-        // every map's alignment and auto-found depth (per map) and the older scene-wide alignment, in one update
-        try { await flagPatch(scene, { align: undefined, auto: undefined }); }
+        // every map's alignment and auto-found depth (per map) and the older scene-wide alignment, in one update (bakes stay)
+        try { await flagPatch(scene, forgetAutoPatch(scene.flags?.[MODULE_ID])); }
         catch (e) { btn.disabled = false; console.warn(`${MODULE_ID} | realign`, e); return; }
         wrap.querySelector(".mmpx-align").textContent = game.i18n.localize("MMPX.Scene.AlignNone");
         ui.notifications?.info(game.i18n.localize("MMPX.Scene.RealignDone"));

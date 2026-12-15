@@ -16,7 +16,7 @@
 // (aigen.mjs). They load once, on the first view; until then (and when ai-gen cannot serve them) nothing runs.
 import {
   decide, cleanFlag, leanFor, capPx, fadeAt, depthSize, depthCandidates, cornerError, needsRestart, rampParallax, easeRamp, worldLightOf,
-  mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc, depthOnlyMove,
+  mapKey, autoEntryOf, pickAlign, foreignSidecar, cleanAlign, sceneMapSrc, depthOnlyMove, forgetAutoPatch,
   STRENGTH_DEFAULT, STRENGTH_RANGE, CAP_DEFAULT, CAP_RANGE
 } from "./core.mjs";
 import { createNightLight } from "./night-light.mjs";
@@ -283,8 +283,8 @@ async function writerCatchUp() {
   if (v && v.scene === scene && !v.d?.on && !v.chores && decision(scene, { shared: true }).on) start(false);
 }
 
-/** Forget every stored alignment and auto-found depth (the per-map values and the older scene-wide one), in one update. */
-const forgetAuto = (scene) => flagPatch(scene, { align: undefined, auto: undefined });
+/** Forget every stored alignment and auto-found depth (the per-map values and the older scene-wide one), in one update; bakes stay. */
+const forgetAuto = (scene) => flagPatch(scene, forgetAutoPatch(scene.flags?.[MODULE_ID]));
 
 /**
  * Which depth map: the scene's own path, else the one a GM found for this map before (flags.auto, per map), else ai-gen's

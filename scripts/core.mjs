@@ -397,6 +397,23 @@ export function pickAlign(raw, src, depthPath) {
 }
 
 /**
+ * "Align again" (the scene tab's button, api.realign): the flagPatch entries that forget every stored alignment and auto-found
+ * depth (per map, and the older scene-wide alignment) of the scene's flag `raw`. A map's BAKE lives in the same per-map entry
+ * (auto.<map>.baked, depth-paint.mjs: its edits stashed in baked.prev) and is kept, with its map: a baked depth needs no alignment,
+ * and dropping it lost the bake and the edits it holds (BH6-MPX3; before, the whole `auto` went).
+ */
+export function forgetAutoPatch(raw) {
+  const out = { align: undefined };
+  const all = raw?.auto;
+  if (!all || typeof all !== "object") { out.auto = undefined; return out; }
+  for (const [k, e] of Object.entries(all)) {
+    if (e && typeof e === "object" && e.baked && typeof e.baked === "object") { out[`auto.${k}.depth`] = undefined; out[`auto.${k}.align`] = undefined; }
+    else out[`auto.${k}`] = undefined;
+  }
+  return out;
+}
+
+/**
  * Is the scene's depth path another map's sidecar (<other map>_depth.<ext>)? Before per-map values a GM stored the sidecar
  * it found for the map / level it then saw as the scene's path; for another map that is a stale value, so the search runs
  * for the current map first (and falls back to the stored path when it finds nothing).
