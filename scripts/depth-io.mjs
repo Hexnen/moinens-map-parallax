@@ -97,6 +97,8 @@ const normalRectBytes = (c, F, F0, rw, rh, at, out) => encodeSlopes(normalRectSl
  */
 export async function loadDepth(job) {
   const t0 = performance.now();
+  // BH6-MPX1: loads run side by side here (the worker's onmessage is async); only the newest one STARTED keeps its depth
+  const seq = ++loadSeq;
   const { D, srcW, srcH } = await heightsOf(job);
   const { S, ...r } = prepareHeights(D, job.w, job.h, { ground: job.ground, clean: job.clean, level: wantsLevel(job.url), keep: true });
   if (job.detail?.url && job.light) {
@@ -108,13 +110,16 @@ export async function loadDepth(job) {
   if (job.light && job.normals?.url) {
     try { N = await normalsOf(job); } catch (e) { r.normalsError = String(e?.message ?? e); }
   }
-  Object.assign(r, await withEdits(S, r, job));
+  const { kept, ...er } = await withEdits(S, r, job);
+  Object.assign(r, er);
+  // (a newer load started meanwhile: this one's bytes still go back, its caller drops them; the kept depth stays the newer one's)
+  if (seq === loadSeq) cache = kept;
   if (job.light) {
     const ts = performance.now();
     if (N) {
-      cache.N = N;
+      kept.N = N;
       const all = { x: 0, y: 0, w: job.w, h: job.h };
-      r.g = normalRectBytes(cache, S, r.edited ? composeRect(cache.G16, job.w, job.h, null, all, r.ground) : null, job.w, job.h, all, { x: 0, y: 0, w: job.w, h: job.h });
+      r.g = normalRectBytes(kept, S, r.edited ? composeRect(kept.G16, job.w, job.h, null, all, r.ground) : null, job.w, job.h, all, { x: 0, y: 0, w: job.w, h: job.h });
       r.normals = true;
     } else r.g = slopeMap(S, job.w, job.h);
     r.slopeMs = performance.now() - ts;
@@ -198,6 +203,8 @@ async function cleanDiff(job) {
 
 /** The worker's one kept depth: {key, w, h, ground, G16, E (canonical), hist (of the bytes before craters), light, sigma, N (normals' slopes or null)}. */
 let cache = null;
+/** Loads started so far (loadDepth): the kept depth is the newest started load's, never an older one that finished later. */
+let loadSeq = 0;
 /** What a view's depth is keyed by (the edit layer is not part of it: a new save is patched in, not reloaded). */
 export const cacheKey = (job) => [job.url, job.w, job.h, JSON.stringify(job.align ?? null), job.ground ?? "", job.clean !== false].join("|");
 
@@ -227,8 +234,8 @@ async function withEdits(S, r, job) {
   }
   const edited = E ? applyEdits(S, w, h, E, r.ground, r.q, G16) : 0;
   const hist = histOf(r.q), range = rangeOf(hist, r.ground);
-  cache = { key: cacheKey(job), w, h, ground: r.ground, G16, E: E ?? new EditLayer(canon.w, canon.h), hist, light: !!job.light, sigma: slopeSigma(w, h), N: null };
-  return { hMin: range.hMin, hMax: range.hMax, cacheKey: cache.key, edited, editTiles: E?.tiles.size ?? 0, editsError };
+  const kept = { key: cacheKey(job), w, h, ground: r.ground, G16, E: E ?? new EditLayer(canon.w, canon.h), hist, light: !!job.light, sigma: slopeSigma(w, h), N: null };
+  return { kept, hMin: range.hMin, hMax: range.hMax, cacheKey: kept.key, edited, editTiles: E?.tiles.size ?? 0, editsError };
 }
 
 /** A GM's paint session starts: copies of G, B (= G + edits), the edit tiles and the byte histogram of the kept depth. */
