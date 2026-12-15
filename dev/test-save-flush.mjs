@@ -2,6 +2,9 @@
 // went away (scene change, reload of the depth): flush() -> save() only flagged "save again" and handed back the running save,
 // destroy() then dropped that repeat. save() must resolve only once the later edits are written too, dead session or not
 // (unbake / bake await it before they rewrite the same flag).
+// BH7-MPX2: a change made while the bake encodes and uploads (seconds on a big map) was not in the baked file, and the bake's
+// update then deleted the edit layer that held it (or the reload saved the whole layer again over the baked depth: applied
+// twice). The session takes no change while it bakes.
 // Runs the REAL depth-paint.mjs createSession on stubbed Foundry globals; the upload is held open by the test.
 import assert from "node:assert/strict";
 
@@ -20,7 +23,7 @@ globalThis.foundry = {
     createDirectory: async () => {},
     upload: (src, dir, file) => new Promise((res) => uploads.push({ release: () => res({ status: "success", path: `${dir}/${file.name}` }) }))
   } } } },
-  utils: {}
+  utils: { deepClone: (o) => structuredClone(o) }
 };
 globalThis.game = { socket: {}, user: { id: "gm1", isGM: true }, world: { id: "w" }, i18n: { localize: (k) => k, format: (k) => k } };
 globalThis.ui = { notifications: { warn() {}, info() {}, error(m) { throw new Error(m); } } };
@@ -36,8 +39,8 @@ const scene = {
   id: "A", flags: { [MOD]: { edits: {} } },
   async update(changes) {
     for (const [k, v] of Object.entries(changes)) {
-      const key = k.split(".").pop();
-      this.flags[MOD].edits[key] = v;
+      if (!k.startsWith(`flags.${MOD}.edits.`)) continue;
+      this.flags[MOD].edits[k.split(".").pop()] = v;
       writes.push(v);
     }
   }
@@ -47,12 +50,14 @@ const q = new Uint8Array(w * h).fill(128);
 const hist = new Uint32Array(256); hist[128] = w * h;
 const tile = (i) => ({ i, v: new Uint16Array(TILE_N).fill(BIAS + 100), w: new Uint8Array(TILE_N) });
 let versionTiles = [];
+let encodeBake = null;   // releases the bake's encode job
 const encoded = [];   // tile numbers of each save
 const host = {
   MODULE_ID: MOD, view: () => v, urlOf: (p) => p, writeBase() {}, writeSlope() {}, baseQ: () => q,
   async runJob(kind, job) {
     if (kind === "paintPrep") return { w, h, G: new Uint16Array(w * h).fill(32768), B: new Uint16Array(w * h).fill(32768), hist, ground: 0.5, tiles: [] };
     if (kind === "readEdits") return { w, h, tiles: versionTiles };
+    if (kind === "encodePng16") return new Promise((res) => { encodeBake = () => res({ png: new Uint8Array([1]) }); });
     if (kind === "encodeEdits") { encoded.push(job.tiles.map((t) => t.i).sort()); return { png: new Uint8Array([1]) }; }
     throw new Error(kind);
   }
@@ -86,5 +91,28 @@ assert.equal(await p, true);
 assert.deepEqual(encoded, [[0], [0, 1]]);
 assert.equal(writes.length, 2);
 assert.equal(s.unsaved, false);
+
+// ---------------------------------------------------------------- BH7-MPX2: no change while baking
+const s2 = createSession(host, v, { brush: () => ({ autosave: false }), changed() {}, setBrush() {} });
+await tick();
+versionTiles = [tile(0)];
+assert.equal(await s2.restore({ path: "v1.png", rev: 1 }), true);
+s2.sync();
+await tick();
+uploads.at(-1).release();
+await tick();
+const baked = s2.bake();
+await tick();
+assert.equal(typeof encodeBake, "function", "the bake is encoding");
+versionTiles = [tile(1)];
+assert.equal(await s2.restore({ path: "v2.png", rev: 2 }), false, "restore while baking");
+assert.equal(s2.clearAll(), false, "clear all while baking");
+assert.equal(s2.undo(), false, "undo while baking");
+assert.equal(s2.unsaved, false, "nothing to save on top of the baked depth");
+encodeBake();
+await tick();
+uploads.at(-1).release();
+assert.equal(await baked, true);
+assert.equal(s2.undo(), true, "after the bake the session takes changes again");
 
 console.log("test-save-flush: ok");

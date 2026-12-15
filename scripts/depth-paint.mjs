@@ -136,6 +136,8 @@ export function createSession(host, v, ctl) {
   /** Pointer down with a brush tool. `pick` = the eyedropper. Returns true when the session took the event. */
   function down(ev, tool) {
     if (phase !== "ready" || stroke) return phase === "prep";
+    // BH7-MPX2: nothing changes while baking (the file holds the edits as they were; its update deletes the edit layer)
+    if (baking && tool !== "pick") return false;
     const mp = mapping();
     if (!mp) return false;
     if (SHAPES.includes(tool)) return shapeDown(screenOf(ev), tool, mp);
@@ -238,7 +240,7 @@ export function createSession(host, v, ctl) {
       }
       F = stampField({ img, c: pts[0], R: Math.max(1, o.size * sq), angle: o.angle, base: eave, rise: o.rise, w, h });
     }
-    if (!F || dead || phase !== "ready" || stroke) return false;
+    if (!F || dead || baking || phase !== "ready" || stroke) return false;
     stroke = { tool: spec.tool, r: 0, before: new Map(), held: false, ending: true, cancel: false, lastDab: 0, anchor: { x: 0, y: 0 } };
     ops.push({ kind: "field", F, y: F.rect.y });
     stats.shapes++;
@@ -251,7 +253,7 @@ export function createSession(host, v, ctl) {
    * saved as soon as it is in (why = the save's reason). @returns false when nothing would change.
    */
   function bulk(targets, why) {
-    if (phase !== "ready" || stroke || ops.length) return false;
+    if (phase !== "ready" || stroke || ops.length || baking) return false;
     const before = new Map(), after = new Map();
     for (const [i, st] of targets) {
       const t = E.tiles.get(i), b = t && !isBlank(t) ? { v: t.v.slice(), w: t.w.slice() } : null;
@@ -391,7 +393,7 @@ export function createSession(host, v, ctl) {
   }
 
   function undoStep() {
-    if (phase !== "ready" || stroke || !undo.length) return false;
+    if (phase !== "ready" || stroke || baking || !undo.length) return false;
     const s = undo.pop();
     redo.push(s);
     ops.push({ kind: "tiles", list: [...s.before], k: 0 });
@@ -400,7 +402,7 @@ export function createSession(host, v, ctl) {
     return true;
   }
   function redoStep() {
-    if (phase !== "ready" || stroke || !redo.length) return false;
+    if (phase !== "ready" || stroke || baking || !redo.length) return false;
     const s = redo.pop();
     undo.push(s);
     ops.push({ kind: "tiles", list: [...s.after], k: 0 });
