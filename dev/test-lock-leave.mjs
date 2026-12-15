@@ -110,6 +110,26 @@ await t("a lock claimed on the new scene before the old save lands stays held (a
   assert.equal(B.releases - b0, 1, "and let go when this layer is left");
 });
 
+await t("back on the same scene's layer and painting before the leave's save is in: the lock is kept, not released under the GM", async () => {
+  canvas.scene = sceneA;
+  layer._activate();
+  ctl.mayPaint();
+  await settle();
+  const A = leases.get("A"), a0 = A.releases;
+  layer._deactivate();
+  layer._activate();
+  ctl.mayPaint();                                // (still "mine" on the server: no new claim needed)
+  await settle();
+  saveDone(true);
+  await settle(); await settle();
+  assert.equal(A.releases - a0, 0, "kept while this page paints");
+  assert.equal(ctl.lockInfo().state, "mine");
+  layer._deactivate();
+  saveDone(true);
+  await settle(); await settle();
+  assert.equal(A.releases - a0, 1, "let go when the layer is left for good");
+});
+
 console.warn = warn;
 console.log(`test-lock-leave: ${n} ok`);
 process.exit(0);   // (the layer's 600 ms settings save timer)

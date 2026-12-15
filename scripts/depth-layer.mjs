@@ -365,7 +365,11 @@ export function registerDepthLayer(MODULE_ID, host) {
     try { lease = had ? lockLease() : null; } catch (e) { console.warn(`${MODULE_ID} | depth lock`, e); }
     const pending = claiming;
     if (!lease) return () => {};
-    return () => { Promise.resolve(pending).catch(() => false).then(() => lease.release()).catch((e) => console.warn(`${MODULE_ID} | depth lock`, e)); };
+    return () => {
+      // (back on the layer of the same scene and painting again before the save was in: the lock is this page's again, kept)
+      if (hadLock && lockLease() === lease) return;
+      Promise.resolve(pending).catch(() => false).then(() => lease.release()).catch((e) => console.warn(`${MODULE_ID} | depth lock`, e));
+    };
   }
   /** Before an edit: free or mine = take it; another GM's = a warning, nothing painted. */
   function mayPaint() {
