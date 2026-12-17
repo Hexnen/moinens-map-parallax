@@ -108,6 +108,8 @@ export function createEditsLive({ view, depth, urlOf, refresh, runJob, uploadByt
       bytes += e.q.length + (e.g?.length ?? 0);
     }
     if (!v.swapQ.length && v.swapRange) { v.info.hMin = Math.min(v.swapRange.hMin, v.pitLow ?? 1); v.info.hMax = v.swapRange.hMax; v.swapRange = null; }
+    // (no paint session is made while bytes wait, depth-layer.mjs ensureSession: the one editsChanged dropped comes back now)
+    if (!v.swapQ.length) depth()?.apply();
   }
 
   return { editsEntry, editsJob, baseQ, writeBase, writeSlope, editsChanged, swapStep };

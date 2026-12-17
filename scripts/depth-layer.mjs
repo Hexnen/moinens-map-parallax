@@ -562,6 +562,8 @@ export function registerDepthLayer(MODULE_ID, host) {
     setTab(scene, mode) {
       const next = scene && mode && mode !== "off" ? { sceneId: scene.id, mode } : null;
       if (JSON.stringify(next) === JSON.stringify(tab)) return;
+      // (only that scene's own window takes its preview away: closing another scene's configuration leaves it)
+      if (!next && tab && scene && scene.id !== tab.sceneId) return;
       tab = next;
       apply();
     },
