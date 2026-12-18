@@ -27,6 +27,6 @@ export async function uploadPng(path, png, dirs = []) {
     madeDirs.add(d);
   }
   const cut = path.lastIndexOf("/");
-  const res = await fp.upload("data", path.slice(0, cut), new File([png], path.slice(cut + 1), { type: "image/png" }), {}, { notify: false });
+  const res = await fp.upload("data", path.slice(0, cut), new File([png], path.slice(cut + 1), { type: "image/png" }), {}, { notify: false, skipOptimize: true });
   if (!res || res.status === "error" || !res.path) throw new Error(res?.message ?? "upload failed");
 }
