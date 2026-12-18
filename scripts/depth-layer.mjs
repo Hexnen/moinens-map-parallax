@@ -490,7 +490,9 @@ export function registerDepthLayer(MODULE_ID, host) {
     // (another map now, or a save meanwhile moved the list along: the picked version is found again by its revision)
     const v = host.view(), i = Number(pick);
     if (v?.scene !== scene || v?.mapKey !== key) return;
-    await restore(i === -1 ? -1 : versions().findIndex((x) => x.rev === list[i]?.rev));
+    const now = i === -1 ? -1 : versions().findIndex((x) => x.rev === list[i]?.rev);
+    // (-1 = "the generated depth": a picked version that fell out of the list meanwhile must not turn into that)
+    if (i === -1 || now >= 0) await restore(now);
   }
   /** Was this map's depth generated again since its edits were painted? (the bar's warning) */
   function genWarning() {

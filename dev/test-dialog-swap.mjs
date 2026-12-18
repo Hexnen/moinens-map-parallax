@@ -94,6 +94,14 @@ await t("versions: a save meanwhile does not move the picked version", async () 
   assert.deepEqual(calls, ["new restore 10"]);
 });
 
+await t("versions: a picked version that fell out of the history does nothing", async () => {
+  view.paint = session("old"); calls.length = 0;
+  sceneA.flags = { [MOD]: { edits: { m: { path: "a.png", rev: 20, slot: 0, w: 4, h: 4, history: [{ path: "b.png", rev: 10 }] } } } };
+  meanwhile = () => { sceneA.flags = { [MOD]: { edits: { m: { path: "c.png", rev: 90, slot: 0, w: 4, h: 4, history: [{ path: "d.png", rev: 80 }] } } } }; swap(); };
+  await ctl.versionsDialog();
+  assert.deepEqual(calls, []);
+});
+
 console.warn = warn;
 console.log(`test-dialog-swap: ${n} ok`);
 process.exit(0);
