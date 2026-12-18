@@ -436,13 +436,24 @@ export function registerDepthLayer(MODULE_ID, host) {
     }
     return null;
   }
+  /**
+   * Asks, then gives the session that may act on the answer: the one taken before the question is dead when the view was hot
+   * swapped or reloaded while the dialog was up (BH9-MPX1). Null = not confirmed, or another map is on the board now.
+   */
+  async function confirmed(s, title, text) {
+    const at = host.view();
+    const scene = at?.scene, key = at?.mapKey;
+    if (!(await ask(title, text))) return null;
+    const next = await readySession(), v = host.view();
+    return next && v?.scene === scene && v?.mapKey === key && mayPaint() ? next : null;
+  }
   const entryNow = () => { const v = host.view(); return v?.mapKey ? sceneFlag().edits?.[v.mapKey] ?? null : null; };
   /** This map's saved versions, newest first. */
   const versions = () => versionList(entryNow());
   async function clearAll(confirm = true) {
-    const s = await readySession();
+    let s = await readySession();
     if (!s || !mayPaint()) return false;
-    if (confirm && !(await ask("ClearTitle", "ClearText"))) return false;
+    if (confirm && !(s = await confirmed(s, "ClearTitle", "ClearText"))) return false;
     return s.clearAll();
   }
   /** Restore version i of versions() (-1: the generated depth = every edit cleared). */
@@ -460,6 +471,7 @@ export function registerDepthLayer(MODULE_ID, host) {
   async function versionsDialog() {
     const list = versions(), D = foundry.applications?.api?.DialogV2;
     if (!D) return;
+    const at = host.view(), scene = at?.scene, key = at?.mapKey;
     const L = textOf("Depth");
     const row = (x, i) => {
       const what = `${new Date(x.at || x.rev).toLocaleString()} · ${esc(game.users?.get(x.by)?.name ?? "?")}${x.empty ? ` · ${esc(L("VersionEmpty"))}` : ""}`;
@@ -475,7 +487,10 @@ export function registerDepthLayer(MODULE_ID, host) {
       ]
     }).catch(() => null);
     if (pick === null || pick === undefined || pick === "" || pick === "cancel") return;
-    await restore(Number(pick));
+    // (another map now, or a save meanwhile moved the list along: the picked version is found again by its revision)
+    const v = host.view(), i = Number(pick);
+    if (v?.scene !== scene || v?.mapKey !== key) return;
+    await restore(i === -1 ? -1 : versions().findIndex((x) => x.rev === list[i]?.rev));
   }
   /** Was this map's depth generated again since its edits were painted? (the bar's warning) */
   function genWarning() {
@@ -497,9 +512,9 @@ export function registerDepthLayer(MODULE_ID, host) {
     return s.removeOffsets();
   }
   async function bake(confirm = true) {
-    const s = await readySession();
+    let s = await readySession();
     if (!s || !mayPaint()) return false;
-    if (confirm && !(await ask("BakeTitle", "BakeText"))) return false;
+    if (confirm && !(s = await confirmed(s, "BakeTitle", "BakeText"))) return false;
     return s.bake();
   }
   /** Give this map the depth it had before its bake (and the edits it had then). */
